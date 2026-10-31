@@ -1,10 +1,10 @@
 # Provider extension contract
 
-Providers implement the `auth_monitor.providers.Provider` protocol and return the normalised models from
+Providers implement the `rota.providers.Provider` protocol and return the normalised models from
 `models.py`. The entry point must resolve to a zero-argument factory:
 
 ```toml
-[project.entry-points."auth_monitor.providers"]
+[project.entry-points."rota.providers"]
 my_provider = "my_package:Provider"
 ```
 

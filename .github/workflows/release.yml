@@ -17,8 +17,8 @@ jobs:
         include:
           - os: ubuntu-22.04        # oldest glibc among the runners: the binary then runs on newer distros too
             target: linux-x86_64
-          - os: ubuntu-22.04-arm
-            target: linux-arm64
+          # - os: ubuntu-22.04-arm   # free for public repositories only; enable after going public
+          #   target: linux-arm64
           - os: macos-latest
             target: macos-arm64
           - os: windows-latest
@@ -34,14 +34,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          if [ -f build/bin/auth-monitor.exe ]; then
-            cp build/bin/auth-monitor.exe "out/auth-monitor-${{ matrix.target }}.exe"
+          if [ -f build/bin/rota.exe ]; then
+            cp build/bin/rota.exe "out/rota-${{ matrix.target }}.exe"
           else
-            cp build/bin/auth-monitor "out/auth-monitor-${{ matrix.target }}"
+            cp build/bin/rota "out/rota-${{ matrix.target }}"
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: auth-monitor-${{ matrix.target }}
+          name: rota-${{ matrix.target }}
           path: out/*
           if-no-files-found: error
 

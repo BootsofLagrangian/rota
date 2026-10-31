@@ -1023,7 +1023,7 @@ def stack_panels(order, heights, cols):
 
 # ── app ────────────────────────────────────────────────────────────────────────
 class MonitorApp(App):
-    TITLE = "AUTH MONITOR"
+    TITLE = "ROTA"
     ENABLE_COMMAND_PALETTE = False
     CSS = f"""
     Screen {{ background: {BG}; color: {FG}; }}
@@ -1466,7 +1466,7 @@ class MonitorApp(App):
     def update_top(self):
         width = self.size.width - 2
         count = sum(len(s.accounts) for s in self.visible_states())
-        left = Text("◆ AUTH MONITOR", style=f"bold {FG}")
+        left = Text("◆ ROTA", style=f"bold {FG}")
         if self.demo:
             left.append("  ")
             left.append(" DEMO ", style=f"bold {BG} on {WARN}")
@@ -1805,7 +1805,7 @@ class MonitorApp(App):
             self.status(f"{provider.title}: this provider has no enrolment flow")
             return
         self.busy = True
-        workdir = Path(tempfile.mkdtemp(prefix="auth-monitor-enroll-"))
+        workdir = Path(tempfile.mkdtemp(prefix="rota-enroll-"))
         try:
             login = provider.enroll_login(workdir) if hasattr(provider, "enroll_login") else None
             if login is not None:
@@ -1828,7 +1828,7 @@ class MonitorApp(App):
             self.busy = False
 
 
-# ── one-shot rendering for `auth-monitor list` ────────────────────────────────
+# ── one-shot rendering for `rota list` ────────────────────────────────
 def render_board(states, history, width=None):
     width = width or Console().width
     inner = width - 4
@@ -1836,7 +1836,7 @@ def render_board(states, history, width=None):
         "full" if inner >= MIN_INNER["full"] else "compact" if inner >= MIN_INNER["compact"] else "dense"
     )
     now = time.time()
-    header = Text("◆ AUTH MONITOR", style=f"bold {FG}")
+    header = Text("◆ ROTA", style=f"bold {FG}")
     header.append("   Claude · Codex · Antigravity", style=MUTED)
     parts = [header]
     for state in states:

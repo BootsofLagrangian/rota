@@ -3,12 +3,12 @@ from dataclasses import replace
 
 import pytest
 
-from auth_monitor.forecast import estimate
-from auth_monitor.history import History
-from auth_monitor.models import Account, Benefit, ProviderState, SwitchResult, Window
-from auth_monitor.providers import CCSwapProvider, parse_account
-from auth_monitor.rotation import Policy, decide
-from auth_monitor.service import Monitor
+from rota.forecast import estimate
+from rota.history import History
+from rota.models import Account, Benefit, ProviderState, SwitchResult, Window
+from rota.providers import CCSwapProvider, parse_account
+from rota.rotation import Policy, decide
+from rota.service import Monitor
 
 NOW = 1800000000.0
 
@@ -127,8 +127,8 @@ def test_history_dedup_identity_and_permissions(tmp_path):
 
 
 def test_history_notes_off_schedule_resets(tmp_path):
-    from auth_monitor.insights import Blackout, blackout
-    from auth_monitor.models import Account, ProviderState
+    from rota.insights import Blackout, blackout
+    from rota.models import Account, ProviderState
 
     h = History(tmp_path)
     weekly = Window("weekly", "Weekly", 86.0, NOW + 4 * 86400)
@@ -297,7 +297,7 @@ def test_installed_ccswap_snapshot_contract():
 
 
 def test_gemini_pools_group_models_sharing_a_quota():
-    from auth_monitor.providers import gemini_pools
+    from rota.providers import gemini_pools
 
     reset = "2026-10-17T18:18:43Z"
     models = {
@@ -343,7 +343,7 @@ def test_agy_rotation_accepts_model_pool_window():
 
 
 def test_plan_labels():
-    from auth_monitor.providers import claude_plan, codex_plan
+    from rota.providers import claude_plan, codex_plan
 
     creds = '{"claudeAiOauth": {"accessToken": "x", "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}}'
     assert claude_plan(creds) == "Ultra"  # renamed 2026-10-30; the credential keeps the old tier id
@@ -357,7 +357,7 @@ def test_plan_labels():
 def test_switch_refusal_message_is_surfaced(tmp_path):
     from claude_swap.exceptions import SwitchError
 
-    from auth_monitor.service import Monitor
+    from rota.service import Monitor
 
     class Refusing:
         id, title = "claude", "Claude Code"
@@ -381,8 +381,8 @@ def test_switch_refusal_message_is_surfaced(tmp_path):
 
 
 def test_pulse_aggregates_burn_and_plan_value(tmp_path):
-    from auth_monitor import pulse
-    from auth_monitor.history import History
+    from rota import pulse
+    from rota.history import History
 
     h = History(tmp_path)
     a = replace(account(active=True), plan="Max 20x")
@@ -414,8 +414,8 @@ def test_pulse_aggregates_burn_and_plan_value(tmp_path):
 def test_ledger_tails_transcripts_incrementally(tmp_path):
     import json
 
-    from auth_monitor.history import History
-    from auth_monitor.ledger import Ledger, cost_usd
+    from rota.history import History
+    from rota.ledger import Ledger, cost_usd
 
     claude_dir = tmp_path / "claude" / "proj"
     codex_dir = tmp_path / "codex" / "2026" / "10" / "18"
@@ -482,7 +482,7 @@ def test_ledger_tails_transcripts_incrementally(tmp_path):
 def test_snapshot_round_trip(tmp_path):
     from dataclasses import asdict
 
-    from auth_monitor.history import History
+    from rota.history import History
 
     h = History(tmp_path)
     a = replace(account(active=True), plan="Max 20x", benefits=(Benefit("Credits", "12"),))
@@ -500,7 +500,7 @@ def test_snapshot_round_trip(tmp_path):
 def test_price_book_layers_and_litellm_conversion(tmp_path):
     import json
 
-    from auth_monitor import prices
+    from rota import prices
 
     table = {
         "claude-opus-5-5": {
@@ -557,9 +557,9 @@ def test_price_book_layers_and_litellm_conversion(tmp_path):
 def test_ledger_requests_and_cost_split(tmp_path):
     import json
 
-    from auth_monitor.history import History
-    from auth_monitor.ledger import Ledger
-    from auth_monitor.pulse import break_even
+    from rota.history import History
+    from rota.ledger import Ledger
+    from rota.pulse import break_even
 
     now = 1792738800.0
     claude_dir = tmp_path / "claude" / "p"
@@ -592,7 +592,7 @@ def test_ledger_requests_and_cost_split(tmp_path):
 
 
 def test_trend_is_smoothed_against_bursts():
-    from auth_monitor.ui import trend
+    from rota.ui import trend
 
     now = 10_000.0
     steady = [(now - 3600 + i * 300, 10 + i * 0.5) for i in range(13)]  # 6 %/h for an hour
@@ -603,7 +603,7 @@ def test_trend_is_smoothed_against_bursts():
 
 
 def test_insights_rules():
-    from auth_monitor import insights
+    from rota import insights
 
     five = Window("fiveHour", "5 hour", 20, NOW + 10000)
     week = Window("sevenDay", "Weekly", 90, NOW + 2 * 86400)
@@ -656,10 +656,10 @@ def test_insights_rules():
 
 
 def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
-    from auth_monitor import pulse
-    from auth_monitor.history import History
-    from auth_monitor.ledger import Ledger
-    from auth_monitor.prices import PriceBook
+    from rota import pulse
+    from rota.history import History
+    from rota.ledger import Ledger
+    from rota.prices import PriceBook
 
     h = History(tmp_path)
     five = Window("fiveHour", "5 hour", 80, NOW + 7200)
@@ -687,7 +687,7 @@ def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
 
 
 def test_growth_tolerates_reset_stamp_jitter():
-    from auth_monitor import insights, pulse
+    from rota import insights, pulse
 
     base = NOW - 3600
     rows = [  # CCSwap's resets_at drifts by a second between polls; the window is still the same window
@@ -704,10 +704,10 @@ def test_growth_tolerates_reset_stamp_jitter():
 def test_codex_requests_carry_their_login_and_misbilling_is_detected(tmp_path):
     import json
 
-    from auth_monitor import insights
-    from auth_monitor.history import History
-    from auth_monitor.ledger import Ledger
-    from auth_monitor.prices import PriceBook
+    from rota import insights
+    from rota.history import History
+    from rota.ledger import Ledger
+    from rota.prices import PriceBook
 
     now = time.time()  # the scanner skips files older than 35 days, so this test runs on the real clock
     root = tmp_path / "codex"
@@ -761,7 +761,7 @@ def test_codex_requests_carry_their_login_and_misbilling_is_detected(tmp_path):
 
 
 def test_summary_windows_follow_agy_usage_groups():
-    from auth_monitor.providers import summary_windows
+    from rota.providers import summary_windows
 
     groups = [
         {
@@ -814,7 +814,7 @@ def test_summary_windows_follow_agy_usage_groups():
 
 
 def test_process_scanner_classifies_and_finds_stale_codex():
-    from auth_monitor import procs
+    from rota import procs
 
     boot = 1_792_135_129.0
     stat = "11211 (codex app-server) S 1 11211 11211 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 9 0 42593 1 2 3 4"
@@ -865,7 +865,7 @@ def test_process_scanner_classifies_and_finds_stale_codex():
 def test_aftercare_restarts_the_codex_daemon_and_counts_leftovers():
     import subprocess
 
-    from auth_monitor import aftercare, procs
+    from rota import aftercare, procs
 
     switched = NOW
     daemon = procs.Proc(11211, NOW - 86400, "app-server daemon", "codex app-server")

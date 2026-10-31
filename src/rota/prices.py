@@ -2,7 +2,7 @@
 and local overrides.
 
 Priority (highest first): `<data-dir>/prices.local.json` (yours) → `<data-dir>/prices.json` (snapshot fetched with
-`auth-monitor prices update`) → BUILTIN below. Rates are USD per 1M tokens: input, output, cache read, cache write
+`rota prices update`) → BUILTIN below. Rates are USD per 1M tokens: input, output, cache read, cache write
 (5-minute TTL), cache write (1-hour TTL). Model lookup is longest-prefix, so `claude-opus-5-5-20270101` finds
 `claude-opus-5-5` and an unknown `gpt-7-x` falls back to the `gpt` row.
 """
@@ -205,9 +205,9 @@ class PriceBook:
             when = f"{int(age // 86400)}d ago" if age >= 86400 else f"{int(age // 3600)}h ago"
             label = f"prices: {self.source or 'snapshot'} {when}"
             if age > STALE_AFTER:
-                label += " · stale, run `auth-monitor prices update`"
+                label += " · stale, run `rota prices update`"
         else:
-            label = "prices: built-in table · `auth-monitor prices update` fetches current rates"
+            label = "prices: built-in table · `rota prices update` fetches current rates"
         if "local" in origins:
             label += " · local overrides"
         if models and "built-in" in origins and self.fetched_at:
@@ -224,7 +224,7 @@ def _read_json(path: Path):
 
 def update(directory: Path, url: str = DEFAULT_URL, timeout: float = 20.0) -> tuple[int, float]:
     """Fetch the public LiteLLM price table and store a slim snapshot. Returns (models stored, fetched_at)."""
-    request = urllib.request.Request(url, headers={"User-Agent": "auth-monitor"})
+    request = urllib.request.Request(url, headers={"User-Agent": "rota"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         table = json.loads(response.read().decode("utf-8"))
     models = {model: dict(zip(RATE_KEYS, rates)) for model, rates in from_litellm(table).items()}

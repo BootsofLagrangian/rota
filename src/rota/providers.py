@@ -644,7 +644,7 @@ class AgyProvider:
 
 def registry() -> dict[str, Provider]:
     providers = [CCSwapProvider("claude"), CCSwapProvider("codex"), AgyProvider()]
-    for plugin in entry_points(group="auth_monitor.providers"):
+    for plugin in entry_points(group="rota.providers"):
         providers.append(plugin.load()())
     result = {}
     for provider in providers:

@@ -1,6 +1,7 @@
-# Auth Monitor
+# rota
 
-**One terminal board for Claude Code, OpenAI Codex and Antigravity quotas, built on CCSwap.**
+**A duty roster for your AI coding accounts: one terminal board for Claude Code, OpenAI Codex and Antigravity
+quotas, built on CCSwap.** A *rota* says who is on duty; this one says which account is, and when the next one takes over.
 Per-account usage windows, reset times, whatever the provider discloses about coupons, credits and extra usage,
 and conservative account rotation, all in one place. It reuses the accounts you already registered with
 CCSwap / antigravity-swap and never creates a credential store of its own.
@@ -17,17 +18,17 @@ Grab the single-file binary for your platform from the [releases page](../../rel
 It embeds Python, Textual, CCSwap and antigravity-swap; the machine needs nothing else.
 
 ```bash
-install -m 755 auth-monitor-linux-x86_64 ~/.local/bin/auth-monitor
-auth-monitor --demo board        # synthetic data, touches no real account
-auth-monitor board               # your CCSwap / aswap accounts
+install -m 755 rota-linux-x86_64 ~/.local/bin/rota
+rota --demo board        # synthetic data, touches no real account
+rota board               # your CCSwap / aswap accounts
 ```
 
 From source (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 uv sync --locked
-uv run auth-monitor --demo board
-uv tool install .                # global `auth-monitor` command
+uv run rota --demo board
+uv tool install .                # global `rota` command
 ```
 
 Register accounts by logging in with each CLI and saving that login; repeat per account:
@@ -69,17 +70,17 @@ reading price overrides written under the old ones.
 ### Command line
 
 ```bash
-auth-monitor list                       # one query, same cards as the board, fitted to the terminal width
-auth-monitor list --json                # normalised readings, schemaVersion=1
-auth-monitor rotate                     # print the rotation decision, change nothing
-auth-monitor rotate --provider agy --pool 3p --apply
-auth-monitor auto --provider claude --threshold 90 --apply
-auth-monitor switch codex 2             # switch to a specific account
-auth-monitor prices                     # API rates in use and where they come from
+rota list                       # one query, same cards as the board, fitted to the terminal width
+rota list --json                # normalised readings, schemaVersion=1
+rota rotate                     # print the rotation decision, change nothing
+rota rotate --provider agy --pool 3p --apply
+rota auto --provider claude --threshold 90 --apply
+rota switch codex 2             # switch to a specific account
+rota prices                     # API rates in use and where they come from
 ```
 
 `rotate` and `auto` are dry runs without `--apply`. `auto` runs in the foreground; stop it with Ctrl+C.
-`--demo` and `--data-dir` go before the subcommand (`auth-monitor --demo rotate --apply`). The default poll interval
+`--demo` and `--data-dir` go before the subcommand (`rota --demo rotate --apply`). The default poll interval
 is 60 s (`board --interval 120`). CCSwap's own per-account cache and back-off are respected, so a refresh is not
 necessarily a provider request: `r` re-queries only the accounts CCSwap considers due, and `Nm ago` on a card is
 CCSwap's last real measurement.
@@ -173,7 +174,7 @@ Cards and the details pane gain three more lines:
 
 ### Switch aftercare
 
-Whatever triggers a switch (board, auto rotation, `auth-monitor switch`), the post-switch cleanup runs by itself:
+Whatever triggers a switch (board, auto rotation, `rota switch`), the post-switch cleanup runs by itself:
 
 - **Codex** keeps the login it read at start-up. If the shared `codex app-server` daemon that Codex registered in
   `app-server-daemon/daemon.pid` is alive and predates the switch, it is restarted with
@@ -207,11 +208,11 @@ skip it quietly. The board never edits Codex or Claude configuration.
   rates are **estimates** from public trackers.
 
   ```bash
-  auth-monitor prices                      # effective rates for the models in your transcripts and their origin
-  auth-monitor prices update               # fetch LiteLLM's public price table (the only network egress, explicit)
-  auth-monitor board --update-prices       # refresh the snapshot at start-up when older than 7 days
-  auth-monitor prices set gpt-7-x 3 15 0.3 # per-model override: input output [cache_read w5m w1h], USD per 1M
-  auth-monitor prices plan claude Ultra 180  # subscription price override
+  rota prices                      # effective rates for the models in your transcripts and their origin
+  rota prices update               # fetch LiteLLM's public price table (the only network egress, explicit)
+  rota board --update-prices       # refresh the snapshot at start-up when older than 7 days
+  rota prices set gpt-7-x 3 15 0.3 # per-model override: input output [cache_read w5m w1h], USD per 1M
+  rota prices plan claude Ultra 180  # subscription price override
   ```
 
 - The "paid" denominator is the plan badge's monthly price. Antigravity's two "Google AI Ultra" tiers are told apart
@@ -279,26 +280,26 @@ aftercare). Session failover for AGY stays with `aswap run`.
 
 ## Storage and extension
 
-History lives in `${XDG_STATE_HOME:-~/.local/state}/auth-monitor/history.sqlite3` (WAL mode): hashed account
+History lives in `${XDG_STATE_HOME:-~/.local/state}/rota/history.sqlite3` (WAL mode): hashed account
 identities, window usage with observation and reset times, off-schedule reset events, the last switch per
 provider, and the token ledger. Samples older than seven days are deleted. The file is created with mode 0600. No
 OAuth token or credential file ever enters this database. Account labels and emails do appear in the board and in
 `list --json`.
 
-Providers implement `collect()` and `switch()` and can be added through the `auth_monitor.providers` entry point;
+Providers implement `collect()` and `switch()` and can be added through the `rota.providers` entry point;
 see [docs/providers.md](docs/providers.md). The single-file binary does not load entry-point plugins.
 
 ## Building the binary
 
 ```bash
-scripts/build-binary.sh            # → build/bin/auth-monitor (auth-monitor.exe on Windows)
+scripts/build-binary.sh            # → build/bin/rota (rota.exe on Windows)
 ```
 
 The build uses a uv-managed standalone CPython (3.13 by default, `PYTHON=3.12` to change) because conda or system
 interpreters drag ICU and libstdc++ along and triple size and start-up time. Dependencies come pinned from
 `uv.lock`. A binary runs only on the OS and architecture it was built on; the release workflow builds Linux
 (x86_64, arm64), macOS (arm64) and Windows (x86_64) on tags. The AGY backend runs `aswap` as a subprocess, which
-the binary provides by re-executing itself as `auth-monitor --run-antigravity-swap …` (internal flag). One-file
+the binary provides by re-executing itself as `rota --run-antigravity-swap …` (internal flag). One-file
 executables unpack to a temporary directory on start, so they start a little slower than `uv tool install .`.
 
 ## Verification

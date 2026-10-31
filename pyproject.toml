@@ -1,13 +1,13 @@
 [project]
-name = "auth-monitor"
+name = "rota"
 version = "0.1.0"
-description = "CCSwap-based multi-provider quota board and conservative account rotation"
+description = "Quota board and conservative account rotation for Claude Code, OpenAI Codex and Antigravity, built on CCSwap"
 requires-python = ">=3.12"
 readme = "README.md"
 dependencies = ["ccswap==0.38.0", "antigravity-swap==0.3.0", "textual>=8.2.8,<9", "filelock>=3.16"]
 
 [project.scripts]
-auth-monitor = "auth_monitor.cli:main"
+rota = "rota.cli:main"
 
 [build-system]
 requires = ["hatchling"]

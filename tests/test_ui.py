@@ -2,9 +2,9 @@ from dataclasses import replace
 
 from textual.widgets import Static
 
-from auth_monitor.demo import providers, seed_history
-from auth_monitor.service import Monitor
-from auth_monitor.ui import AccountCard, MonitorApp, SwitchDialog
+from rota.demo import providers, seed_history
+from rota.service import Monitor
+from rota.ui import AccountCard, MonitorApp, SwitchDialog
 
 
 def cards(app):
@@ -148,8 +148,8 @@ async def test_refresh_keeps_widgets_when_accounts_unchanged(tmp_path):
 
 
 def test_pulse_panel_compact_mode_keeps_only_numbers_and_alerts():
-    from auth_monitor.pulse import Pulse, ValueRow
-    from auth_monitor.ui import PulsePanel
+    from rota.pulse import Pulse, ValueRow
+    from rota.ui import PulsePanel
 
     data = Pulse(
         api_cost={"claude": 174.0, "codex": 128.0},
@@ -171,8 +171,8 @@ def test_pulse_panel_compact_mode_keeps_only_numbers_and_alerts():
 def test_tiny_card_header_keeps_the_credit_balance_in_view():
     import time
 
-    from auth_monitor.models import Account, Benefit, Window
-    from auth_monitor.ui import brief_parts, build_card, header_line
+    from rota.models import Account, Benefit, Window
+    from rota.ui import brief_parts, build_card, header_line
 
     class NoHistory:
         def samples(self, *_):
@@ -208,8 +208,8 @@ def test_tiny_card_header_keeps_the_credit_balance_in_view():
 
 
 def test_agy_card_shows_claude_gpt_buckets_only_when_used_or_chosen():
-    from auth_monitor.models import Account, Window
-    from auth_monitor.ui import shown
+    from rota.models import Account, Window
+    from rota.ui import shown
 
     gem = Window("gemini-models", "Gemini · 5 hour", 14.6, 1e9, "gemini")
     idle = (
@@ -229,8 +229,8 @@ def test_agy_card_shows_claude_gpt_buckets_only_when_used_or_chosen():
 
 
 def test_restart_hint_text_names_the_daemon_and_clients():
-    from auth_monitor import procs
-    from auth_monitor.ui import stale_detail
+    from rota import procs
+    from rota.ui import stale_detail
 
     now = 1_800_000_000.0
     st = procs.Stale(
@@ -250,8 +250,8 @@ def test_restart_hint_text_names_the_daemon_and_clients():
 def test_off_schedule_reset_marks_the_window_cycle_it_started():
     import time
 
-    from auth_monitor.models import Account, Window
-    from auth_monitor.ui import build_card, dense_chunk, window_line
+    from rota.models import Account, Window
+    from rota.ui import build_card, dense_chunk, window_line
 
     class H:
         def samples(self, *_):

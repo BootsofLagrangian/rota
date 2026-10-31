@@ -28,7 +28,7 @@ def parser():
     p.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "auth-monitor",
+        default=default_data_dir(),
     )
     sub = p.add_subparsers(dest="command")
     board = sub.add_parser("board", help="terminal dashboard (default)")
@@ -69,6 +69,18 @@ def parser():
     return p
 
 
+def default_data_dir() -> Path:
+    """`$XDG_STATE_HOME/rota`; a directory left by the previous name (auth-monitor) is moved over once."""
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    new, old = state / "rota", state / "auth-monitor"
+    if not new.exists() and old.is_dir():
+        try:
+            old.rename(new)
+        except OSError:
+            return old
+    return new
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--run-antigravity-swap"]:
@@ -92,11 +104,7 @@ def main(argv=None):
         p.error(str(exc))
     console = Console()
     try:
-        with (
-            tempfile.TemporaryDirectory(prefix="auth-monitor-demo-")
-            if args.demo
-            else nullcontext(None) as demo_dir
-        ):
+        with tempfile.TemporaryDirectory(prefix="rota-demo-") if args.demo else nullcontext(None) as demo_dir:
             if args.demo:
                 from .demo import providers, seed_history
 
