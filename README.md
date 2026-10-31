@@ -12,6 +12,10 @@ The same ten demo accounts on an 80×24 terminal, still without scrolling:
 
 ![Demo board at 80×24 (synthetic accounts and usage)](docs/board-demo-80x24.svg)
 
+And on a 60×20 one, where every account becomes a single line:
+
+![Demo board at 60×20 (synthetic accounts and usage)](docs/board-demo-60x20.svg)
+
 ## Install
 
 Grab the single-file binary for your platform from the [releases page](../../releases) and put it on your `PATH`.
@@ -103,6 +107,12 @@ board re-plans:
 | **roomy** | ≥ 44 cols | compact lines + benefits in the same row format (shared label column, a bar when there is a limit) + spacing between accounts |
 | **compact** | ≥ 44 cols | header with a benefits brief · one line per window (bar, %, trend, countdown, estimate) |
 | **dense** | narrower | header · two windows per line (bar, %, countdown); one per line when even that is too wide |
+| **micro** | the floor | one line per account: marker, slot, name, then `5h 92%  7d 71%` in the usage colours with the `↯` mark; the balance (`¤ 126`) rides along when a slot is left. Windows flow onto a second line only when they cannot follow the name |
+
+Micro is used only when no richer density fits every account. If even micro does not fit, the toolbar and footer
+hide (their keys keep working) to give the board two more rows, and as a last step each panel's round frame
+shrinks to a single title rule (`─ Claude Code ───`), which also returns two columns per panel. Only after all
+that does the board scroll. Mixed densities are normal: a column with room lifts its own panels one step.
 
 Bars stretch into the spare width and labels shrink with density (`Claude/GPT weekly` ↔ `C/G 7d`). Credits and
 coupons use glyphs: `¤` credit balance, `⟲` reset coupons, `+` extra usage, `◈` included credits. Roomy and full

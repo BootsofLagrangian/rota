@@ -10,7 +10,12 @@ from rota.service import Monitor
 from rota.ui import MonitorApp
 
 OUT = Path(sys.argv[1])
-SIZES = {"board-demo": (150, 42), "board-demo-80x24": (80, 24), "board-demo-pulse": (300, 44)}
+SIZES = {
+    "board-demo": (150, 42),
+    "board-demo-80x24": (80, 24),
+    "board-demo-60x20": (60, 20),
+    "board-demo-pulse": (300, 44),
+}
 
 
 async def shoot(name, size):

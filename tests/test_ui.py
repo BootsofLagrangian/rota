@@ -1,3 +1,4 @@
+import time
 from dataclasses import replace
 
 from textual.widgets import Static
@@ -65,7 +66,7 @@ async def test_every_account_visible_at_any_size(tmp_path):
             ((120, 40), None),
             ((150, 40), None),
             ((220, 60), "full"),
-            ((60, 20), "dense"),
+            ((60, 20), "micro"),
         ):
             await pilot.resize_terminal(*size)
             await pilot.pause()
@@ -74,7 +75,7 @@ async def test_every_account_visible_at_any_size(tmp_path):
             if density:
                 assert app.plan.density == density, size
             assert len(cards(app)) == 10
-            if size != (60, 20):
+            if True:
                 assert board_fits(app), size
                 # masonry: no column is taller than the planned stack
                 for ids in app.plan.columns:
@@ -274,3 +275,42 @@ def test_off_schedule_reset_marks_the_window_cycle_it_started():
     # Once a scheduled reset has passed, the mark goes: the event predates the current cycle.
     later = build_card(replace(a, windows=(replace(weekly, resets_at=now + 14 * 86400),)), H(), now)
     assert "↺" in window_line(later, 0, 60, "compact", now).plain
+
+
+async def test_tiny_boards_fall_back_to_micro_lines_and_frameless_panels(tmp_path):
+    """Every account stays on the board down to tiny terminals: one line per account, then the toolbar and
+    footer give way, then the panel frames shrink to a title rule."""
+    from rota.ui import micro_rows
+
+    for size, frame, chrome in [
+        ((60, 20), True, 4),
+        ((100, 12), None, None),  # micro either way; whether the toolbar survives depends on a cell or two
+        ((50, 16), False, 2),
+        ((36, 30), True, 4),
+    ]:
+        monitor = Monitor(providers(), tmp_path / f"{size[0]}x{size[1]}", ledger=False)
+        app = MonitorApp(monitor, demo=True)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(cards(app)) == 10, size
+            assert board_fits(app), size
+            assert app.plan.density == "micro", size
+            if frame is not None:
+                assert app.plan.frame is frame and app.plan.chrome == chrome, size
+                assert app.query_one("#toolbar").display is (chrome == 4)
+    # A micro card is one line when its windows fit after the name, otherwise the windows flow below it.
+    from rota.models import Account, Window
+
+    a = Account(
+        "claude",
+        "1",
+        "Personal",
+        "id",
+        status="ok",
+        observed_at=time.time(),
+        windows=(Window("fiveHour", "5 hour", 92.0, None), Window("sevenDay", "Weekly", 71.0, None)),
+    )
+    assert micro_rows(a, 40) == [[0, 1]]
+    assert micro_rows(a, 20) == [[], [0, 1]]

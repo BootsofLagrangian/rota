@@ -81,8 +81,9 @@ BENEFIT_LABEL = {
 }
 RATIO = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)")
 # roomy = compact lines plus coupon/credit/plan rows and breathing room; it soaks up spare height in a row.
-DENSITIES = ("full", "roomy", "compact", "dense")
-MIN_INNER = {"full": 66, "roomy": 44, "compact": 44, "dense": 24}
+DENSITIES = ("full", "roomy", "compact", "dense", "micro")
+MIN_INNER = {"full": 66, "roomy": 44, "compact": 44, "dense": 24, "micro": 16}
+MICRO_NAME = 12  # longest account name on a one-line micro card
 PANEL_MAX = 72  # beyond this a panel column only stretches whitespace; the surplus becomes the Pulse column
 PULSE_MIN = 42
 BLOCKS = "▁▂▃▄▅▆▇█"
@@ -303,8 +304,40 @@ def shows_benefit_rows(density):
     return density in {"full", "roomy"}
 
 
+def micro_label(window) -> str:
+    """`5h` `7d` `G5h` `G7d` `CG5h`: the dense label with its spaces squeezed out."""
+    return window_label(window, dense=True).replace("Gem ", "G").replace("C/G ", "CG").replace(" ", "")
+
+
+def micro_pct(window) -> str:
+    return "n/a" if window.used is None else f"{window.used:.0f}%"
+
+
+def micro_rows(account, width) -> list[list[int]]:
+    """Window indices per line of a micro card. Line 0 carries the name; the windows join it when they all fit
+    after a name of at least MICRO_NAME cells, otherwise they flow onto the following lines. Each window takes
+    `label pct%` plus one cell kept for the off-schedule mark, so the height never depends on the history."""
+    chunks = [len(micro_label(w)) + 1 + len(micro_pct(w)) + 1 for w in account.windows]
+    if not chunks:
+        return [[]]
+    name = 5 + min(len(display_name(account.label, "micro")), MICRO_NAME)
+    if name + 1 + sum(chunks) + len(chunks) - 1 <= width:
+        return [list(range(len(chunks)))]
+    rows, row, used = [[]], [], 0
+    for i, c in enumerate(chunks):
+        if row and used + 1 + c > width:
+            rows.append(row)
+            row, used = [], 0
+        row.append(i)
+        used += c + (1 if used else 0)
+    rows.append(row)
+    return rows
+
+
 def card_height(account, density, inner=80):
     n = len(account.windows)
+    if density == "micro":
+        return len(micro_rows(account, inner))
     if density == "dense":
         return 1 + (math.ceil(n / 2) if dense_pairs(inner) else n)
     if density == "compact":
@@ -342,18 +375,20 @@ def benefit_line(benefit, label_width, width, density):
     return fit(line, width)
 
 
-def panel_height(state, density, inner=80):
+def panel_height(state, density, inner=80, frame=True):
+    """Rows a provider panel takes: the round frame costs two, the frameless title rule one."""
+    chrome = 2 if frame else 1
     if state.error or not state.accounts:
-        return 3
+        return chrome + 1
     gaps = len(state.accounts) - 1 if density in {"full", "roomy"} else 0
-    return 2 + gaps + sum(card_height(a, density, inner) for a in state.accounts)
+    return chrome + gaps + sum(card_height(a, density, inner) for a in state.accounts)
 
 
 def display_name(label, density):
     if "@" not in label or density == "full":
         return label
     local, _, domain = label.partition("@")
-    return local if density == "dense" or len(label) > 26 else f"{local}@{domain}"
+    return local if density in {"dense", "micro"} or len(label) > 26 else f"{local}@{domain}"
 
 
 BRIEF_ORDER = {"Credits": 0, "Extra usage": 1, "Included credits": 2, "Credit status": 3, "Reset coupons": 4}
@@ -540,9 +575,61 @@ def dense_chunk(data: CardData, index, width, now):
     return fit(chunk, width)
 
 
+def micro_lines(data: CardData, width, now) -> list[Text]:
+    """One line per account when the terminal is tiny: marker, slot, name, then `5h 92% 7d 71%` with the
+    usage colours and the ↯ mark doing the work the bars do elsewhere. Active is the filled marker, stale the
+    dotted one, API keys the diamond; the plan badge and countdowns live in the details pane."""
+    a, color = data.account, data.color
+    fresh = a.fresh(now)
+    marker = "●" if a.active else "◇" if a.api_key else "◌" if not fresh else "○"
+    name = Text(f"{marker} ", style=color if a.active else MUTED)
+    name.append(f"#{a.slot} {display_name(a.label, 'micro')}", style=f"bold {color}" if a.active else FG)
+
+    def chunk(i: int) -> Text:
+        w = a.windows[i]
+        t = Text(micro_label(w) + " ", style=MUTED)
+        t.append(micro_pct(w), style=MUTED if w.used is None else usage_color(w.used))
+        t.append("↯" if off_schedule(data, i, now) else " ", style=WARN)
+        return t
+
+    def row(indices) -> Text:
+        out = Text()
+        for n, i in enumerate(indices):
+            if n:
+                out.append(" ")
+            out.append_text(chunk(i))
+        return out
+
+    rows = micro_rows(a, width)
+    first = row(rows[0])
+    parts = brief_parts(a.benefits)  # `¤ 126`: the Codex balance rides along whenever a slot is left
+    if rows[0]:
+        line = fit(name, width - first.cell_len - 1) + Text(" ") + first
+        slack = width - (name.cell_len + 1 + first.cell_len)
+        if parts and slack >= Text(parts[0]).cell_len + 2:
+            line = fit(name, width - first.cell_len - 1 - Text(parts[0]).cell_len - 2) + Text(" ") + first
+            line.append("  ")
+            line.append(parts[0], style=MUTED)
+    else:
+        tail = Text()
+        if not a.windows:
+            tail.append("API key" if a.api_key else "no quota data", style=MUTED)
+        if parts and name.cell_len + 2 + Text(parts[0]).cell_len <= width:
+            tail = Text(parts[0], style=MUTED)
+        line = fit(name, width - tail.cell_len - (1 if tail.cell_len else 0))
+        if tail.cell_len:
+            line.append(" ")
+            line.append_text(tail)
+    lines = [fit(line, width)]
+    lines.extend(fit(row(indices), width) for indices in rows[1:])
+    return lines
+
+
 def card_lines(data: CardData, width, density, now) -> list[Text]:
     a = data.account
     width = max(8, width)
+    if density == "micro":
+        return micro_lines(data, width, now)
     lines = [header_line(data, width, density, now)]
     if density == "dense":
         if not dense_pairs(width):
@@ -896,10 +983,18 @@ class ProviderPanel(Vertical):
         super().__init__(id=f"panel-{provider_id}")
         self.provider_id = provider_id
         self.density = "compact"
-        color = provider_color(provider_id)
-        self.styles.border = ("round", color)
-        self.styles.border_title_color = color
+        self.color = provider_color(provider_id)
+        self.styles.border_title_color = self.color
         self.border_title = f" {title} "
+        self.frame(True)
+
+    def frame(self, full: bool):
+        """The round frame, or on a tiny board just its top rule carrying the title (one row, no side columns)."""
+        if full:
+            self.styles.border = ("round", self.color)
+        else:
+            self.styles.border = ("none", self.color)
+            self.styles.border_top = ("round", self.color)
 
 
 class SwitchDialog(ModalScreen[bool]):
@@ -1004,6 +1099,9 @@ class Plan:
     stack: int = 0  # tallest column = height every column is stretched to
     pulse: int = 0  # width of the Pulse column (0 = none)
     colw: int = 0  # fixed panel column width when a Pulse column takes the surplus (0 = share equally)
+    chrome: int = 4  # rows taken by top line, toolbar, status line and footer (2 when toolbar+footer hide)
+    fits: bool = True  # every account is on the board without scrolling
+    frame: bool = True  # round frame around each panel; False keeps only the title rule on top
 
 
 def stack_panels(order, heights, cols):
@@ -1224,26 +1322,42 @@ class MonitorApp(App):
         ]
 
     def make_plan(self, width, height, states) -> Plan:
-        """Pick columns + base density: everything must fit, then richest density, then least empty space."""
-        avail = max(0, height - 4)
+        """Pick columns + base density: everything must fit, then richest density, then least empty space.
+        When nothing fits with the full chrome, the toolbar and footer give their two rows to the board (the
+        keys keep working); only when even a micro board scrolls is the shortest layout chosen."""
+        attempts = (
+            (4, True),
+            (2, True),
+            (2, False),
+        )  # full chrome → toolbar/footer hidden → frameless panels
+        plans = [self.plan_with(width, height, states, chrome=c, frame=f) for c, f in attempts]
+        return next((p for p in plans if p.fits), min(plans, key=lambda p: p.stack - p.board))
+
+    def plan_with(self, width, height, states, chrome: int, frame: bool = True) -> Plan:
+        avail = max(0, height - chrome)
         if not states:
-            return Plan(1, "dense", avail, 0)
+            return Plan(1, "dense", avail, 0, chrome=chrome, frame=frame)
         order = [s.provider for s in states]
-        max_cols = max(1, min(len(states), (width + 1) // (MIN_INNER["dense"] + 5)))
+        sides = 4 if frame else 2  # border + padding on each side, or padding only
+        max_cols = max(1, min(len(states), (width + 1) // (MIN_INNER["micro"] + sides + 1)))
         candidates = []
         for cols in range(1, max_cols + 1):
-            variants = [((width - (cols - 1)) // cols - 4, 0)]
+            variants = [((width - (cols - 1)) // cols - sides, 0)]
             surplus = width - cols * (PANEL_MAX + 1)
             if surplus >= PULSE_MIN:  # panels capped at PANEL_MAX, the rest becomes the Pulse column
-                variants.append((PANEL_MAX - 4, surplus))
+                variants.append((PANEL_MAX - sides, surplus))
             for inner, pulse_width in variants:
                 for density in DENSITIES:
-                    if inner < MIN_INNER[density] and density != "dense":
+                    if inner < MIN_INNER[density] and density != "micro":
                         continue
-                    heights = {s.provider: panel_height(s, density, inner) for s in states}
+                    heights = {s.provider: panel_height(s, density, inner, frame) for s in states}
                     columns = stack_panels(order, heights, cols)
                     total = max(sum(heights[p] for p in col) for col in columns)
                     waste = sum(total - sum(heights[p] for p in col) for col in columns)
+                    # a micro card that had to wrap its windows onto a second line reads worse than one column
+                    wrapped = density == "micro" and any(
+                        card_height(a, density, inner) > 1 for s in states for a in s.accounts
+                    )
                     candidates.append(
                         (
                             total <= avail,
@@ -1254,21 +1368,24 @@ class MonitorApp(App):
                             total,
                             inner,
                             pulse_width,
+                            wrapped,
                         )
                     )
                     if total <= avail:
                         break
         fitting = [c for c in candidates if c[0]]
+        if any(c[2] != "micro" for c in fitting):
+            fitting = [c for c in fitting if c[2] != "micro"]  # micro is the floor, never a tidier choice
         if fitting:
             # Avoid layouts that leave more than a fifth of the board empty when a tidier one exists,
             # then prefer the richest density, then the least empty space, then more columns.
             tidy = [c for c in fitting if c[1] <= 0.2] or fitting
-            # richest density, then a Pulse column when it costs nothing, then more columns (a 125-wide Pulse
-            # beside one panel column is never the better board), then least empty space
-            chosen = min(tidy, key=lambda c: (DENSITIES.index(c[2]), -min(1, c[7]), -len(c[4]), c[1]))
+            # richest density, unwrapped micro lines, then a Pulse column when it costs nothing, then more
+            # columns (a 125-wide Pulse beside one panel column is never the better board), then least empty space
+            chosen = min(tidy, key=lambda c: (DENSITIES.index(c[2]), c[8], -min(1, c[7]), -len(c[4]), c[1]))
         else:  # nothing fits: the shortest board scrolls the least
             chosen = min(candidates, key=lambda c: (c[5], DENSITIES.index(c[2])))
-        _fits, _, density, heights, columns, total, inner, pulse_width = chosen
+        fits, _, density, heights, columns, total, inner, pulse_width, _wrapped = chosen
         cols = len(columns)
         spare = avail - min(total, avail)
         windows = max((len(a.windows) for s in states for a in s.accounts), default=0)
@@ -1284,6 +1401,9 @@ class MonitorApp(App):
             total,
             pulse_width,
             PANEL_MAX if pulse_width else 0,
+            chrome,
+            bool(fits),
+            frame,
         )
 
     def arrange(self):
@@ -1293,6 +1413,9 @@ class MonitorApp(App):
         states = self.visible_states()
         plan = self.make_plan(width - 2, height, states)
         self.plan, self.density = plan, plan.density
+        for selector in ("#toolbar", "Footer"):
+            for widget in self.query(selector):
+                widget.display = plan.chrome == 4
         key = (
             plan.columns,
             bool(plan.pulse),
@@ -1395,7 +1518,7 @@ class MonitorApp(App):
                 for candidate in DENSITIES:
                     if candidate == plan.density:
                         break
-                    candidate_height = panel_height(state, candidate, plan.inner)
+                    candidate_height = panel_height(state, candidate, plan.inner, plan.frame)
                     if plan.inner >= MIN_INNER[candidate] and (
                         candidate_height - heights[pid] <= plan.stack - sum(heights.values())
                     ):
@@ -1412,10 +1535,15 @@ class MonitorApp(App):
                     continue
                 density = densities[pid]
                 panel.density = density
+                panel.frame(plan.frame)
                 stretch = spare if i == len(ids) - 1 else 0
                 panel.styles.height = heights[pid] + stretch
                 decision = decide(state, self.policy, now, self.monitor.history.last_switch(pid))
-                panel.border_subtitle = f" {decision.reason} " if density != "dense" or plan.cols == 1 else ""
+                panel.border_subtitle = (
+                    f" {decision.reason} " if density not in {"dense", "micro"} or plan.cols == 1 else ""
+                )
+                if density == "micro":
+                    panel.border_subtitle = ""
                 cards = [c for c in self.cards.values() if c.data.account.provider == pid]
                 gaps = len(cards) - 1
                 extra, remainder = (stretch // gaps, stretch % gaps) if gaps > 0 else (0, 0)
