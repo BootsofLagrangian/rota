@@ -1,0 +1,61 @@
+name: release
+
+# Tag `vX.Y.Z` → single-file binaries for every platform, attached to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04        # oldest glibc among the runners: the binary then runs on newer distros too
+            target: linux-x86_64
+          - os: ubuntu-22.04-arm
+            target: linux-arm64
+          - os: macos-latest
+            target: macos-arm64
+          - os: windows-latest
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Build
+        shell: bash
+        run: scripts/build-binary.sh
+      - name: Name the artifact
+        shell: bash
+        run: |
+          mkdir -p out
+          if [ -f build/bin/auth-monitor.exe ]; then
+            cp build/bin/auth-monitor.exe "out/auth-monitor-${{ matrix.target }}.exe"
+          else
+            cp build/bin/auth-monitor "out/auth-monitor-${{ matrix.target }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auth-monitor-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
