@@ -49,9 +49,14 @@ def _run(argv: list[str], timeout: float = 40.0) -> subprocess.CompletedProcess:
 
 
 def run(
-    provider: str, switched_at: float, runner=_run, processes=None, registered_daemon=procs.daemon_pid
+    provider: str,
+    switched_at: float,
+    runner=_run,
+    processes=None,
+    registered_daemon=procs.daemon_pid,
+    which=shutil.which,
 ) -> Report:
-    """Post-switch cleanup for `provider`. `runner`/`processes`/`registered_daemon` are injectable for tests."""
+    """Post-switch cleanup for `provider`. `runner`/`processes`/`registered_daemon`/`which` are injectable for tests."""
     report = Report(provider)
     stale = procs.stale(provider, switched_at, processes, now=switched_at + 1)
     if stale is None:
@@ -63,7 +68,7 @@ def run(
             (p for p in stale.procs if p.pid == pid), None
         )  # a daemon started after the switch is fine
         if daemon is not None:
-            codex = shutil.which("codex")
+            codex = which("codex")
             if codex is None:
                 report.error = "codex not on PATH; restart the app-server daemon yourself"
             else:

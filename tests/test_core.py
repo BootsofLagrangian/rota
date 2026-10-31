@@ -877,33 +877,34 @@ def test_aftercare_restarts_the_codex_daemon_and_counts_leftovers():
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     managed = lambda: 11211  # noqa: E731  — what daemon.pid registers
-    report = aftercare.run(
-        "codex", switched, runner=fake_runner, processes=[daemon, client], registered_daemon=managed
-    )
+    import functools
+
+    run = functools.partial(aftercare.run, which=lambda _name: "/usr/bin/codex")  # CI runners have no codex
+    report = run("codex", switched, runner=fake_runner, processes=[daemon, client], registered_daemon=managed)
     assert calls == [["app-server", "daemon", "restart"]]
     assert report.actions == ["Codex app-server daemon restarted (was pid 11211)"] and report.leftovers == 1
     assert "1 Codex process started before the switch still holds" in report.message
 
     failing = lambda argv, timeout=40.0: subprocess.CompletedProcess(argv, 1, "", "boom")  # noqa: E731
-    report = aftercare.run("codex", switched, runner=failing, processes=[daemon], registered_daemon=managed)
+    report = run("codex", switched, runner=failing, processes=[daemon], registered_daemon=managed)
     assert report.error == "boom" and not report.actions and "cleanup failed · boom" in report.message
 
     # No managed daemon (daemon_auto_start off): `restart` would start one, so nothing runs and every
     # pre-switch process is only counted, an unregistered app-server included.
-    report = aftercare.run(
+    report = run(
         "codex", switched, runner=fake_runner, processes=[daemon, client], registered_daemon=lambda: None
     )
     assert len(calls) == 1 and not report.actions and report.leftovers == 2 and not report.error
     # The registered daemon came up after the switch: it already has the new login.
-    report = aftercare.run(
+    report = run(
         "codex", switched, runner=fake_runner, processes=[daemon, client], registered_daemon=lambda: 999
     )
     assert len(calls) == 1 and not report.actions and report.leftovers == 2
 
     # Claude Code follows the switch by itself: nothing to restart, nothing to report.
-    report = aftercare.run("claude", switched, runner=fake_runner, processes=[client])
+    report = run("claude", switched, runner=fake_runner, processes=[client])
     assert len(calls) == 1 and report.leftovers == 0 and not report.actions and report.message == ""
     agy = procs.Proc(9, NOW - 3600, "client", "agy")
-    report = aftercare.run("agy", switched, runner=fake_runner, processes=[agy])  # counted only
+    report = run("agy", switched, runner=fake_runner, processes=[agy])  # counted only
     assert len(calls) == 1 and report.leftovers == 1 and "1 Antigravity process" in report.message
-    assert aftercare.run("codex", switched, runner=fake_runner, processes=[]).message == ""
+    assert run("codex", switched, runner=fake_runner, processes=[]).message == ""
