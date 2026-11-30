@@ -2,7 +2,8 @@
 
 entry (rota/__init__, __main__, cli, and the public rota.models shim) > ui > engine > {providers, records}
 > domain > system. Every import of a rota module counts, including function-local (lazy) imports and
-imports under `if TYPE_CHECKING:`, so a violation cannot hide inside a function body.
+imports under `if TYPE_CHECKING:`, and dynamic imports (`importlib.import_module("rota...")`, `__import__`) with a
+literal module name, so a violation cannot hide inside a function body.
 """
 
 from __future__ import annotations
@@ -35,11 +36,19 @@ EXCEPTIONS: set[tuple[str, str]] = set()
 DOMAIN_FORBIDDEN_IMPORTS = {
     # stdlib
     "fcntl",
+    "builtins",
+    "ctypes",
+    "dbm",
     "glob",
     "http",
+    "importlib",
     "io",
+    "mmap",
     "msvcrt",
     "os",
+    "pathlib",  # allowed under `if TYPE_CHECKING:` for annotations
+    "pickle",
+    "shelve",
     "shutil",
     "socket",
     "sqlite3",
@@ -108,25 +117,57 @@ def _targets(module: str, is_package: bool, node: ast.Import | ast.ImportFrom) -
     return [f"{source}.{a.name}" if f"{source}.{a.name}" in MODULES else source for a in node.names]
 
 
+DYNAMIC_IMPORTERS = {"import_module", "__import__"}
+
+
+def _dynamic_target(node: ast.Call) -> str | None:
+    """The module a dynamic import call names: importlib.import_module("x"), import_module("x"), __import__("x")."""
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    if name not in DYNAMIC_IMPORTERS or not node.args:
+        return None
+    arg = node.args[0]
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value
+    return None
+
+
 def _parse(module: str) -> ast.AST:
     return ast.parse(MODULES[module].read_text(encoding="utf-8"))
+
+
+def scan(module: str, is_package: bool, tree: ast.AST) -> list[Edge]:
+    out: list[Edge] = []
+    guarded = _type_checking_lines(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for target in _targets(module, is_package, node):
+                out.append(Edge(module, target, node.lineno, node.lineno in guarded))
+        elif isinstance(node, ast.Call):
+            target = _dynamic_target(node)
+            if target and target.split(".")[0] == "rota":
+                out.append(Edge(module, target, node.lineno, node.lineno in guarded))
+    return out
 
 
 def edges() -> list[Edge]:
     out: list[Edge] = []
     for module, path in MODULES.items():
-        tree = _parse(module)
-        guarded = _type_checking_lines(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for target in _targets(module, path.name == "__init__.py", node):
-                    out.append(Edge(module, target, node.lineno, node.lineno in guarded))
+        out.extend(scan(module, path.name == "__init__.py", _parse(module)))
     return out
 
 
 def external_imports(module: str) -> set[str]:
+    return _external_imports_in(_parse(module))
+
+
+def _external_imports_in(tree: ast.AST) -> set[str]:
+    """Top-level names of non-rota modules a tree imports, ignoring imports under `if TYPE_CHECKING:`."""
     names: set[str] = set()
-    for node in ast.walk(_parse(module)):
+    guarded = _type_checking_lines(tree)
+    for node in ast.walk(tree):
+        if getattr(node, "lineno", None) in guarded:
+            continue
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
@@ -147,6 +188,36 @@ def test_the_scan_sees_every_layer_and_lazy_imports():
     assert {layer(m) for m in MODULES} == set(ALLOWED)
     lazy = [e for e in EDGES if e.source == "rota.engine.registry" and e.target == "rota.providers.builtin"]
     assert lazy, "the function-local built-in import in engine/registry.py was not seen"
+
+
+def test_the_scan_sees_dynamic_imports():
+    source = (
+        "import importlib\n"
+        "from importlib import import_module\n"
+        "def f():\n"
+        "    importlib.import_module('rota.providers.builtin')\n"
+        "    import_module('rota.system.procs')\n"
+        "    __import__('rota.records.history')\n"
+        "    importlib.import_module('json')\n"
+    )
+    found = {e.target for e in scan("rota.domain.probe", False, ast.parse(source))}
+    assert found == {"rota.providers.builtin", "rota.system.procs", "rota.records.history"}
+
+
+def test_no_dynamic_import_of_a_non_literal_rota_module():
+    """A computed module name cannot be checked, so src/rota does not use one."""
+    bad = [
+        f"{m}:{node.lineno}"
+        for m in MODULES
+        for node in ast.walk(_parse(m))
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in DYNAMIC_IMPORTERS)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in DYNAMIC_IMPORTERS)
+        )
+        and _dynamic_target(node) is None
+    ]
+    assert not bad, "dynamic import with a computed module name: " + ", ".join(bad)
 
 
 def test_imports_point_down_the_layer_stack():
@@ -229,15 +300,50 @@ def test_domain_does_no_io():
     assert not bad, bad
 
 
-def test_domain_never_calls_open():
-    bad = [
-        f"{m}:{node.lineno}"
-        for m in MODULES
-        if layer(m) == "domain"
-        for node in ast.walk(_parse(m))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open"
+# Method names that do file I/O on a Path (or a file-like object) when called.
+FILE_IO_METHODS = {
+    "open",
+    "read_text",
+    "write_text",
+    "read_bytes",
+    "write_bytes",
+    "unlink",
+    "mkdir",
+    "touch",
+    "iterdir",
+    "glob",
+    "rglob",
+}
+
+
+def _file_io_calls(tree: ast.AST) -> list[int]:
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "open")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in FILE_IO_METHODS)
+        )
     ]
-    assert not bad, "domain calls the builtin open(): " + ", ".join(bad)
+
+
+def test_domain_never_calls_open():
+    bad = [f"{m}:{line}" for m in MODULES if layer(m) == "domain" for line in _file_io_calls(_parse(m))]
+    assert not bad, "domain does file I/O: " + ", ".join(bad)
+
+
+def test_the_file_io_check_sees_path_and_builtins_calls():
+    source = "def f(p):\n    open('x')\n    p.read_text()\n    builtins.open('x')\n    p.open()\n    p.mkdir()\n"
+    assert sorted(_file_io_calls(ast.parse(source))) == [2, 3, 4, 5, 6]
+
+
+def test_domain_may_import_pathlib_only_for_annotations():
+    guarded = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pathlib import Path\n"
+    assert _external_imports_in(ast.parse(guarded)) == {"typing"}
+    unguarded = "from pathlib import Path\nimport builtins, importlib.util\n"
+    found = _external_imports_in(ast.parse(unguarded))
+    assert found == {"pathlib", "builtins", "importlib"} and found <= DOMAIN_FORBIDDEN_IMPORTS
 
 
 @pytest.mark.parametrize(

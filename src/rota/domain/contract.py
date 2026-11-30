@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .models import ProviderState, SwitchResult
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class Provider(Protocol):
