@@ -33,11 +33,12 @@ jobs:
       - name: Name the artifact
         shell: bash
         run: |
+          # The build is a folder (executable + _internal/); ship the whole folder.
           mkdir -p out
-          if [ -f build/bin/rota.exe ]; then
-            cp build/bin/rota.exe "out/rota-${{ matrix.target }}.exe"
+          if [ -f build/dist/rota/rota.exe ]; then
+            (cd build/dist && 7z a -tzip "../../out/rota-${{ matrix.target }}.zip" rota >/dev/null)
           else
-            cp build/bin/rota "out/rota-${{ matrix.target }}"
+            tar -C build/dist -czf "out/rota-${{ matrix.target }}.tar.gz" rota
           fi
       - uses: actions/upload-artifact@v4
         with:

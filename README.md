@@ -18,12 +18,14 @@ And on a 60×20 one, where all ten accounts remain visible:
 
 ## Install
 
-Grab the single-file binary for your platform from the [releases page](../../releases) and put it on your `PATH`.
-It embeds Python, Textual and all three provider backends; besides it you only need the CLIs you actually use
+Grab the archive for your platform from the [releases page](../../releases). It is a self-contained folder that
+embeds Python, Textual and all three provider backends; besides it you only need the CLIs you actually use
 (`claude`, `codex`, `agy`).
 
 ```bash
-install -m 755 rota-linux-x86_64 ~/.local/bin/rota
+mkdir -p ~/.local/lib ~/.local/bin
+tar -xzf rota-linux-x86_64.tar.gz -C ~/.local/lib          # → ~/.local/lib/rota/
+ln -sfn ../lib/rota/rota ~/.local/bin/rota
 rota --demo board        # synthetic data, touches no real account
 rota board               # your registered accounts
 ```
@@ -384,14 +386,15 @@ see [docs/providers.md](docs/providers.md). The single-file binary does not load
 ## Building the binary
 
 ```bash
-scripts/build-binary.sh            # → build/bin/rota (rota.exe on Windows)
+scripts/build-binary.sh            # → build/dist/rota/ (executable + _internal/), linked as build/bin/rota
 ```
 
 The build uses a uv-managed standalone CPython (3.13 by default, `PYTHON=3.12` to change) because conda or system
 interpreters drag ICU and libstdc++ along and triple size and start-up time. Dependencies come pinned from
-`uv.lock`. A binary runs only on the OS and architecture it was built on; the release workflow builds Linux
-(x86_64, arm64), macOS (arm64) and Windows (x86_64) on tags. One-file
-executables unpack to a temporary directory on start, so they start a little slower than `uv tool install .`.
+`uv.lock`. The output is a folder rather than a single file, so it starts without unpacking anything; install it
+outside the account store (the script prints the commands, using `~/.local/lib/rota`). A build runs only on the OS
+and architecture it was built on; the release workflow builds Linux x86_64, macOS arm64 and Windows x86_64 on tags
+and publishes each folder as an archive with SHA-256 checksums.
 
 ## Verification
 

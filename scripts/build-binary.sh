@@ -27,7 +27,6 @@ uv pip install --python "${PY}" -q -r build/requirements-build.txt .
   --distpath build/dist --workpath build/pyinstaller --specpath build --paths src \
   --collect-all textual \
   --collect-submodules rota \
-  --collect-all keyring \
   --copy-metadata rota \
   --add-data "$(pwd)/LICENSES/antigravity-swap.txt:LICENSES" \
   --add-data "$(pwd)/LICENSES/ccswap.txt:LICENSES" \
@@ -47,4 +46,5 @@ echo "Smoke test:"
 "${BIN}" --version >/dev/null && echo "  --version              OK"
 "${BIN}" --demo list >/dev/null && echo "  --demo list            OK"
 "${BIN}" add --help >/dev/null && echo "  internal AGY entry     OK"
-echo "Install: rm -rf ~/.local/share/rota && cp -a build/dist/rota ~/.local/share/rota && ln -sfn ../share/rota/rota ~/.local/bin/rota"
+# Install outside the account store (~/.local/share/rota holds saved logins; never install over it).
+echo "Install: rm -rf ~/.local/lib/rota && mkdir -p ~/.local/lib ~/.local/bin && cp -a build/dist/rota ~/.local/lib/rota && ln -sfn ../lib/rota/rota ~/.local/bin/rota"
