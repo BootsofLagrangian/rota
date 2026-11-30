@@ -236,11 +236,7 @@ class CodingProvider:
         # One snapshot keeps account identity and quota measurements in the same collection pass.
         from rota.providers.claude.rows import account_row
 
-        snap = (
-            self.backend.accounts_snapshot(force=True)
-            if force
-            else self.backend.accounts_snapshot()
-        )
+        snap = self.backend.accounts_snapshot(force=True) if force else self.backend.accounts_snapshot()
         plans = self._plans()
         ids = self._account_ids()
         metadata = (
@@ -250,7 +246,9 @@ class CodingProvider:
         )
         codex_live_auth = (
             self.backend._read_json(self.backend.auth_file)
-            if self.id == "codex" and hasattr(self.backend, "_read_json") and hasattr(self.backend, "auth_file")
+            if self.id == "codex"
+            and hasattr(self.backend, "_read_json")
+            and hasattr(self.backend, "auth_file")
             else None
         )
         accounts = []

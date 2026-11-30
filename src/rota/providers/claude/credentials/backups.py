@@ -472,7 +472,9 @@ class AccountBackupMixin:
                     current,
                 )
             else:
-                atomic_b64_write(self._host.credentials_dir, self._prev_backup_path(account_num, email), current)
+                atomic_b64_write(
+                    self._host.credentials_dir, self._prev_backup_path(account_num, email), current
+                )
         except Exception as e:
             self._host._logger.warning(
                 f"Failed to retain previous credential generation for account {account_num}: {e}"

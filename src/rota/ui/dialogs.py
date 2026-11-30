@@ -216,7 +216,9 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
             body.append("No successful reading is available.\n", style=MUTED)
         for index, window in enumerate(a.windows):
             if _inactive_ultra_five_hour(a, window):
-                body.append("5 hour: no active reset window reported (0% placeholder on Ultra).\n", style=MUTED)
+                body.append(
+                    "5 hour: no active reset window reported (0% placeholder on Ultra).\n", style=MUTED
+                )
                 continue
             used = f"{window.used:g}% used" if window.used is not None else "unknown"
             reset = f" · resets {reset_clock(window.resets_at)}" if window.resets_at else ""
@@ -272,7 +274,9 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
                     elif bo_ins.first_reset_s is not None:
                         body.append(f" · first 5h reset in {countdown(bo_ins.first_reset_s)}", style=MUTED)
                         body.append(
-                            f" · blackout {countdown(bo_ins.gap_s)}" if bo_ins.gap_s > 0 else " · no blackout",
+                            f" · blackout {countdown(bo_ins.gap_s)}"
+                            if bo_ins.gap_s > 0
+                            else " · no blackout",
                             style=WARN if bo_ins.gap_s > 0 else OK,
                         )
                     body.append("\n")
@@ -319,7 +323,11 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
             self.app.copy_and_announce(text)
 
     def action_edit_cap(self):
-        if self.account.provider == "codex" and not self.account.api_key and hasattr(self.app, "action_credit_cap"):
+        if (
+            self.account.provider == "codex"
+            and not self.account.api_key
+            and hasattr(self.app, "action_credit_cap")
+        ):
             self.dismiss()
             self.app.action_credit_cap(from_modal=True)
 
@@ -405,15 +413,23 @@ class CreditCapDialog(
         )
         cur_offset = f"{eff_offset:g}" if eff_offset else "0"
         with Vertical(id="cap-dialog") as box:
-            box.border_title = " Codex Pro tier & credit cap " if self.is_pro else " Codex monthly credit cap "
+            box.border_title = (
+                " Codex Pro tier & credit cap " if self.is_pro else " Codex monthly credit cap "
+            )
             yield Static(intro)
             if self.is_pro:
-                cur_tier = str(self.current_pro_tier) if self.current_pro_tier in codex_plans.PRO_TIERS else "auto"
+                cur_tier = (
+                    str(self.current_pro_tier) if self.current_pro_tier in codex_plans.PRO_TIERS else "auto"
+                )
                 yield Static(
                     "Pro tier override ($/mo: auto, or 100 [Pro-] / 200 [Pro] / 500 [Pro+])",
                     classes="cap-label",
                 )
-                yield Input(value=cur_tier, placeholder="auto, 100 (Pro-), 200 (Pro), or 500 (Pro+)", id="cap-pro-tier")
+                yield Input(
+                    value=cur_tier,
+                    placeholder="auto, 100 (Pro-), 200 (Pro), or 500 (Pro+)",
+                    id="cap-pro-tier",
+                )
             cap_lbl = (
                 "Monthly credit cap (optional · blank = none)"
                 if self.is_pro

@@ -102,8 +102,7 @@ ERROR_NOTES = {
     "invalid_client": ("rota's OAuth client was rejected — systemic, not this account"),
     "consume-busy": ("another rota process holds the slot — retries next pass"),
     "stash-unreadable": (
-        "this slot's stashed successor is unreadable — unlock the keychain "
-        "or fix the file, then retry"
+        "this slot's stashed successor is unreadable — unlock the keychain or fix the file, then retry"
     ),
 }
 

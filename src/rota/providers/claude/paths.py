@@ -73,4 +73,3 @@ def get_default_global_config_path() -> Path:
 def get_credentials_path() -> Path:
     """Return the path to the Claude credentials file."""
     return get_claude_config_home() / ".credentials.json"
-

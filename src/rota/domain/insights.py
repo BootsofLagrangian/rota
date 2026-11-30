@@ -510,9 +510,7 @@ def compute(
             samples = (
                 []
                 if week.used is None
-                else cycle_samples(
-                    history.samples(active.key, week.key, now), week.resets_at, week.used, now
-                )
+                else cycle_samples(history.samples(active.key, week.key, now), week.resets_at, week.used, now)
             )
             rate = ewma_rate(samples, now, idle_s=3600.0) if active.fresh(now) else None
             earlier = [used for at, used in samples if at <= now - 1800]

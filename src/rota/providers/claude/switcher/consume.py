@@ -502,8 +502,7 @@ class ConsumeMixin:
             self._store._remove_unclaimed_credential(entry_id)
         except Exception:
             self._logger.warning(
-                "Could not retire account %s's stash entry %s; leaving it for "
-                "the next pass.",
+                "Could not retire account %s's stash entry %s; leaving it for the next pass.",
                 account_num,
                 entry_id,
                 exc_info=True,

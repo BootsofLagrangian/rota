@@ -320,9 +320,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         samples_map = getattr(self.monitor.history, "samples_map", None)
         preloaded = samples_map(now) if samples_map is not None else None
         existing_rhythm = (
-            self.pulse.insights.rhythm
-            if self.pulse is not None and self.pulse.insights is not None
-            else None
+            self.pulse.insights.rhythm if self.pulse is not None and self.pulse.insights is not None else None
         )
         if existing_rhythm and not any(existing_rhythm):
             existing_rhythm = None
@@ -616,7 +614,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             return
         account = next((a for s in self.states for a in s.accounts if a.key == account.key), account)
         if account.provider != "codex" or account.api_key:
-            self.status("Monthly credit cap applies to Codex subscription / Edu accounts · select a Codex slot")
+            self.status(
+                "Monthly credit cap applies to Codex subscription / Edu accounts · select a Codex slot"
+            )
             return
         is_pro = codex_plans.is_pro_plan_label(account.plan)
         current_pro_tier = _saved_pro_tier(account)
@@ -631,9 +631,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         digest = codex_credits.identity_digest(account.identity)
         current = caps.get(digest)
         obs_day = observed.get(digest)
-        auto_cycle = codex_credits.infer_credit_cycle(
-            account, now, cap=None, observed_day=obs_day
-        )
+        auto_cycle = codex_credits.infer_credit_cycle(account, now, cap=None, observed_day=obs_day)
         result = await self.push_screen_wait(
             CreditCapDialog(
                 account,

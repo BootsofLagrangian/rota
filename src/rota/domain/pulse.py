@@ -219,7 +219,9 @@ def compute(
                     for acct in st.accounts:
                         if acct.account_id and not acct.api_key:
                             dg = identity_digest(acct.identity)
-                            cyc = infer_credit_cycle(acct, now, cap=caps.get(dg), observed_day=observed.get(dg))
+                            cyc = infer_credit_cycle(
+                                acct, now, cap=caps.get(dg), observed_day=observed.get(dg)
+                            )
                             acct_cycles[acct.account_id] = cyc.cycle_start
                 try:
                     pulse.codex_credits = ledger.codex_credit_stats(

@@ -86,7 +86,9 @@ def observe_codex_reset_state(history, accounts: list[Account] | tuple[Account, 
     with history.connect() as db:
         existing = {
             row[0]: row[1]
-            for row in db.execute("SELECT key, value FROM prefs WHERE key LIKE 'codex_limit_state:%'").fetchall()
+            for row in db.execute(
+                "SELECT key, value FROM prefs WHERE key LIKE 'codex_limit_state:%'"
+            ).fetchall()
         }
         writes: list[tuple[str, str]] = []
         for a in codex_ok:
@@ -107,7 +109,9 @@ def observe_codex_reset_state(history, accounts: list[Account] | tuple[Account, 
                 prev_dt = datetime.fromtimestamp(prev_at, tz=timezone.utc)
                 obs_dt = datetime.fromtimestamp(obs_at, tz=timezone.utc)
                 if 0 <= (obs_dt.date() - prev_dt.date()).days <= 1:
-                    obs_payload = json.dumps({"day": obs_dt.day, "observed_at": obs_at}, separators=(",", ":"))
+                    obs_payload = json.dumps(
+                        {"day": obs_dt.day, "observed_at": obs_at}, separators=(",", ":")
+                    )
                     writes.append((reset_obs_key(a.identity), obs_payload))
             if not prev_known or prev_reached != reached or (reached and obs_at > prev_at):
                 new_payload = json.dumps({"reached": reached, "at": obs_at}, separators=(",", ":"))
@@ -126,7 +130,9 @@ def enrich_codex_state(state: ProviderState, history, ledger, now: float) -> Pro
     changed = False
     for a in state.accounts:
         had_inferred_pro500 = any(
-            b.source == "meta" and b.label == "Plan source" and "inferred from advertised Ultrafast" in b.value
+            b.source == "meta"
+            and b.label == "Plan source"
+            and "inferred from advertised Ultrafast" in b.value
             for b in a.benefits
         )
         norm_plan = a.plan
@@ -175,7 +181,9 @@ def enrich_codex_state(state: ProviderState, history, ledger, now: float) -> Pro
                 0,
                 Benefit(
                     "Included credits",
-                    format_local_cap_benefit(total_used, cap.limit, cycle.resets_at, limit_reached=limit_reached),
+                    format_local_cap_benefit(
+                        total_used, cap.limit, cycle.resets_at, limit_reached=limit_reached
+                    ),
                     "saved",
                 ),
             )

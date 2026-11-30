@@ -69,7 +69,9 @@ class CreditCapConfig:
             reset_day = rday_raw
         offset = number(data.get("offset")) or 0.0
         oc_raw = data.get("offset_cycle")
-        offset_cycle = int(oc_raw) if isinstance(oc_raw, (int, float)) and not isinstance(oc_raw, bool) else None
+        offset_cycle = (
+            int(oc_raw) if isinstance(oc_raw, (int, float)) and not isinstance(oc_raw, bool) else None
+        )
         return CreditCapConfig(limit=limit, reset_day=reset_day, offset=offset, offset_cycle=offset_cycle)
 
 
@@ -227,5 +229,9 @@ def _strip_synthesized(benefits: tuple[Benefit, ...]) -> tuple[Benefit, ...]:
         if not (b.source == "saved" and b.label == "Included credits")
         and not (b.source == "meta" and b.label in {"Cap reset", "Cap offset"})
         and not (b.source == "meta" and b.label == "Speed" and b.value == "Ultrafast available")
-        and not (b.source == "meta" and b.label == "Plan source" and "inferred from advertised Ultrafast" in b.value)
+        and not (
+            b.source == "meta"
+            and b.label == "Plan source"
+            and "inferred from advertised Ultrafast" in b.value
+        )
     )

@@ -551,9 +551,7 @@ def card_lines(data: CardData, width, density, now, peers=None) -> list[Text]:
         lines.append(fit(Text(note, style=MUTED), width))
     if shows_benefit_rows(density):
         columns = quota_columns(peers, width, density, now)
-        lines.extend(
-            benefit_line(b, columns.label, width, density, columns) for b in card_benefits(a)
-        )
+        lines.extend(benefit_line(b, columns.label, width, density, columns) for b in card_benefits(a))
     return lines
 
 

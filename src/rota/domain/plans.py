@@ -12,15 +12,11 @@ def is_pro_plan_label(plan: str | None) -> bool:
     return label in {"Pro", "Pro+", "Pro-"} or label.startswith("Pro $")
 
 
-def apply_pro_tier_to_account(
-    account: Account, tier: int | None, default_plan: str | None = None
-) -> Account:
+def apply_pro_tier_to_account(account: Account, tier: int | None, default_plan: str | None = None) -> Account:
     """Update an in-memory/cached Codex Pro `Account` with `Pro $N` or revert to `default_plan`."""
     had_plan_source = any(b.source == "meta" and b.label == "Plan source" for b in account.benefits)
     cleaned = tuple(
-        b
-        for b in account.benefits
-        if not (b.source == "meta" and b.label in {"Plan source", "Speed"})
+        b for b in account.benefits if not (b.source == "meta" and b.label in {"Plan source", "Speed"})
     )
     if type(tier) is int and tier in PRO_TIERS:
         return replace(

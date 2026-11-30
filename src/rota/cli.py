@@ -203,7 +203,9 @@ def main(argv=None):
             commands.add_account(args.provider, args.from_dir, console)
             return 0
         if args.command == "prices" and args.prices_command == "account":
-            commands.set_account_tier(args.slot, None if args.clear else args.usd, args.data_dir, args.demo, console)
+            commands.set_account_tier(
+                args.slot, None if args.clear else args.usd, args.data_dir, args.demo, console
+            )
             return 0
         from .engine.monitor import Monitor
 

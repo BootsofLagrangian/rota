@@ -395,7 +395,9 @@ def refresh_codex_auth(
         raise CodexUsageError("saved login has no ChatGPT refresh token")
     client_id = codex_client_id(auth)
     if not client_id:
-        raise CodexUsageError("saved login does not name its OAuth client; run 'codex login', then 'rota add codex'")
+        raise CodexUsageError(
+            "saved login does not name its OAuth client; run 'codex login', then 'rota add codex'"
+        )
 
     body = json.dumps(
         {

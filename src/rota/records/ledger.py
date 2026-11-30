@@ -115,11 +115,7 @@ def _codex_rate_limit_overage(rl: object) -> bool:
 def parse_codex(line: bytes, state: dict):
     """(epoch, model, Totals) for one Codex rollout line, or None. Model comes from the preceding turn_context;
     the session's login (creator_account_id) from its session_meta line is kept in state["account"]."""
-    if (
-        b'"session_meta"' not in line
-        and b'"turn_context"' not in line
-        and b'"token_count"' not in line
-    ):
+    if b'"session_meta"' not in line and b'"turn_context"' not in line and b'"token_count"' not in line:
         return None
     try:
         d = json.loads(line)
@@ -196,9 +192,13 @@ class Summary:
 class CodexCreditStats:
     """Local Codex token-usage benchmark & overage credit ledger per account."""
 
-    account_mtd: dict[str, tuple[int, float]] = field(default_factory=dict)  # account_id → (sessions, total_usd)
+    account_mtd: dict[str, tuple[int, float]] = field(
+        default_factory=dict
+    )  # account_id → (sessions, total_usd)
     model_medians: tuple[tuple[str, float, int], ...] = ()  # (model, median_session_usd, sessions_30d)
-    account_overage: dict[str, tuple[int, float]] = field(default_factory=dict)  # account_id → (overage_sessions, overage_usd)
+    account_overage: dict[str, tuple[int, float]] = field(
+        default_factory=dict
+    )  # account_id → (overage_sessions, overage_usd)
 
 
 class Ledger:
@@ -313,7 +313,17 @@ class Ledger:
             for (model, hour, mult), t in overage_buckets.items():
                 db.execute(
                     "INSERT INTO codex_overage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (model, hour, source, mult, t.input, t.cache_read, t.cache_write_5m, t.cache_write_1h, t.output),
+                    (
+                        model,
+                        hour,
+                        source,
+                        mult,
+                        t.input,
+                        t.cache_read,
+                        t.cache_write_5m,
+                        t.cache_write_1h,
+                        t.output,
+                    ),
                 )
             db.execute(
                 "UPDATE ledger_files SET last_tier = ?, last_key = COALESCE(?, last_key) WHERE path = ?",
@@ -366,12 +376,7 @@ class Ledger:
         null_files = (
             {p for p, r in known.items() if r[4] is None}
             if known is not None
-            else {
-                row[0]
-                for row in db.execute(
-                    "SELECT path FROM ledger_files WHERE last_account IS NULL"
-                )
-            }
+            else {row[0] for row in db.execute("SELECT path FROM ledger_files WHERE last_account IS NULL")}
         )
         file_sources: set[str] = set()
         if null_files and "codex" in self.roots:
@@ -406,10 +411,13 @@ class Ledger:
         stamp = int(stat.st_mtime)
         if row is self._UNSET:
             with self.history.connect() as db:
-                row = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
+                row = db.execute(
+                    "SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)
+                ).fetchone()
         if row and row[0] == stamp and row[1] == stat.st_size:
             return 0
         from . import agy_tokens as agy_usage
+
         buckets: dict[tuple[str, int], Totals] = {}
         requests: list[tuple] = []
         try:

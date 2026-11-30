@@ -280,7 +280,10 @@ class PulsePanel(Widget):
             rows.append(t)
         for provider, pw in ins.prewarms.items():
             t = Text(" PRE-WARM ", style=ALERT_OK)
-            t.append(f" {name(provider)} active out in {countdown(pw.active_exhaust_s)} → ping #{pw.slot} now", style=SOFT)
+            t.append(
+                f" {name(provider)} active out in {countdown(pw.active_exhaust_s)} → ping #{pw.slot} now",
+                style=SOFT,
+            )
             rows.append(t)
         if not compact:
             for provider, lev in ins.leverages.items():
@@ -345,7 +348,11 @@ class PulsePanel(Widget):
         lines.append(chart)
         cur_hour = datetime.now().hour
         cur_cell = min(cells - 1, cur_hour if cells == 24 else cur_hour // 2)
-        ticks = ((0, "0h"), (6, "6h"), (12, "12h"), (18, "18h"), (22, "23h")) if cells == 24 else ((0, "0h"), (3, "6h"), (6, "12h"), (9, "18h"))
+        ticks = (
+            ((0, "0h"), (6, "6h"), (12, "12h"), (18, "18h"), (22, "23h"))
+            if cells == 24
+            else ((0, "0h"), (3, "6h"), (6, "12h"), (9, "18h"))
+        )
         axis_buf = [" "] * max(cells, 25 if cells == 24 else 12)
         for pos, lbl in ticks:
             if not (pos <= cur_cell < pos + len(lbl)):
@@ -375,7 +382,9 @@ class PulsePanel(Widget):
         if not series and max_rows is not None:
             return []
         shown_series = series[-(max_rows - 1) :] if max_rows is not None and series else series
-        span_label = f"Last {len(shown_series)} days" if 0 < len(shown_series) < len(series) else "Last 7 days"
+        span_label = (
+            f"Last {len(shown_series)} days" if 0 < len(shown_series) < len(series) else "Last 7 days"
+        )
         lines = [
             Text(
                 f"{span_label} · API $ per day" if use_cost else f"{span_label} · quota points per day",
@@ -394,7 +403,9 @@ class PulsePanel(Widget):
             dim_c = "#785c22" if is_today else "#484c54"
             if use_cost:
                 line.append_text(
-                    split_bar(value, splits.get(label, (value, 0.0))[0], peak, bar_width, colour, dim_color=dim_c)
+                    split_bar(
+                        value, splits.get(label, (value, 0.0))[0], peak, bar_width, colour, dim_color=dim_c
+                    )
                 )
             else:
                 fill = round(value / peak * bar_width)
@@ -405,6 +416,8 @@ class PulsePanel(Widget):
                 style=f"bold {FG}" if is_today else MUTED,
             )
             if show_gen:
-                line.append(f"  gen {money(splits.get(label, (0.0, 0.0))[0])}", style=SOFT if is_today else MUTED)
+                line.append(
+                    f"  gen {money(splits.get(label, (0.0, 0.0))[0])}", style=SOFT if is_today else MUTED
+                )
             lines.append(fit(line, width))
         return lines

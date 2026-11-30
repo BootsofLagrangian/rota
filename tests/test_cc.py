@@ -341,7 +341,9 @@ def test_claude_refuses_live_session_target(homes, monkeypatch):
     provider = seed_claude(homes)
     from types import SimpleNamespace
 
-    monkeypatch.setattr("rota.providers.claude.session.scan_live_sessions", lambda *a: ([SimpleNamespace(pid=123)], False))
+    monkeypatch.setattr(
+        "rota.providers.claude.session.scan_live_sessions", lambda *a: ([SimpleNamespace(pid=123)], False)
+    )
     monkeypatch.setattr(provider.backend, "_session_profile_ahead", lambda *a: True)
     with pytest.raises(SwitchError, match="session"):
         provider.switch("2")
@@ -697,7 +699,10 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     monkeypatch.setattr(client_ids, "_claude_candidates", lambda: [exe])
     monkeypatch.setattr(client_ids, "_memo", {})
     assert client_ids.claude_client_id() == uuid
-    assert json.loads((tmp_path / "rota" / "cc" / "cache" / "claude-client.json").read_text())["client_id"] == uuid
+    assert (
+        json.loads((tmp_path / "rota" / "cc" / "cache" / "claude-client.json").read_text())["client_id"]
+        == uuid
+    )
     monkeypatch.setattr(client_ids, "_memo", {})
     monkeypatch.setattr(client_ids, "scan_claude_executable", lambda p: pytest.fail("cache ignored"))
     assert client_ids.claude_client_id() == uuid

@@ -180,7 +180,7 @@ def _processes_many(providers) -> dict[str, list[Proc]]:
         scandir_it = os.scandir("/proc")
     except OSError:
         return {p: [] for p in targets}
-    with (scandir_it if hasattr(scandir_it, "__enter__") else nullcontext(scandir_it)) as entries:
+    with scandir_it if hasattr(scandir_it, "__enter__") else nullcontext(scandir_it) as entries:
         for entry in entries:
             if not entry.name.isdigit():
                 continue
@@ -256,9 +256,7 @@ def stale(provider: str, switched_at: float, procs: list[Proc] | None = None, no
 def stale_all(switches: dict[str, float], now: float | None = None) -> dict[str, Stale]:
     now = time.time() if now is None else now
     eligible = [
-        p
-        for p, at in switches.items()
-        if p in KEEPS_LOGIN and p in MATCHERS and at and now - at <= 7 * 86400
+        p for p, at in switches.items() if p in KEEPS_LOGIN and p in MATCHERS and at and now - at <= 7 * 86400
     ]
     if not eligible:
         return {}

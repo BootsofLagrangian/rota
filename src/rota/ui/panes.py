@@ -150,10 +150,15 @@ class BoardPanesMixin:
         )
         if left.cell_len + subtitle.cell_len + right.cell_len + 2 <= width:
             left.append_text(subtitle)
-        elif (has_cost or has_alert_pill) and left.cell_len + subtitle.cell_len + short_right.cell_len + 2 <= width:
+        elif (
+            has_cost or has_alert_pill
+        ) and left.cell_len + subtitle.cell_len + short_right.cell_len + 2 <= width:
             left.append_text(subtitle)
             right = short_right
-        elif compact_subtitle.cell_len and left.cell_len + compact_subtitle.cell_len + short_right.cell_len + 2 <= width:
+        elif (
+            compact_subtitle.cell_len
+            and left.cell_len + compact_subtitle.cell_len + short_right.cell_len + 2 <= width
+        ):
             left.append_text(compact_subtitle)
             right = short_right
         elif left.cell_len + right.cell_len + 2 > width:
@@ -166,8 +171,7 @@ class BoardPanesMixin:
         msg_low = self.message.lower()
         copied = self.message.startswith("복사됨") or msg_low.startswith("copied")
         warn = not copied and any(
-            word in msg_low
-            for word in ("held", "hold", "failed", "timeout", "unverified", "not switch")
+            word in msg_low for word in ("held", "hold", "failed", "timeout", "unverified", "not switch")
         )
         left = Text(
             ("DEMO · " if self.demo else "") + self.message,
@@ -219,7 +223,9 @@ class BoardPanesMixin:
         status_tag = f"{a.status} (stale)" if a.status == "ok" and not fresh else a.status
         age_tag = ago(now - a.observed_at) if a.observed_at else "never"
         plan_part = f" · {a.plan}" if a.plan else ""
-        details.border_title = f" {a.provider.upper()} · #{a.slot} {a.label}{plan_part} · {status_tag} {age_tag} "
+        details.border_title = (
+            f" {a.provider.upper()} · #{a.slot} {a.label}{plan_part} · {status_tag} {age_tag} "
+        )
         cap_hint = " · c cap" if a.provider == "codex" and not a.api_key else ""
         details.border_subtitle = f" i details{cap_hint} · d remove · s switch · u pulse "
         lines: list[Text] = []
@@ -257,7 +263,9 @@ class BoardPanesMixin:
             if _inactive_ultra_five_hour(a, w):
                 lines.append(
                     fit(
-                        Text("5 hour: no active reset window reported (0% placeholder on Ultra)", style=MUTED),
+                        Text(
+                            "5 hour: no active reset window reported (0% placeholder on Ultra)", style=MUTED
+                        ),
                         width,
                     )
                 )
@@ -313,7 +321,9 @@ class BoardPanesMixin:
         ):
             note = fit(Text("5 hour", style=MUTED), key_width)
             if a.plan == "Ultra":
-                note.append("  no 5-hour window reported · not capped on Ultra (weekly limits govern)", style=SOFT)
+                note.append(
+                    "  no 5-hour window reported · not capped on Ultra (weekly limits govern)", style=SOFT
+                )
             else:
                 note.append("  no 5-hour window reported · weekly limits shown", style=SOFT)
                 if a.provider == "claude" and not a.plan:

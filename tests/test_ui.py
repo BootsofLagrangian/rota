@@ -836,13 +836,23 @@ def test_stale_ok_label_sub_unit_weekly_trend_and_idle_window_note():
     samples = ((now - 3600, 19.3), (now, 20.0))  # +0.7%/h -> quiet on 5h, light ▸ on weekly
     assert window_trend_text(five, samples, now, width=None).plain == ""
     assert window_trend_text(week, samples, now, width=None).plain == "▸"
-    assert window_trend_text(five, ((now - 3600, 9.8), (now, 10.0)), now, width=None, idle=True).plain == "idle"
+    assert (
+        window_trend_text(five, ((now - 3600, 9.8), (now, 10.0)), now, width=None, idle=True).plain == "idle"
+    )
 
     idle_five = Window("fiveHour", "5 hour", 0.0, now + 5 * 3600)
     idle_acct = Account("agy", "1", "Me", "id2", status="ok", observed_at=now, windows=(idle_five,))
     assert idle_window_clock(idle_acct, idle_five, now)
     assert not idle_window_clock(
-        Account("agy", "1", "Me", "id2", status="ok", observed_at=now - 6 * 3600, windows=(Window("fiveHour", "5 hour", 0.0, now - 3600),)),
+        Account(
+            "agy",
+            "1",
+            "Me",
+            "id2",
+            status="ok",
+            observed_at=now - 6 * 3600,
+            windows=(Window("fiveHour", "5 hour", 0.0, now - 3600),),
+        ),
         Window("fiveHour", "5 hour", 0.0, now - 3600),
         now,
     )
@@ -1041,7 +1051,9 @@ def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
     data = Pulse(
         api_cost={"claude": 240.0},
         today_cost=35.0,
-        daily_cost=[(d, float(i * 10 + 5)) for i, d in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"))],
+        daily_cost=[
+            (d, float(i * 10 + 5)) for i, d in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"))
+        ],
     )
     compact_money = "\n".join(t.plain for t in PulsePanel.section_money(data, 44, compact=True))
     assert "today +$35" in compact_money
@@ -1129,7 +1141,13 @@ def test_external_clipboard_utf16_bom_for_wsl_clip(monkeypatch):
     monkeypatch.setattr(
         ui.shutil,
         "which",
-        lambda name: "/usr/bin/tmux" if name == "tmux" else "/mnt/c/Windows/System32/clip.exe" if name == "clip.exe" else None,
+        lambda name: (
+            "/usr/bin/tmux"
+            if name == "tmux"
+            else "/mnt/c/Windows/System32/clip.exe"
+            if name == "clip.exe"
+            else None
+        ),
     )
     monkeypatch.setattr(ui.subprocess, "run", fake_run)
 

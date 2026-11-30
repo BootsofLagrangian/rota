@@ -40,10 +40,7 @@ def relevant(account: Account, pool: str):
 
 def _dormant_short(window: Window) -> bool:
     return (
-        window.used is not None
-        and window.used <= 0
-        and window.resets_at is None
-        and is_short_key(window.key)
+        window.used is not None and window.used <= 0 and window.resets_at is None and is_short_key(window.key)
     )
 
 

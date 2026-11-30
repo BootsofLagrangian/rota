@@ -194,13 +194,7 @@ def _int_pct(used: float) -> int:
 def percent(used, decimals=False):
     if used is None:
         return Text("   n/a" if decimals else " n/a", style=MUTED)
-    pct_style = (
-        f"bold underline {BAD}"
-        if used >= 90
-        else f"bold {WARN}"
-        if used >= 70
-        else OK_BAR
-    )
+    pct_style = f"bold underline {BAD}" if used >= 90 else f"bold {WARN}" if used >= 70 else OK_BAR
     return Text(f"{used:5.1f}%" if decimals else f"{_int_pct(used):3d}%", style=pct_style)
 
 

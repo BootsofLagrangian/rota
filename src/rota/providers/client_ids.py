@@ -21,9 +21,7 @@ from typing import Any
 
 from rota.system.datadir import cc_root
 
-_CLAUDE_ID = re.compile(
-    rb'[,{]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"'
-)
+_CLAUDE_ID = re.compile(rb'[,{]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"')
 _lock = threading.Lock()
 _memo: dict[tuple[str, int, int], str | None] = {}
 

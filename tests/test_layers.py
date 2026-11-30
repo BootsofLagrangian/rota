@@ -239,11 +239,7 @@ def test_exceptions_are_still_needed():
 
 def test_internal_code_does_not_use_the_public_shims():
     """rota.models and rota.providers (the package itself) exist for plugins; rota code imports real paths."""
-    bad = [
-        e
-        for e in EDGES
-        if e.target in {"rota.models", "rota.providers"} and layer(e.source) != "entry"
-    ]
+    bad = [e for e in EDGES if e.target in {"rota.models", "rota.providers"} and layer(e.source) != "entry"]
     assert not bad, _report(bad)
 
 
@@ -334,7 +330,9 @@ def test_domain_never_calls_open():
 
 
 def test_the_file_io_check_sees_path_and_builtins_calls():
-    source = "def f(p):\n    open('x')\n    p.read_text()\n    builtins.open('x')\n    p.open()\n    p.mkdir()\n"
+    source = (
+        "def f(p):\n    open('x')\n    p.read_text()\n    builtins.open('x')\n    p.open()\n    p.mkdir()\n"
+    )
     assert sorted(_file_io_calls(ast.parse(source))) == [2, 3, 4, 5, 6]
 
 

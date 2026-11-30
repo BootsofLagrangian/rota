@@ -115,13 +115,7 @@ def set_credit_cap(
     cached = monitor.history.load_snapshot()
     if cached:
         existing_acct = next(
-            (
-                a
-                for s in cached[1]
-                if s.provider == "codex"
-                for a in s.accounts
-                if a.identity == identity
-            ),
+            (a for s in cached[1] if s.provider == "codex" for a in s.accounts if a.identity == identity),
             None,
         )
         if existing_acct is not None:

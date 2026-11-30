@@ -954,9 +954,7 @@ def test_warning_state_does_not_pretend_a_forecast_is_available(resets_at):
 def test_forecast_tolerates_resets_at_subsecond_jitter_and_fresh_until():
     a = account(used=50)
     jitter = [0.0, -0.85, 0.62, -1.35, 0.41, -0.92, 1.18, -0.44, 0.0]
-    jittered = [
-        (t, used, reset + jitter[idx]) for idx, (t, used, reset) in enumerate(samples(a))
-    ]
+    jittered = [(t, used, reset + jitter[idx]) for idx, (t, used, reset) in enumerate(samples(a))]
     result = estimate(a, a.windows[0], jittered, NOW)
     assert result.minutes == 100
 
@@ -968,9 +966,7 @@ def test_forecast_tolerates_resets_at_subsecond_jitter_and_fresh_until():
         fresh_until=NOW + 120,
         windows=(Window("fiveHour", "5h", 50, NOW + 10000), Window("sevenDay", "week", 30, NOW + 86400)),
     )
-    slow_samples = [
-        (polled_at - i * 300, 50 - i * 2, NOW + 10000 + (i % 2) * 0.9) for i in range(8, -1, -1)
-    ]
+    slow_samples = [(polled_at - i * 300, 50 - i * 2, NOW + 10000 + (i % 2) * 0.9) for i in range(8, -1, -1)]
     assert slow.fresh(NOW)
     assert not slow.fresh(NOW + 200)
     assert estimate(slow, slow.windows[0], slow_samples, NOW).minutes is not None
@@ -1063,7 +1059,10 @@ def test_claude_ultra_cross_plan_and_agy_gemini_primary_rotation():
         status="ok",
         observed_at=NOW,
         plan="Edu",
-        windows=(Window("fiveHour", "5 hour", 94.0, NOW + 3600), Window("weekly", "Weekly", 30.0, NOW + 86400)),
+        windows=(
+            Window("fiveHour", "5 hour", 94.0, NOW + 3600),
+            Window("weekly", "Weekly", 30.0, NOW + 86400),
+        ),
     )
     pro = Account(
         "codex",
@@ -1181,7 +1180,9 @@ def test_manual_switch_noop_does_not_trigger_cooldown_and_prefetched_rotate_skip
     assert monitor.history.last_switch("claude") == 0
 
     # Prefetched state below threshold avoids a second provider.collect() call.
-    cool = ProviderState("claude", "Claude", [replace(active, windows=(Window("sevenDay", "w", 20, time.time() + 3600),))])
+    cool = ProviderState(
+        "claude", "Claude", [replace(active, windows=(Window("sevenDay", "w", 20, time.time() + 3600),))]
+    )
     before_reads = provider.reads
     rot = monitor.rotate("claude", Policy(), apply=True, prefetched=cool)
     assert not rot.switched and provider.reads == before_reads
@@ -1202,7 +1203,10 @@ def test_weekly_only_insights_cache_ttl_and_external_switch_misbilling(tmp_path)
         status="ok",
         observed_at=NOW,
         plan="Ultra",
-        windows=(Window("fiveHour", "5 hour", 0.0, None), Window("sevenDay", "Weekly", 75.0, NOW + 3.5 * 86400)),
+        windows=(
+            Window("fiveHour", "5 hour", 0.0, None),
+            Window("sevenDay", "Weekly", 75.0, NOW + 3.5 * 86400),
+        ),
     )
     c1 = Account(
         "codex",
@@ -1370,7 +1374,9 @@ def test_parse_codex_ignores_malformed_or_non_dict_lines():
         "note": "turn_context",
         "payload": {
             "type": "token_count",
-            "info": {"last_token_usage": {"input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10}},
+            "info": {
+                "last_token_usage": {"input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10}
+            },
         },
     }
     parsed = parse_codex((json.dumps(tok) + "\n").encode(), state)
@@ -1540,7 +1546,12 @@ def test_phase2_review_regressions(tmp_path):
         observed_at=NOW - 1200,
         windows=(Window("fiveHour", "5 hour", 40.0, NOW + 7200),),
     )
-    h.bulk([(stale_acct.key, "fiveHour", NOW - 1500, 10.0, NOW + 7200), (stale_acct.key, "fiveHour", NOW - 1200, 40.0, NOW + 7200)])
+    h.bulk(
+        [
+            (stale_acct.key, "fiveHour", NOW - 1500, 10.0, NOW + 7200),
+            (stale_acct.key, "fiveHour", NOW - 1200, 40.0, NOW + 7200),
+        ]
+    )
     stale_card = build_card(stale_acct, h, NOW)
     assert "▸" not in window_line(stale_card, 0, 80, "full", NOW).plain
     assert percent(99.6).plain == " 99%"
@@ -1554,12 +1565,26 @@ def test_phase2_review_regressions(tmp_path):
     r_earlier = _iso(NOW + 4 * 86400)
     cur = {
         "ts": NOW,
-        "groups": [{"display_name": "Gemini", "buckets": [{"bucket_id": "gemini-weekly", "remaining_fraction": 0.8, "reset_time": r_future}]}],
+        "groups": [
+            {
+                "display_name": "Gemini",
+                "buckets": [
+                    {"bucket_id": "gemini-weekly", "remaining_fraction": 0.8, "reset_time": r_future}
+                ],
+            }
+        ],
     }
     for step in range(1, 7):  # 6 polls * 60s = 360s (> 300s cap)
         incoming = {
             "ts": NOW + step * 60,
-            "groups": [{"display_name": "Gemini", "buckets": [{"bucket_id": "gemini-weekly", "remaining_fraction": 0.5, "reset_time": r_earlier}]}],
+            "groups": [
+                {
+                    "display_name": "Gemini",
+                    "buckets": [
+                        {"bucket_id": "gemini-weekly", "remaining_fraction": 0.5, "reset_time": r_earlier}
+                    ],
+                }
+            ],
         }
         cur = _stabilize_reading(cur, incoming)
         if step <= 5:
@@ -1579,7 +1604,9 @@ def test_phase2_review_regressions(tmp_path):
     # 4. Weekly 1.5%/h integer ticks (every 40m) keep burnout ETA at minute 35; <30s manual refresh steps count.
     w_reset = NOW + 4 * 86400
     w_win = Window("sevenDay", "Weekly", 12.0, w_reset)
-    w_acct = Account("claude", "1", "Ultra", "id-w1", active=True, status="ok", observed_at=NOW, windows=(w_win,))
+    w_acct = Account(
+        "claude", "1", "Ultra", "id-w1", active=True, status="ok", observed_at=NOW, windows=(w_win,)
+    )
     # Ticks at t = -115m (10%), -75m (11%), -35m (12%), then flat 12% through t = 0 (35m since last tick)
     tick_series = [
         (NOW - (23 - i) * 300, 10.0 if (23 - i) * 5 > 75 else 11.0 if (23 - i) * 5 > 35 else 12.0, w_reset)
@@ -1590,7 +1617,9 @@ def test_phase2_review_regressions(tmp_path):
 
     short_reset = NOW + 4 * 3600
     short_win = Window("fiveHour", "5 hour", 15.0, short_reset)
-    short_acct = Account("claude", "1", "Pro", "id-s1", active=True, status="ok", observed_at=NOW, windows=(short_win,))
+    short_acct = Account(
+        "claude", "1", "Pro", "id-s1", active=True, status="ok", observed_at=NOW, windows=(short_win,)
+    )
     manual_step_series = [
         (NOW - 1200, 10.0, short_reset),
         (NOW - 600, 12.0, short_reset),
@@ -1655,8 +1684,12 @@ def test_ultra_zero_five_hour_with_countdown_or_expired_epoch_is_ignored(tmp_pat
     assert empty_ultra_window(cand_expired, cand_expired.windows[0])
 
     # Guard rails: used > 0, used is None, or sole fiveHour window stay False.
-    nonzero = replace(cand_ticking, windows=(Window("fiveHour", "5 hour", 0.5, NOW + 3600), *cand_ticking.windows[1:]))
-    unknown = replace(cand_ticking, windows=(Window("fiveHour", "5 hour", None, NOW + 3600), *cand_ticking.windows[1:]))
+    nonzero = replace(
+        cand_ticking, windows=(Window("fiveHour", "5 hour", 0.5, NOW + 3600), *cand_ticking.windows[1:])
+    )
+    unknown = replace(
+        cand_ticking, windows=(Window("fiveHour", "5 hour", None, NOW + 3600), *cand_ticking.windows[1:])
+    )
     sole = replace(cand_ticking, windows=(Window("fiveHour", "5 hour", 0.0, NOW + 3600),))
     assert not empty_ultra_window(nonzero, nonzero.windows[0])
     assert not empty_ultra_window(unknown, unknown.windows[0])
@@ -1680,7 +1713,10 @@ def test_ultra_zero_five_hour_with_countdown_or_expired_epoch_is_ignored(tmp_pat
         status="ok",
         observed_at=NOW,
         plan="Pro",
-        windows=(Window("fiveHour", "5 hour", 90.0, NOW + 3600), Window("sevenDay", "Weekly", 40.0, NOW + 86400)),
+        windows=(
+            Window("fiveHour", "5 hour", 90.0, NOW + 3600),
+            Window("sevenDay", "Weekly", 40.0, NOW + 86400),
+        ),
     )
     mixed = ProviderState("claude", "Claude Code", [capped_pro, cand_ticking, cand_expired])
     bo = insights.blackout(mixed, 30.0, NOW)
@@ -1772,7 +1808,9 @@ def test_ledger_preloaded_scan_sql_aggregation_and_pulse_tokens(tmp_path):
     summary = ledger.summary(now, 7)
     assert summary.events == 3
     tok = summary.tokens["claude"]
-    assert tok == Totals(input=3_000.0, cache_read=15_000.0, cache_write_5m=600.0, cache_write_1h=0.0, output=900.0)
+    assert tok == Totals(
+        input=3_000.0, cache_read=15_000.0, cache_write_5m=600.0, cache_write_1h=0.0, output=900.0
+    )
     weights = ledger.rhythm_weights(now, 30)
     assert sum(weights) == pytest.approx(summary.cost["claude"])
 
@@ -1904,9 +1942,7 @@ def test_codex_edu_plan_benefits_and_credit_stats(tmp_path):
 
     # `creditAllowance.limitReached` surfaces Credit status even without `credits.limitReached`,
     # and `remaining` is derived when omitted.
-    bens_cap = benefits_from_usage(
-        {"creditAllowance": {"used": 500, "limit": 500, "limitReached": True}}
-    )
+    bens_cap = benefits_from_usage({"creditAllowance": {"used": 500, "limit": 500, "limitReached": True}})
     by_cap = {b.label: b.value for b in bens_cap}
     assert by_cap["Included credits"] == "500 / 500 (0 left)"
     assert by_cap["Credit status"] == "limit reached"
@@ -1943,9 +1979,13 @@ def test_codex_edu_plan_benefits_and_credit_stats(tmp_path):
     # NOW is 2027-01-15 UTC; seed 3 current-month sol sessions (2 normal + 1 huge outlier) on acct-1
     write_rollout("s1", "acct-pro-1", "gpt-6.1-sol", "2027-01-12T10:00:00Z", 200_000, 2_000_000, 40_000)
     write_rollout("s2", "acct-pro-1", "gpt-6.1-sol", "2027-01-13T10:00:00Z", 200_000, 2_000_000, 40_000)
-    write_rollout("s3_outlier", "acct-pro-1", "gpt-6.1-sol", "2027-01-14T10:00:00Z", 5_000_000, 10_000_000, 500_000)
+    write_rollout(
+        "s3_outlier", "acct-pro-1", "gpt-6.1-sol", "2027-01-14T10:00:00Z", 5_000_000, 10_000_000, 500_000
+    )
     # Seed 1 previous-month astra session within 30d on acct-edu-3 (0 sessions in Jan)
-    write_rollout("s4_prev_mo", "acct-edu-3", "gpt-6-astra", "2026-12-28T10:00:00Z", 300_000, 2_000_000, 60_000)
+    write_rollout(
+        "s4_prev_mo", "acct-edu-3", "gpt-6-astra", "2026-12-28T10:00:00Z", 300_000, 2_000_000, 60_000
+    )
 
     history = History(tmp_path / "h.sqlite3")
     ledger = Ledger(history, roots={"codex": codex_root})
@@ -1994,7 +2034,10 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
         observed_at=now,
         plan="Edu",
         account_id="acct-uni-3",
-        windows=(Window("fiveHour", "5 hour", 20.0, now + 3600), Window("weekly", "Weekly", 10.0, now + 86400)),
+        windows=(
+            Window("fiveHour", "5 hour", 20.0, now + 3600),
+            Window("weekly", "Weekly", 10.0, now + 86400),
+        ),
         benefits=(
             Benefit("Credits", "available · balance not disclosed"),
             Benefit("Subscription start", "2026-06-01T00:00:00+00:00", "meta"),
@@ -2144,7 +2187,9 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
     credit_prefs.save_cap(
         history,
         uni_edu,
-        codex_credits.CreditCapConfig(limit=7000.0, reset_day=None, offset=110.0, offset_cycle=int(cyc1.cycle_start)),
+        codex_credits.CreditCapConfig(
+            limit=7000.0, reset_day=None, offset=110.0, offset_cycle=int(cyc1.cycle_start)
+        ),
     )
     enriched = credit_prefs.enrich_codex_state(
         ProviderState("codex", "OpenAI Codex", [uni_edu]), history, ledger, now
@@ -2184,9 +2229,14 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
         "output_tokens": 40_000,
     }
     prefix_bytes = (
-        (json.dumps({"type": "session_meta", "payload": {"creator_account_id": "acct-fast-1"}}) + "\n").encode()
+        (
+            json.dumps({"type": "session_meta", "payload": {"creator_account_id": "acct-fast-1"}}) + "\n"
+        ).encode()
         + b'{"type":"event_msg","payload":{"type":"note","text":"carriage\rreturn"}}\n'
-        + (json.dumps({"type": "turn_context", "payload": {"model": "gpt-6.1-sol", "service_tier": "fast"}}) + "\n").encode()
+        + (
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-6.1-sol", "service_tier": "fast"}})
+            + "\n"
+        ).encode()
         + (
             json.dumps(
                 {
@@ -2194,8 +2244,14 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
                     "type": "event_msg",
                     "payload": {
                         "type": "token_count",
-                        "info": {"total_token_usage": {"total_tokens": 5000}, "last_token_usage": usage_block},
-                        "rate_limits": {"primary": {"used_percent": 100.0}, "secondary": {"used_percent": 10.0}},
+                        "info": {
+                            "total_token_usage": {"total_tokens": 5000},
+                            "last_token_usage": usage_block,
+                        },
+                        "rate_limits": {
+                            "primary": {"used_percent": 100.0},
+                            "secondary": {"used_percent": 10.0},
+                        },
                     },
                 }
             )
@@ -2211,7 +2267,10 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
                     "type": "event_msg",
                     "payload": {
                         "type": "token_count",
-                        "info": {"total_token_usage": {"total_tokens": 9000}, "last_token_usage": usage_block},
+                        "info": {
+                            "total_token_usage": {"total_tokens": 9000},
+                            "last_token_usage": usage_block,
+                        },
                         "rate_limits": {"primary": {"used_percent": 100.0}},
                     },
                 }
@@ -2225,8 +2284,14 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
                     "type": "event_msg",
                     "payload": {
                         "type": "token_count",
-                        "info": {"total_token_usage": {"total_tokens": 9000}, "last_token_usage": usage_block},
-                        "rate_limits": {"primary": {"used_percent": 100.0}, "secondary": {"used_percent": 12.0}},
+                        "info": {
+                            "total_token_usage": {"total_tokens": 9000},
+                            "last_token_usage": usage_block,
+                        },
+                        "rate_limits": {
+                            "primary": {"used_percent": 100.0},
+                            "secondary": {"used_percent": 12.0},
+                        },
                     },
                 }
             )
@@ -2256,7 +2321,14 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
         )
         db.execute(
             "INSERT INTO ledger_files VALUES (?, ?, ?, ?, ?, ?)",
-            (str(rollout), len(prefix_bytes), len(prefix_bytes), "2027-02-12T08:00:00Z", "gpt-6.1-sol", "acct-fast-1"),
+            (
+                str(rollout),
+                len(prefix_bytes),
+                len(prefix_bytes),
+                "2027-02-12T08:00:00Z",
+                "gpt-6.1-sol",
+                "acct-fast-1",
+            ),
         )
         db.execute(
             "INSERT INTO token_usage VALUES ('codex', 'gpt-6.1-sol', ?, ?, 200000, 2000000, 0, 0, 40000)",

@@ -88,11 +88,17 @@ class Monitor:
         ts = time.time() if now is None else now
         tier_by_identity: dict[str, tuple[int | None, str | None]] | None = None
         codex_prov = self.providers.get("codex")
-        if codex_prov is not None and hasattr(codex_prov, "backend") and hasattr(codex_prov.backend, "_read_sequence"):
+        if (
+            codex_prov is not None
+            and hasattr(codex_prov, "backend")
+            and hasattr(codex_prov.backend, "_read_sequence")
+        ):
             try:
                 backend = codex_prov.backend
                 seq_accounts = backend._read_sequence().get("accounts", {})
-                active_num = backend.current_account_number() if hasattr(backend, "current_account_number") else None
+                active_num = (
+                    backend.current_account_number() if hasattr(backend, "current_account_number") else None
+                )
                 tier_by_identity = {}
                 for num, row in seq_accounts.items():
                     if not isinstance(row, dict) or row.get("authMode") == "api_key":
@@ -100,7 +106,9 @@ class Monitor:
                     ident = f"{row.get('email', '')}|{row.get('accountId', '')}|False"
                     usd = row.get("rotaProTierUsd")
                     base_p = (
-                        codex_plan(backend._account_plan(str(num), row, str(active_num) if active_num else None))
+                        codex_plan(
+                            backend._account_plan(str(num), row, str(active_num) if active_num else None)
+                        )
                         if hasattr(backend, "_account_plan")
                         else None
                     )
