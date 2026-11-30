@@ -541,7 +541,7 @@ def test_cached_forecasts_expire_between_polls(monkeypatch, reset_first, elapsed
     after = ui.window_line(data, 0, 80, "full", now + elapsed).plain
     assert "~ ?" in " ".join(after.split()) and "~ 21m" not in after and "> @" not in after
     assert "!" not in after
-    monkeypatch.setattr(ui, "time", SimpleNamespace(time=lambda: now + elapsed))
+    monkeypatch.setattr(ui.dialogs, "time", SimpleNamespace(time=lambda: now + elapsed))
     body = ui.AccountInfoDialog(account, data).body_text().plain
     assert "~ ?" in body and "~ 21m" not in body
     # > @ remains in the explanatory legend, but cannot appear as this window's forecast.
