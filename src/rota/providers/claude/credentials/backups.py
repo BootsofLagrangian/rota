@@ -13,10 +13,9 @@ the retained ``.prev`` generation. Mixed into
 from __future__ import annotations
 
 import base64
-import os
-import sys
 from pathlib import Path
 
+from rota.providers.claude.credentials.encfile import atomic_b64_write
 from rota.providers.claude.credentials.kinds import (
     SECURITY_SERVICE,
     _StoreHost,
@@ -26,7 +25,6 @@ from rota.providers.errors import (
     CredentialError,
 )
 from rota.system import keychain as macos_keychain
-from rota.system.files import replace_with_retry
 
 
 class AccountBackupMixin:
@@ -109,31 +107,7 @@ class AccountBackupMixin:
 
     def _write_backup_enc(self, account_num: str, email: str, credentials: str) -> None:
         """Atomically write a per-account backup ``.enc`` (base64) file."""
-        self._atomic_b64_write(self._backup_enc_path(account_num, email), credentials)
-
-    def _atomic_b64_write(self, target: Path, credentials: str) -> None:
-        """Atomically write a base64-encoded credential file (0600)."""
-        self._host.credentials_dir.mkdir(parents=True, exist_ok=True)
-        enc_file = target
-        encoded = base64.b64encode(credentials.encode("utf-8")).decode("utf-8")
-        import tempfile
-
-        fd, tmp_path = tempfile.mkstemp(dir=str(self._host.credentials_dir), suffix=".tmp")
-        try:
-            os.write(fd, encoded.encode("utf-8"))
-            os.close(fd)
-            fd = -1
-            replace_with_retry(tmp_path, str(enc_file))
-            if sys.platform != "win32":
-                os.chmod(str(enc_file), 0o600)
-        except BaseException:
-            if fd >= 0:
-                os.close(fd)
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+        atomic_b64_write(self._host.credentials_dir, self._backup_enc_path(account_num, email), credentials)
 
     def _reconcile_enc_after_keychain_write(self, account_num: str, email: str, credentials: str) -> None:
         """Stop a leftover ``.enc`` from shadowing a just-written Keychain backup.
@@ -498,7 +472,7 @@ class AccountBackupMixin:
                     current,
                 )
             else:
-                self._atomic_b64_write(self._prev_backup_path(account_num, email), current)
+                atomic_b64_write(self._host.credentials_dir, self._prev_backup_path(account_num, email), current)
         except Exception as e:
             self._host._logger.warning(
                 f"Failed to retain previous credential generation for account {account_num}: {e}"

@@ -39,7 +39,6 @@ session-aware guards); it receives a ``ClaudeAccountSwitcher`` instance.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import time
@@ -47,6 +46,7 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from rota.providers.claude.credentials.kinds import keychain_service_name
 from rota.providers.claude.processes import ClaudeSession, scan_sessions
 from rota.providers.claude.snapshot import Platform
 from rota.providers.errors import (
@@ -213,20 +213,6 @@ def session_dir_for(backup_dir: Path, account_num: str, email: str) -> Path:
     ``<backup>/sessions/2-user_x.com/sessions/1234.json`` — intentional.
     """
     return backup_dir / "sessions" / f"{account_num}-{slugify_email(email)}"
-
-
-def keychain_service_name(config_dir: Path | str) -> str:
-    """Keychain service name Claude Code derives for this config dir.
-
-    Claude hashes the raw ``CLAUDE_CONFIG_DIR`` env var value, NFC-normalized
-    and unresolved (claude src ``envUtils.ts``/``macOsKeychainHelpers.ts``).
-    Hash exactly the string we export — never a resolved/realpath variant.
-    Accepts a ``str`` so a caller holding the raw env value can hash it without
-    a ``Path`` round-trip, which would drop a trailing slash or ``./``.
-    """
-    normalized = unicodedata.normalize("NFC", str(config_dir))
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
-    return f"Claude Code-credentials-{digest}"
 
 
 def _keychain_account_name() -> str:

@@ -12,8 +12,6 @@ claude-code does. Key rules (from claude-code source):
   ``.claude.json`` sits at homedir by default, not inside ``.claude/``.
 - Credentials: ``<config_home>/.credentials.json``.
 
-Also resolves the saved-account root (``<rota store>/cc``, see :mod:`rota.system.datadir`).
-
 References:
 - claude-code utils/env.ts getGlobalClaudeFile
 - claude-code utils/secureStorage/plainTextStorage.ts getStoragePath
@@ -23,7 +21,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rota.system.datadir import cc_root
 from rota.system.profiles import getenv
 
 
@@ -77,7 +74,3 @@ def get_credentials_path() -> Path:
     """Return the path to the Claude credentials file."""
     return get_claude_config_home() / ".credentials.json"
 
-
-def get_backup_root() -> Path:
-    """Return the saved-account root for Claude Code and Codex."""
-    return cc_root()

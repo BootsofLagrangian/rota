@@ -34,9 +34,6 @@ from rota.providers.claude.credentials.store import (  # noqa: F401  (constants 
     merge_shared_credential_fields,
     shared_credential_fields,
 )
-from rota.providers.claude.paths import (
-    get_backup_root,
-)
 from rota.providers.claude.processes import get_running_instances
 from rota.providers.claude.rows import (
     SCHEMA_VERSION,
@@ -83,6 +80,7 @@ from rota.system.console import (
     muted,
     warning,
 )
+from rota.system.datadir import cc_root
 from rota.system.logs import setup_logging
 
 # SECURITY_SERVICE and CLAUDE_CODE_KEYCHAIN_SERVICE now live in credentials.py
@@ -102,7 +100,7 @@ class ClaudeAccountSwitcher(
     def __init__(self, debug: bool = False):
         self.home = Path.home()
         self.platform = Platform.detect()
-        self.backup_dir = get_backup_root()
+        self.backup_dir = cc_root()
 
         self.sequence_file = self.backup_dir / "sequence.json"
         self.configs_dir = self.backup_dir / "configs"

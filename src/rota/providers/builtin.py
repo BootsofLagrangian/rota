@@ -290,7 +290,7 @@ class CodingProvider:
                         cred.get("refreshTokenExpiresAt"), milliseconds=True
                     )
                 else:
-                    from .codex.switcher import _decode_jwt_payload, read_verified_codex_auth
+                    from .codex.switcher import decode_jwt_payload, read_verified_codex_auth
 
                     slot_str = str(a.number)
                     meta_row = (
@@ -306,9 +306,9 @@ class CodingProvider:
                         self.backend, slot_str, meta_row, is_active=a.is_active, live_auth=codex_live_auth
                     )
                     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
-                    claims = _decode_jwt_payload(tokens.get("access_token"))
+                    claims = decode_jwt_payload(tokens.get("access_token"))
                     row["accessExpiresAt"] = credential_time(claims.get("exp"))
-                    id_claims = _decode_jwt_payload(tokens.get("id_token"))
+                    id_claims = decode_jwt_payload(tokens.get("id_token"))
                     ns = id_claims.get("https://api.openai.com/auth")
                     sub_start = ns.get("chatgpt_subscription_active_start") if isinstance(ns, dict) else None
                     if sub_start and timestamp(sub_start) is not None:

@@ -589,7 +589,7 @@ def test_claude_removal_reports_failed_session_keychain_cleanup(homes, monkeypat
 
 
 def test_claude_removal_preserves_redirected_current_secure_store(homes, monkeypatch):
-    from rota.providers.claude.session import keychain_service_name
+    from rota.providers.claude.credentials.kinds import keychain_service_name
     from rota.system import keychain as macos_keychain
 
     provider = seed_claude(homes)

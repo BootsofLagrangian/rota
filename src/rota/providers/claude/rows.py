@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 from rota.providers.claude import oauth
 from rota.providers.claude.usage import pace
+from rota.providers.claude.usage.entry import USAGE_API_KEY
 
 # Bump only on a breaking change to any payload shape. Scripts key off this.
 SCHEMA_VERSION = 1
@@ -25,9 +26,6 @@ SCHEMA_VERSION = 1
 # JSON projection agree instead of scattering raw strings.
 USAGE_NO_CREDENTIALS = "no credentials"
 USAGE_TOKEN_EXPIRED = "token expired"
-# API-key (``/login`` managed key) accounts have no subscription quota; usage is
-# reported as this sentinel instead of being fetched from the OAuth usage API.
-USAGE_API_KEY = "api key"
 # The active account's macOS Keychain was unreadable (locked / denied / timeout)
 # with no plaintext fallback — distinct from a genuinely empty slot, so the user
 # isn't misled into an unnecessary re-login.

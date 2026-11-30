@@ -3,7 +3,8 @@
 
 """Constants, outcome types and payload classification for the credential store.
 
-Everything here is store-independent: the Keychain service names, the bounded
+Everything here is store-independent: the Keychain service names (including
+the per-config-dir hashed name, :func:`keychain_service_name`), the bounded
 retry and cooldown knobs, :class:`ActiveCredentials`, the API-key vs OAuth
 classifiers, the machine-shared vs account-scoped field split, the
 ``customApiKeyResponses`` approved form, active-profile resolution of the OAuth
@@ -13,8 +14,10 @@ reads from its owner. Re-exported by :mod:`rota.providers.claude.credentials.sto
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
@@ -26,6 +29,20 @@ from rota.providers.claude.snapshot import Platform
 from rota.system.profiles import getenv
 
 _logger = logging.getLogger("rota.cc")
+
+
+def keychain_service_name(config_dir: Path | str) -> str:
+    """Keychain service name Claude Code derives for this config dir.
+
+    Claude hashes the raw ``CLAUDE_CONFIG_DIR`` env var value, NFC-normalized
+    and unresolved (claude src ``envUtils.ts``/``macOsKeychainHelpers.ts``).
+    Hash exactly the string we export — never a resolved/realpath variant.
+    Accepts a ``str`` so a caller holding the raw env value can hash it without
+    a ``Path`` round-trip, which would drop a trailing slash or ``./``.
+    """
+    normalized = unicodedata.normalize("NFC", str(config_dir))
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+    return f"Claude Code-credentials-{digest}"
 
 
 def _active_profile_is_default() -> bool:
@@ -67,10 +84,6 @@ def _active_oauth_keychain_services() -> list[str]:
     sees a logged-out profile and reaching into another store would report a
     credential claude is not using.
     """
-    # Local import: session imports from this module, so a top-level import
-    # would close the cycle. _read_capture_credentials does the same.
-    from rota.providers.claude.session import keychain_service_name
-
     secure_env = getenv("CLAUDE_SECURESTORAGE_CONFIG_DIR")
     if secure_env is not None:
         if not secure_env:

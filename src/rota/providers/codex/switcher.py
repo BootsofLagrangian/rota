@@ -19,7 +19,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,10 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rota.providers.claude.paths import get_backup_root
-from rota.providers.claude.processes import is_codex_running
-from rota.providers.claude.rows import USAGE_API_KEY
 from rota.providers.claude.snapshot import AccountSnapshot, AccountsSnapshot
+from rota.providers.claude.usage.entry import USAGE_API_KEY
 from rota.providers.claude.usage.store import SERVE_TTL_S, UsageEntry
 from rota.providers.codex.usage import (
     DEFAULT_CHATGPT_BASE_URL,
@@ -42,7 +42,41 @@ from rota.providers.codex.usage import (
 )
 from rota.providers.errors import AccountNotFoundError, ConfigError, SwitchError, ValidationError
 from rota.providers.locks import FileLock
+from rota.system.datadir import cc_root
 from rota.system.profiles import getenv
+
+logger = logging.getLogger("rota.cc")
+
+
+def is_codex_running() -> bool:
+    """Best-effort check for a live Codex CLI process.
+
+    Codex writes no PID or lock file we can trust for liveness, so this scans
+    the OS process table by executable name. It is only used to phrase the
+    post-switch reminder ("Codex is running, restart it" vs "ready on next
+    launch"); any failure returns ``False`` so detection never blocks a switch.
+    """
+    try:
+        if sys.platform == "win32":
+            completed = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq codex.exe", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return "codex.exe" in completed.stdout.lower()
+        # pgrep -x matches the executable name exactly, so it won't fire on
+        # ccswap itself or on unrelated paths that merely contain "codex".
+        completed = subprocess.run(
+            ["pgrep", "-x", "codex"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return completed.returncode == 0 and bool(completed.stdout.strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Codex process detection failed: %s", exc)
+        return False
 
 
 def _codex_restart_hint() -> str:
@@ -68,7 +102,7 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _decode_jwt_payload(token: object) -> dict[str, Any]:
+def decode_jwt_payload(token: object) -> dict[str, Any]:
     """Return unverified display claims from a JWT-shaped token.
 
     The claims only label a locally supplied credential; authentication remains
@@ -131,7 +165,7 @@ def _plan_type_from_auth(auth: dict[str, Any]) -> str:
     tokens = auth.get("tokens")
     token_data = tokens if isinstance(tokens, dict) else {}
     for key in ("id_token", "access_token"):
-        claims = _decode_jwt_payload(token_data.get(key))
+        claims = decode_jwt_payload(token_data.get(key))
         namespace = claims.get("https://api.openai.com/auth")
         if isinstance(namespace, dict):
             plan = namespace.get("chatgpt_plan_type")
@@ -165,7 +199,7 @@ class CodexAccountSwitcher:
     """Manage multiple file-backed Codex authentication documents."""
 
     def __init__(self, debug: bool = False) -> None:
-        self.backup_dir = get_backup_root()
+        self.backup_dir = cc_root()
         self.provider_dir = self.backup_dir / "codex"
         self.credentials_dir = self.provider_dir / "credentials"
         self.sequence_file = self.provider_dir / "sequence.json"
@@ -279,7 +313,7 @@ class CodexAccountSwitcher:
         mode = mode if isinstance(mode, str) else "unknown"
         tokens = auth.get("tokens")
         token_data = tokens if isinstance(tokens, dict) else {}
-        claims = _decode_jwt_payload(token_data.get("id_token"))
+        claims = decode_jwt_payload(token_data.get("id_token"))
         email = claims.get("email")
         if not isinstance(email, str) or not email:
             identity = auth.get("agent_identity")

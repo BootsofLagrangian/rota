@@ -71,7 +71,8 @@ def remove_coding(provider, slot, expected_key):
                 backend._store.delete_account_credentials_strict(slot, email)
                 (backend.configs_dir / f".claude-config-{slot}-{email}.json").unlink(missing_ok=True)
                 from ..system import keychain as macos_keychain
-                from .claude.session import clear_session_stale, keychain_service_name
+                from .claude.credentials.kinds import keychain_service_name
+                from .claude.session import clear_session_stale
                 from .claude.snapshot import Platform
 
                 # Cleanup must report failures that the older best-effort helpers swallow.

@@ -18,6 +18,11 @@ from dataclasses import dataclass, replace
 from rota.providers.claude import oauth
 from rota.providers.claude.usage.cadence import RECENT_429_WINDOW_S, SERVE_TTL_S, parse_reset_ts
 
+# API-key (``/login`` managed key) accounts have no subscription quota; usage is
+# reported as this sentinel instead of being fetched from the OAuth usage API.
+USAGE_API_KEY = "api key"
+# (Defined next to UsageEntry, whose ``sentinel`` carries it; rows.py re-imports it for the JSON projection.)
+
 # Freshness is the reader's judgment per purpose, not a global TTL.
 # SERVE_TTL_S (re-exported from poll_policy — fresher than this → serve
 # without fetching) doubles as the per-account sustained-rate governor: see

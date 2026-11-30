@@ -16,6 +16,7 @@ import json
 import time
 from pathlib import Path
 
+from rota.providers.claude.credentials.encfile import atomic_b64_write
 from rota.providers.claude.credentials.kinds import (
     _StoreHost,
 )
@@ -254,7 +255,7 @@ class UnclaimedStashMixin:
         # same second — append-only means no write may ever land on an
         # existing id.
         entry_id = f"{ts}-{digest}-{secrets.token_hex(3)}"
-        self._atomic_b64_write(self._stash_entry_path(entry_id), credentials)
+        atomic_b64_write(self._host.credentials_dir, self._stash_entry_path(entry_id), credentials)
         row = {
             "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             **context,

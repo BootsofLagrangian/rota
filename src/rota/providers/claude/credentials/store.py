@@ -9,15 +9,19 @@ and the ``.enc``-wins backup reconciliation. Split out of ``switcher.py`` so the
 switcher reads as account orchestration again.
 
 This module assembles :class:`CredentialStore` (constructor and state) from
-three mixins and re-exports the shared constants and helpers:
+four mixins and re-exports the shared constants and helpers:
 
 - :mod:`rota.providers.claude.credentials.kinds` — service names, retry/cooldown knobs,
   :class:`ActiveCredentials`, payload classification, ``_StoreHost``.
-- :mod:`rota.providers.claude.credentials.active` — Keychain routing and Claude Code's active
-  credential (OAuth and managed API key), ``~/.claude.json`` updates.
+- :mod:`rota.providers.claude.credentials.keychain` — Keychain routing shared by every half
+  (``_kc_call``, ``_use_keychain``, ``_pin_file_mode``, ``_keychain_unreadable``).
+- :mod:`rota.providers.claude.credentials.active` — Claude Code's active credential (OAuth and
+  managed API key), ``~/.claude.json`` updates.
 - :mod:`rota.providers.claude.credentials.backups` — per-account ``.enc`` / Keychain backups,
   reconciliation and the retained ``.prev`` copy.
 - :mod:`rota.providers.claude.credentials.stash` — unclaimed-credential safety copies.
+- :mod:`rota.providers.claude.credentials.encfile` — the atomic base64 file write that backups and
+  the stash share.
 
 ``CredentialStore`` is a leaf collaborator: it imports only the OS-primitive and
 path helpers (``macos_keychain``, ``paths``) and never imports ``switcher``. It
@@ -35,6 +39,7 @@ from rota.providers.claude.credentials.active import ActiveStoreMixin
 
 # Re-exported: the store's public surface stays importable from here.
 from rota.providers.claude.credentials.backups import AccountBackupMixin
+from rota.providers.claude.credentials.keychain import KeychainRoutingMixin
 from rota.providers.claude.credentials.kinds import (  # noqa: F401
     _ACTIVE_READ_ATTEMPTS,
     _ACTIVE_READ_RETRY_DELAY,
@@ -58,7 +63,7 @@ from rota.providers.claude.credentials.kinds import (  # noqa: F401
 from rota.providers.claude.credentials.stash import UnclaimedStashMixin
 
 
-class CredentialStore(ActiveStoreMixin, AccountBackupMixin, UnclaimedStashMixin):
+class CredentialStore(KeychainRoutingMixin, ActiveStoreMixin, AccountBackupMixin, UnclaimedStashMixin):
     """Owns the active and per-account backup credential stores.
 
     One store per switcher: the capability cache is per-process, learned from real
