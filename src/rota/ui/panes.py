@@ -169,7 +169,7 @@ class BoardPanesMixin:
     def update_status(self):
         width = self.size.width - 2
         msg_low = self.message.lower()
-        copied = self.message.startswith("복사됨") or msg_low.startswith("copied")
+        copied = msg_low.startswith("copied")
         warn = not copied and any(
             word in msg_low for word in ("held", "hold", "failed", "timeout", "unverified", "not switch")
         )

@@ -1205,11 +1205,11 @@ async def test_drag_to_copy_announces_toast_and_status_without_switching_card(tm
         assert app.selected_key == initial_key
         assert app.clipboard
         assert not app.clipboard.endswith("   ")
-        assert app.message.startswith("복사됨 · ")
+        assert app.message.startswith("Copied · ")
         status_render = app.query_one("#status", Static).render()
         assert any(OK in str(span.style) for span in status_render.spans)
         assert len(app._notifications) == 1
-        assert next(iter(app._notifications)).message.startswith("복사됨 · ")
+        assert next(iter(app._notifications)).message.startswith("Copied · ")
 
         # Pressing `ctrl+c` while text is selected keeps the stripped text (no fit() right-padding).
         dragged_clean = app.clipboard

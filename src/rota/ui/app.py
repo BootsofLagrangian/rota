@@ -207,8 +207,8 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         copy_text_everywhere(self, text)
         preview, meta = copy_preview_label(text)
         self.clear_notifications()
-        self.notify(f"복사됨 · {preview} ({meta})", timeout=2.2, markup=False)
-        self.status(f"복사됨 · {preview} ({meta})")
+        self.notify(f"Copied · {preview} ({meta})", timeout=2.2, markup=False)
+        self.status(f"Copied · {preview} ({meta})")
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
         widget, _ = self.screen.get_widget_and_offset_at(event.x, event.y)
