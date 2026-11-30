@@ -7,6 +7,8 @@
 # The bundle embeds the interpreter, Textual and the internal provider backends; the target machine needs no Python.
 # --onedir avoids extracting 19 MB to /tmp/_MEI* on every invocation; a uv-managed standalone CPython (default 3.13)
 # avoids dragging in conda/system ICU/libstdc++.
+# --collect-submodules rota keeps the layered packages (engine.registry imports the built-in providers lazily,
+# inside registry()) in the bundle even if modulegraph misses a function-level import.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +26,7 @@ uv pip install --python "${PY}" -q -r build/requirements-build.txt .
 "${PY}" -m PyInstaller --noconfirm --clean --onedir --name rota \
   --distpath build/dist --workpath build/pyinstaller --specpath build --paths src \
   --collect-all textual \
+  --collect-submodules rota \
   --collect-all keyring \
   --copy-metadata rota \
   --add-data "$(pwd)/LICENSES/antigravity-swap.txt:LICENSES" \

@@ -2431,6 +2431,10 @@ def test_public_plugin_imports_stay_light():
         "from rota.providers import Provider\n"
         "from rota.domain.contract import Provider as Real\n"
         "assert Provider is Real\n"
+        "import rota.domain.models as real_models\n"
+        "import rota.models as models\n"
+        "assert all(getattr(models, n) is getattr(real_models, n) for n in models.__all__)\n"
+        "from rota.models import Account, Benefit, ProviderState, SwitchResult, Window, number, timestamp\n"
         "assert not [m for m in sys.modules if m.startswith(('rota.providers.', 'rota.engine'))], "
         "sorted(m for m in sys.modules if m.startswith('rota'))\n"
     )

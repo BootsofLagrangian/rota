@@ -1,7 +1,7 @@
 # Provider extension contract
 
-Providers implement the `rota.providers.Provider` protocol and return the normalised models from
-`models.py`. The entry point must resolve to a zero-argument factory:
+Providers implement the `rota.providers.Provider` protocol (defined in `src/rota/domain/contract.py`) and return
+the normalised models from `rota.models` (defined in `src/rota/domain/models.py`). The entry point must resolve to a zero-argument factory:
 
 ```toml
 [project.entry-points."rota.providers"]
@@ -23,7 +23,7 @@ Percentages are 0–100 and may exceed 100 for over-use; negative, NaN and infin
 Every constraint the provider enforces must be a window; a missing one must not be filled with 0.
 **Benefits** are verified facts shown separately and never influence rotation.
 
-The built-in providers declare their minimum required windows in `rotation.py`. A new provider should add its
+The built-in providers declare their minimum required windows in `src/rota/domain/rotation.py`. A new provider should add its
 required quota set to `decide()`'s baseline and test that a missing window is refused. Plugins without a baseline
 are only required to have the windows observed on the active account, so the adapter must return every constraint.
 
