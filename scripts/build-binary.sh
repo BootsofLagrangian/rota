@@ -23,13 +23,18 @@ PY="${VENV}/bin/python"; [ -x "${PY}" ] || PY="${VENV}/Scripts/python.exe"
 uv export --group dev --no-emit-project --no-hashes -o build/requirements-build.txt >/dev/null
 uv pip install --python "${PY}" -q -r build/requirements-build.txt .
 
+# Git Bash on Windows reports /d/a/...; PyInstaller needs a native path (D:/a/...).
+ROOT="$(pwd)"
+SEP=":"
+if command -v cygpath >/dev/null 2>&1; then ROOT="$(cygpath -m "${ROOT}")"; SEP=";"; fi
+
 "${PY}" -m PyInstaller --noconfirm --clean --onedir --name rota \
   --distpath build/dist --workpath build/pyinstaller --specpath build --paths src \
   --collect-all textual \
   --collect-submodules rota \
   --copy-metadata rota \
-  --add-data "$(pwd)/LICENSES/antigravity-swap.txt:LICENSES" \
-  --add-data "$(pwd)/LICENSES/ccswap.txt:LICENSES" \
+  --add-data "${ROOT}/LICENSES/antigravity-swap.txt${SEP}LICENSES" \
+  --add-data "${ROOT}/LICENSES/ccswap.txt${SEP}LICENSES" \
   "$@" \
   src/rota/__main__.py
 
