@@ -43,10 +43,11 @@ Compatibility contracts:
 ## Claude / Codex source attribution
 
 `src/rota/providers/claude/` and `src/rota/providers/codex/` adapt **errhythm/ccswap 0.38.0** (reference commit
-`27b5b7004ae07b26a1fe1f3304e508c63f5ce8ea`). The lifecycle primitives shared by both families live in
-`src/rota/providers/errors.py`, `locks.py` and `client_ids.py`, and the OS helpers carved from the same port
-(`keychain.py`, `files.py`, `profiles.py`, `console.py`, `logs.py`) in `src/rota/system/`. Every derived file keeps
-the two-line attribution header. The installed PyPI wheel pinned by the old lockfile was the
+`27b5b7004ae07b26a1fe1f3304e508c63f5ce8ea`). The lifecycle primitives carved from the same port and shared by
+both families live in `src/rota/providers/errors.py` and `locks.py`, and the derived OS helpers (`keychain.py`,
+`files.py`, `console.py`, `logs.py`) in `src/rota/system/`. Every derived file keeps the two-line attribution
+header. `src/rota/providers/client_ids.py` and `src/rota/system/profiles.py` are rota's own code, not derived
+from ccswap, and carry no attribution header. The installed PyPI wheel pinned by the old lockfile was the
 source, SHA-256 `18a9d0c1d10556fd0a877a0456af7561d7fdbb7a972735b82fff4b33e1a1c2dc`.
 The MIT copyright and permission notice is retained in `LICENSES/ccswap.txt` and included in source, wheel
 and single-file distributions.
@@ -103,7 +104,7 @@ incomplete file cleanup explicitly. A failed registry write leaves stored creden
 OpenAI's OAuth JWT (`chatgpt_plan_type`) and `/wham/usage` identify `$500/month` Pro Max accounts as `promax`
 (`Pro $500`, compact card badge `Pro+`), generic Pro accounts as `pro` (`Pro`, `$200/month` default), and
 `education` / `edu` accounts as `Edu`. Because `ultrafast` rolled out to `sol` models on standard Pro accounts,
-`domain/plans.py` and `providers/codex/tiers.py` never probe `/codex/models` or infers billing prices from model speed flags. Card headers render
+`domain/plans.py` and `providers/codex/tiers.py` never probe `/codex/models` or infer billing prices from model speed flags. Card headers render
 compact, tier-colored pills (`Pro+`, `Pro`, `Pro-`, `Ultra`, `Ultra-`, `Max`, `Edu`) so column alignment stays tight
 across sibling cards, while detail views display full plan names and dollar rates.
 

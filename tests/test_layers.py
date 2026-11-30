@@ -32,9 +32,13 @@ ALLOWED = {
 EXCEPTIONS: set[tuple[str, str]] = set()
 
 # Domain is pure rules: no file, process, network or database access.
-DOMAIN_FORBIDDEN_STDLIB = {
-    "filelock",
+DOMAIN_FORBIDDEN_IMPORTS = {
+    # stdlib
+    "fcntl",
+    "glob",
     "http",
+    "io",
+    "msvcrt",
     "os",
     "shutil",
     "socket",
@@ -42,6 +46,11 @@ DOMAIN_FORBIDDEN_STDLIB = {
     "subprocess",
     "tempfile",
     "urllib",
+    # third-party I/O
+    "filelock",
+    "httpx",
+    "keyring",
+    "requests",
 }
 
 
@@ -182,20 +191,20 @@ def _family(module: str) -> str | None:
 
 
 def test_provider_families_keep_their_direction():
-    """codex may reuse claude (one way); claude never imports codex; agy imports neither. The adapters
-    (builtin, removal, demo) sit on top: no family imports them."""
-    adapters = {"builtin", "removal", "demo"}
+    """Allow-list of edges between provider subpackages. The only family-to-family edge is codex -> claude;
+    every family may use the shared primitives (errors, locks, client_ids); the primitives import no family
+    or adapter. The adapters (builtin, removal, demo) sit on top: no family or primitive imports them."""
     families = {"claude", "codex", "agy"}
+    primitives = {"errors", "locks", "client_ids"}
     bad = []
     for e in EDGES:
         src, dst = _family(e.source), _family(e.target)
-        if src not in families or dst is None or src == dst:
+        if dst is None or src == dst:
             continue
-        if dst in adapters:
-            bad.append(e)
-        elif src == "claude" and dst == "codex":
-            bad.append(e)
-        elif src == "agy" and dst in {"claude", "codex"}:
+        if src in families:
+            if not (dst in primitives or (src, dst) == ("codex", "claude")):
+                bad.append(e)
+        elif src in primitives and dst not in primitives:
             bad.append(e)
     assert not bad, _report(bad)
 
@@ -215,9 +224,20 @@ def test_claude_storage_and_usage_never_import_the_switcher():
 
 
 def test_domain_does_no_io():
-    bad = {m: sorted(external_imports(m) & DOMAIN_FORBIDDEN_STDLIB) for m in MODULES if layer(m) == "domain"}
+    bad = {m: sorted(external_imports(m) & DOMAIN_FORBIDDEN_IMPORTS) for m in MODULES if layer(m) == "domain"}
     bad = {m: names for m, names in bad.items() if names}
     assert not bad, bad
+
+
+def test_domain_never_calls_open():
+    bad = [
+        f"{m}:{node.lineno}"
+        for m in MODULES
+        if layer(m) == "domain"
+        for node in ast.walk(_parse(m))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open"
+    ]
+    assert not bad, "domain calls the builtin open(): " + ", ".join(bad)
 
 
 @pytest.mark.parametrize(
