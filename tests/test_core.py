@@ -1858,6 +1858,7 @@ def test_procs_stale_all_scans_proc_once_and_cli_version_defers_heavy_imports(mo
         "    pass\n"
         "assert 'rich' not in sys.modules, list(sys.modules)\n"
         "assert 'rota.providers' not in sys.modules, list(sys.modules)\n"
+        "assert 'rota.engine' not in sys.modules, list(sys.modules)\n"
     )
     proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr

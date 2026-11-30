@@ -703,3 +703,38 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     assert client_ids.claude_client_id() == uuid
     monkeypatch.setenv("ROTA_CLAUDE_CLIENT_ID", "override")
     assert client_ids.claude_client_id() == "override"
+
+
+def test_cli_codex_cap_and_tier_commands(homes, tmp_path, capsys):
+    """`prices cap` / `prices account` (engine.commands) save to the stores and report usage errors."""
+    from rota.cli import main
+    from rota.records import credits as credit_prefs
+    from rota.records.history import History
+
+    provider = seed_codex(homes)
+    number = provider.backend.current_account_number()
+    data = tmp_path / "state"
+    data.mkdir()
+    base = ["--data-dir", str(data)]
+
+    with pytest.raises(SystemExit) as exc:
+        main(["prices", "cap", number, "--credits", "0", *base])
+    assert exc.value.code == 2
+    assert "--credits must be greater than 0" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["prices", "cap", number, "--credits", "7000", "--reset-day", "32", *base])
+    assert "--reset-day must be 'auto' or 1..31" in capsys.readouterr().err
+
+    assert main(["prices", "cap", number, "--credits", "7000", "--reset-day", "5", *base]) == 0
+    assert "monthly cap 7,000 cr · saved · day 5 UTC" in capsys.readouterr().out
+    caps, _ = credit_prefs.load_codex_credit_prefs(History(data))
+    assert [(c.limit, c.reset_day) for c in caps.values()] == [(7000.0, 5)]
+    assert main(["prices", "cap", number, "--clear", *base]) == 0
+    assert "cleared monthly credit cap" in capsys.readouterr().out
+    assert credit_prefs.load_codex_credit_prefs(History(data))[0] == {}
+
+    assert main(["prices", "account", "codex", number, "--usd", "200", *base]) == 0
+    assert f"Codex #{number}: Pro $200 (saved by you)" in capsys.readouterr().out
+    assert provider.backend._read_sequence()["accounts"][number]["rotaProTierUsd"] == 200
+    assert main(["prices", "account", "codex", number, "--clear", *base]) == 0
+    assert f"Codex #{number}: automatic label (" in capsys.readouterr().out
