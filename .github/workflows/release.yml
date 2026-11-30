@@ -1,6 +1,6 @@
 name: release
 
-# Tag `vX.Y.Z` → single-file binaries for every platform, attached to a GitHub release.
+# Tag `vX.Y.Z` → a self-contained build folder per platform, archived and attached to a GitHub release.
 on:
   push:
     tags: ["v*"]
@@ -17,8 +17,8 @@ jobs:
         include:
           - os: ubuntu-22.04        # oldest glibc among the runners: the binary then runs on newer distros too
             target: linux-x86_64
-          # - os: ubuntu-22.04-arm   # free for public repositories only; enable after going public
-          #   target: linux-arm64
+          - os: ubuntu-22.04-arm
+            target: linux-arm64
           - os: macos-latest
             target: macos-arm64
           - os: windows-latest

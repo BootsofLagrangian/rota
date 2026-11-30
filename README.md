@@ -393,7 +393,7 @@ The build uses a uv-managed standalone CPython (3.13 by default, `PYTHON=3.12` t
 interpreters drag ICU and libstdc++ along and triple size and start-up time. Dependencies come pinned from
 `uv.lock`. The output is a folder rather than a single file, so it starts without unpacking anything; install it
 outside the account store (the script prints the commands, using `~/.local/lib/rota`). A build runs only on the OS
-and architecture it was built on; the release workflow builds Linux x86_64, macOS arm64 and Windows x86_64 on tags
+and architecture it was built on; the release workflow builds Linux (x86_64, arm64), macOS arm64 and Windows x86_64 on tags
 and publishes each folder as an archive with SHA-256 checksums.
 
 ## Verification
