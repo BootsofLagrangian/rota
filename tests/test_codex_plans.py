@@ -2,11 +2,11 @@
 
 import pytest
 
-from rota.domain import credits as codex_credits
 from rota.domain.models import Account, Benefit, ProviderState
 from rota.domain.plans import apply_pro_tier_to_account
 from rota.domain.pulse import PRICES
 from rota.providers.codex.tiers import PlanLabels
+from rota.records import credits as credit_prefs
 from rota.records.history import History
 from rota.records.prices import PriceBook
 
@@ -78,7 +78,7 @@ def test_enrich_codex_state_heals_stale_inferred_pro_500_and_education_snapshot(
         plan="Education",
     )
     state = ProviderState("codex", "OpenAI Codex", [stale_pro, saved_pro, legacy_edu])
-    healed = codex_credits.enrich_codex_state(state, history, None, 1_790_000_000.0)
+    healed = credit_prefs.enrich_codex_state(state, history, None, 1_790_000_000.0)
     assert healed.accounts[0].plan == "Pro"
     assert healed.accounts[0].benefits == ()
     # User-saved Pro $500 stays untouched!

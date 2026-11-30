@@ -56,7 +56,7 @@ class Monitor:
             now = time.time()
             self.history.record(state.accounts, now)
             if state.provider == "codex":
-                from ..domain.credits import enrich_codex_state, observe_codex_reset_state
+                from ..records.credits import enrich_codex_state, observe_codex_reset_state
 
                 observe_codex_reset_state(self.history, state.accounts, now)
                 state = enrich_codex_state(state, self.history, self.ledger, now)
@@ -82,8 +82,8 @@ class Monitor:
 
     def apply_codex_caps(self, states: list[ProviderState], now: float | None = None) -> list[ProviderState]:
         """Re-enrich Codex accounts in `states` with saved Pro tiers, monthly caps & local overage usage (no HTTP)."""
-        from ..domain.credits import enrich_codex_state
         from ..domain.plans import PRO_TIERS, apply_pro_tier_to_account, codex_plan, is_pro_plan_label
+        from ..records.credits import enrich_codex_state
 
         ts = time.time() if now is None else now
         tier_by_identity: dict[str, tuple[int | None, str | None]] | None = None
@@ -126,6 +126,77 @@ class Monitor:
                     s = ProviderState(s.provider, s.title, synced_accts, s.error)
             out.append(enrich_codex_state(s, self.history, self.ledger, ts))
         return out
+
+    # The board's routes to Codex store writes, credit prefs, Pulse and process scans: ui never imports
+    # providers, records or system directly.
+
+    def credit_prefs(self) -> tuple[dict, dict]:
+        """Saved Codex `(caps_by_digest, observed_reset_day_by_digest)` from the history prefs table."""
+        from ..records.credits import load_codex_credit_prefs
+
+        return load_codex_credit_prefs(self.history)
+
+    def save_credit_cap(self, account, config) -> None:
+        """Save (or with `config=None` clear) a Codex account's monthly credit cap."""
+        from ..records.credits import save_cap
+
+        save_cap(self.history, account, config)
+
+    def set_pro_tier(self, slot: str, tier: int | None):
+        """Write a saved Codex Pro account's price tier (`None` returns it to the automatic label)."""
+        from ..providers.codex.tiers import set_pro_tier
+
+        return set_pro_tier(self.providers["codex"].backend, slot, tier)
+
+    def codex_tier_hint(
+        self, slot: str, identity: str, current_pro_tier: int | None
+    ) -> tuple[int | None, str | None]:
+        """`(saved Pro tier, automatic Pro plan label)` for Codex slot `slot`, read from its saved-account row.
+
+        `current_pro_tier` is returned unchanged unless it is None and the row (still `identity`) saved one.
+        Best effort: any failure keeps what was found so far.
+        """
+        from ..domain.plans import PRO_TIERS, codex_plan
+
+        base_pro_plan: str | None = None
+        try:
+            backend = self.providers["codex"].backend
+            seq_row = backend._read_sequence().get("accounts", {}).get(slot, {})
+            row_ident = f"{seq_row.get('email', '')}|{seq_row.get('accountId', '')}|False"
+            if row_ident == identity:
+                if current_pro_tier is None:
+                    saved_usd = seq_row.get("rotaProTierUsd")
+                    if type(saved_usd) is int and saved_usd in PRO_TIERS:
+                        current_pro_tier = saved_usd
+                if hasattr(backend, "_account_plan") and hasattr(backend, "current_account_number"):
+                    active_num = backend.current_account_number()
+                    bp = backend._account_plan(slot, seq_row, str(active_num) if active_num else None)
+                    base_pro_plan = codex_plan(bp)
+        except Exception:
+            pass
+        return current_pro_tier, base_pro_plan
+
+    def pulse(self, states: list[ProviderState], now: float, days: int, with_ledger: bool, pool: str):
+        """Pulse statistics for `states`; `with_ledger=False` is the instant quota-only first paint."""
+        from ..domain import pulse as pulse_stats
+
+        return pulse_stats.compute(
+            states,
+            self.history,
+            now,
+            days,
+            self.ledger if with_ledger else None,
+            self.prices,
+            pool,
+            credit_prefs=self.credit_prefs,
+        )
+
+    def stale_holders(self, providers: list[str]):
+        """`(last switch per provider, processes that predate it)` for the board's details pane."""
+        from . import aftercare
+
+        switches = {p: self.history.last_switch(p) for p in providers}
+        return switches, aftercare.holders(switches)
 
     def rotate(
         self,

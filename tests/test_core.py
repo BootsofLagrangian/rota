@@ -1977,6 +1977,7 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
 
     from rota.domain import credits as codex_credits
     from rota.domain.models import Account, Benefit, ProviderState, Window
+    from rota.records import credits as credit_prefs
     from rota.records.history import History
     from rota.records.ledger import Ledger
 
@@ -2038,9 +2039,9 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
         observed_at=now - 3600,
         benefits=(Benefit("Credit status", "limit reached"),),
     )
-    codex_credits.observe_codex_reset_state(history, [reached_acct], now - 3600)
-    codex_credits.observe_codex_reset_state(history, [corp_acct], now)
-    _caps, obs = codex_credits.load_codex_credit_prefs(history)
+    credit_prefs.observe_codex_reset_state(history, [reached_acct], now - 3600)
+    credit_prefs.observe_codex_reset_state(history, [corp_acct], now)
+    _caps, obs = credit_prefs.load_codex_credit_prefs(history)
     assert obs[codex_credits.identity_digest(corp_acct.identity)] == 16
 
     # 5) Exact overage credit tracking + /status duplicate dedup + Fast 2x multiplier
@@ -2139,12 +2140,12 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
     assert abs(ov_usd - 3.60) < 1e-6
 
     # Save a 7,000 cr cap + 110 cr manual offset for current cycle -> 90 + 110 = 200 / 7000 (6800 left)
-    codex_credits.save_cap(
+    credit_prefs.save_cap(
         history,
         uni_edu,
         codex_credits.CreditCapConfig(limit=7000.0, reset_day=None, offset=110.0, offset_cycle=int(cyc1.cycle_start)),
     )
-    enriched = codex_credits.enrich_codex_state(
+    enriched = credit_prefs.enrich_codex_state(
         ProviderState("codex", "OpenAI Codex", [uni_edu]), history, ledger, now
     )
     bens = {b.label: b.value for b in enriched.accounts[0].benefits}
@@ -2152,7 +2153,7 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
 
     # Next month (March 2027): manual offset from Feb automatically expires to 0!
     march_now = datetime(2027, 3, 5, 12, 0, tzinfo=timezone.utc).timestamp()
-    enriched_mar = codex_credits.enrich_codex_state(
+    enriched_mar = credit_prefs.enrich_codex_state(
         ProviderState("codex", "OpenAI Codex", [uni_edu]), history, ledger, march_now
     )
     bens_mar = {b.label: b.value for b in enriched_mar.accounts[0].benefits}
@@ -2277,6 +2278,7 @@ def test_codex_cycle_rollover_sleep_guard_and_verified_live_auth(tmp_path):
     from rota.domain import credits as codex_credits
     from rota.domain.models import Account, Benefit
     from rota.providers.codex.switcher import read_verified_codex_auth
+    from rota.records import credits as credit_prefs
     from rota.records.history import History
 
     # 1) Stale `Allow reset` right after Feb 1 rollover rolls forward to Feb 1 -> Mar 1
@@ -2316,9 +2318,9 @@ def test_codex_cycle_rollover_sleep_guard_and_verified_live_auth(tmp_path):
         observed_at=feb02,
         benefits=(),
     )
-    codex_credits.observe_codex_reset_state(history, [acct_reached], jan31)
-    codex_credits.observe_codex_reset_state(history, [acct_awake], feb02)
-    _caps, obs = codex_credits.load_codex_credit_prefs(history)
+    credit_prefs.observe_codex_reset_state(history, [acct_reached], jan31)
+    credit_prefs.observe_codex_reset_state(history, [acct_awake], feb02)
+    _caps, obs = credit_prefs.load_codex_credit_prefs(history)
     assert codex_credits.identity_digest(acct_awake.identity) not in obs
 
     # Steady-state `reached=False` polls perform zero SQLite writes (`PRAGMA data_version` / row unchanged)
@@ -2335,7 +2337,7 @@ def test_codex_cycle_rollover_sleep_guard_and_verified_live_auth(tmp_path):
         observed_at=feb02 + 600,
         benefits=(),
     )
-    codex_credits.observe_codex_reset_state(history, [acct_later], feb02 + 600)
+    credit_prefs.observe_codex_reset_state(history, [acct_later], feb02 + 600)
     with history.connect() as db:
         after_val = db.execute(
             "SELECT value FROM prefs WHERE key=?", (codex_credits.limit_state_key(acct_awake.identity),)

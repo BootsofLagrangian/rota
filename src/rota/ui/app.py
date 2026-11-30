@@ -22,11 +22,10 @@ from textual.widgets import Footer, Static
 
 from ..domain import credits as codex_credits
 from ..domain import plans as codex_plans
-from ..domain import pulse as pulse_stats
 from ..domain.models import ProviderState
 from ..domain.rotation import Policy, decide
+from ..engine import aftercare
 from ..engine.monitor import explain
-from ..system import procs as proc_scan
 from .cards import AccountCard, CardData, build_card, shown
 from .clipboard import clean_selected_text, copy_preview_label, copy_text_everywhere
 from .dialogs import (
@@ -132,7 +131,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse = None
         self.pulse_panel = None
         self.pulse_view: bool = False
-        self.stale: dict[str, proc_scan.Stale] = {}  # provider → processes that predate its last switch
+        self.stale: dict[str, aftercare.Stale] = {}  # provider → processes that predate its last switch
         self._layout_lock = asyncio.Lock()
         self._layout_gen = 0
         self.selected_key = None
@@ -346,21 +345,17 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
     async def refresh_pulse(self):
         """Statistics for the Pulse column: quota history first (fast), then the transcript ledger."""
         now = time.time()
-        states, history, ledger = self.states, self.monitor.history, self.monitor.ledger
+        states = self.states
         pool = self.policy.pool
         try:
             if self.pulse is None:  # first paint only: quota-based statistics are instant
-                self.pulse = await asyncio.to_thread(
-                    pulse_stats.compute, states, history, now, 7, None, self.monitor.prices, pool
-                )
+                self.pulse = await asyncio.to_thread(self.monitor.pulse, states, now, 7, False, pool)
                 if self.pulse_panel is not None:
                     self.pulse_panel.refresh()
                 self.update_top()
             # Later refreshes keep showing the previous Pulse until the complete one is ready: swapping in an
             # interim quota-only version made the panel shrink for a frame on every refresh.
-            self.pulse = await asyncio.to_thread(
-                pulse_stats.compute, states, history, now, 7, ledger, self.monitor.prices, pool
-            )
+            self.pulse = await asyncio.to_thread(self.monitor.pulse, states, now, 7, True, pool)
         except Exception:
             return
         await self.scan_processes(now)
@@ -383,15 +378,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
 
     async def scan_processes(self, now):
         """Processes that predate each provider's last switch; shown in the details pane, never as a toast."""
-        history = self.monitor.history
         providers = [s.provider for s in self.states]
-
-        def _scan():
-            switches = {p: history.last_switch(p) for p in providers}
-            return switches, proc_scan.stale_all(switches)
-
         try:
-            switches, stale = await asyncio.to_thread(_scan)
+            switches, stale = await asyncio.to_thread(self.monitor.stale_holders, providers)
             self._last_switches.update(switches)
             self.stale = stale
         except Exception:
@@ -634,29 +623,11 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         base_pro_plan: str | None = None
         codex_prov = self.monitor.providers.get("codex")
         if is_pro and not self.demo and codex_prov is not None and hasattr(codex_prov, "backend"):
-            try:
-                from ..domain.plans import codex_plan
-
-                backend = codex_prov.backend
-                seq_row = (await asyncio.to_thread(backend._read_sequence)).get("accounts", {}).get(account.slot, {})
-                row_ident = f"{seq_row.get('email', '')}|{seq_row.get('accountId', '')}|False"
-                if row_ident == account.identity:
-                    if current_pro_tier is None:
-                        saved_usd = seq_row.get("rotaProTierUsd")
-                        if type(saved_usd) is int and saved_usd in codex_plans.PRO_TIERS:
-                            current_pro_tier = saved_usd
-                    if hasattr(backend, "_account_plan") and hasattr(backend, "current_account_number"):
-                        active_num = await asyncio.to_thread(backend.current_account_number)
-                        bp = await asyncio.to_thread(
-                            backend._account_plan, account.slot, seq_row, str(active_num) if active_num else None
-                        )
-                        base_pro_plan = codex_plan(bp)
-            except Exception:
-                pass
+            current_pro_tier, base_pro_plan = await asyncio.to_thread(
+                self.monitor.codex_tier_hint, account.slot, account.identity, current_pro_tier
+            )
         now = time.time()
-        caps, observed = await asyncio.to_thread(
-            codex_credits.load_codex_credit_prefs, self.monitor.history
-        )
+        caps, observed = await asyncio.to_thread(self.monitor.credit_prefs)
         digest = codex_credits.identity_digest(account.identity)
         current = caps.get(digest)
         obs_day = observed.get(digest)
@@ -679,16 +650,12 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         target_tier = None if mode == "clear" else pro_tier
         tier_changed = is_pro and target_tier != current_pro_tier
         if tier_changed and not self.demo and codex_prov is not None and hasattr(codex_prov, "backend"):
-            from ..providers.codex.tiers import set_pro_tier  # TODO(layers): route through engine
-
             try:
-                await asyncio.to_thread(set_pro_tier, codex_prov.backend, account.slot, target_tier)
+                await asyncio.to_thread(self.monitor.set_pro_tier, account.slot, target_tier)
             except Exception as exc:
                 self.status(f"Pro tier update held · {explain(exc)}")
                 return
-        await asyncio.to_thread(
-            codex_credits.save_cap, self.monitor.history, account, target_cap
-        )
+        await asyncio.to_thread(self.monitor.save_credit_cap, account, target_cap)
         if tier_changed:
             self.states = [
                 ProviderState(

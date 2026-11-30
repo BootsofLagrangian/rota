@@ -17,6 +17,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from ..system import procs
+from ..system.procs import Stale
 
 TITLES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 
@@ -42,6 +43,11 @@ class Report:
         if self.error:
             parts.append(f"cleanup failed · {self.error}")
         return " · ".join(parts)
+
+
+def holders(switches: dict[str, float]) -> dict[str, Stale]:
+    """Processes started before each provider's last switch (`switches`: provider -> switch time)."""
+    return procs.stale_all(switches)
 
 
 def _run(argv: list[str], timeout: float = 40.0) -> subprocess.CompletedProcess:

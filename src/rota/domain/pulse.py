@@ -173,7 +173,11 @@ def compute(
     ledger=None,
     prices=None,
     pool: str = "gemini",
+    credit_prefs=None,
 ) -> Pulse:
+    """`credit_prefs` is a zero-argument callable returning the saved Codex `(caps, observed_days)`
+    (engine passes `Monitor.credit_prefs`); it is only called when the ledger reports credit stats.
+    None means no saved caps or observations."""
     pulse = Pulse()
     if prices is None and ledger is not None:
         prices = getattr(ledger, "prices", None)
@@ -205,9 +209,9 @@ def compute(
             if prices is not None:
                 pulse.price_note = prices.describe(month.by_model, now)
             if hasattr(ledger, "codex_credit_stats"):
-                from .credits import identity_digest, infer_credit_cycle, load_codex_credit_prefs
+                from .credits import identity_digest, infer_credit_cycle
 
-                caps, observed = load_codex_credit_prefs(history)
+                caps, observed = credit_prefs() if credit_prefs is not None else ({}, {})
                 acct_cycles: dict[str, float] = {}
                 for st in states:
                     if st.provider != "codex":
