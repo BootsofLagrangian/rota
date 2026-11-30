@@ -13,10 +13,14 @@ class DemoProvider:
         self.id, self.title = provider, title
         self.active = "1"
         self.started = time.time()
+        self.removed: set[str] = set()
         self.extra: list[str] = []  # labels added through the board's enrol flow
 
     def enroll_login(self, workdir):
         return None  # no interactive step in the demo
+
+    def register_current(self):
+        return self.enroll_register(None)
 
     def enroll_register(self, workdir):
         self.extra.append(f"Added {len(self.extra) + 1}")
@@ -58,7 +62,7 @@ class DemoProvider:
                     ),
                 )
                 if self.id == "claude" and i == 3:
-                    windows = windows[1:]  # a verified Ultra account: no 5-hour window at all
+                    windows = windows[1:]  # an Ultra response with no reported 5-hour window
                 benefits = (
                     (Benefit("Reset coupons", "2 available · demo"), Benefit("Extra usage", "4.20 / 30 USD"))
                     if self.id == "claude"
@@ -93,7 +97,16 @@ class DemoProvider:
             )
         if self.id == "agy":
             accounts[-1] = replace(accounts[-1], status="unavailable", observed_at=now - 1800)
-        return ProviderState(self.id, self.title, accounts)
+        return ProviderState(self.id, self.title, [a for a in accounts if a.slot not in self.removed])
+
+    def remove(self, slot, expected_key):
+        account = next((a for a in self.collect().accounts if a.slot == slot), None)
+        if account is None or account.key != expected_key:
+            raise ValueError("Account list changed")
+        self.removed.add(slot)
+        if self.active == slot:
+            self.active = ""
+        return f"DEMO · removed saved account #{slot}"
 
     def switch(self, slot):
         changed = self.active != slot

@@ -30,3 +30,14 @@ are only required to have the windows observed on the active account, so the ada
 `collect` and `switch` are blocking; the UI runs them on a background thread and the Monitor serialises calls on one
 instance. `switch` reports whether the switch really happened and what the user must do for running sessions.
 Plugins that handle credentials themselves own their locking and atomic writes.
+
+Optional account-management methods:
+
+- `register_current() -> str`: capture the CLI login in this shell's existing provider profile. It must not
+  launch a login flow, change the active credential or mutate the process-wide environment.
+- `remove(slot: str, expected_key: str) -> str`: called after a confirmation dialog. Recheck the selected
+  account key under the store lock before deleting its saved entry. Preserve the live CLI login and conversation
+  history, coordinate with refresh consumers and report incomplete cleanup explicitly.
+
+`Account.diagnostic` contains safe explanatory text, never raw endpoint errors. Optional `access_expires_at`,
+`login_expires_at` and `retry_at` are epoch seconds for recorded expiry/retry data. Unknown values stay `None`.

@@ -62,15 +62,51 @@ class Account:
     plan: str = ""  # subscription tier for the header badge: "Ultra", "Max", "Pro", …
     account_id: str = ""  # the login's id as transcripts record it (Codex: chatgpt account id); "" if unknown
 
+    diagnostic: str = ""
+    access_expires_at: float | None = None
+    login_expires_at: float | None = None
+    retry_at: float | None = None
+    fresh_until: float | None = None
+
     @property
     def key(self) -> str:
         digest = hashlib.sha256(self.identity.encode()).hexdigest()[:24]
         return f"{self.provider}:{self.slot}:{digest}"
 
     def fresh(self, now: float, max_age: float = 300) -> bool:
-        return (
-            self.status == "ok" and self.observed_at is not None and -5 <= now - self.observed_at <= max_age
-        )
+        if self.status != "ok" or self.observed_at is None or now - self.observed_at < -5:
+            return False
+        if now - self.observed_at <= max_age:
+            return True
+        return self.fresh_until is not None and now <= min(self.fresh_until, self.observed_at + 3600)
+
+
+SHORT_WINDOW_KEYS = {"fiveHour", "gemini-5h", "3p-5h", "gemini-models"}
+WEEKLY_WINDOW_KEYS = {"sevenDay", "weekly", "gemini-weekly", "3p-weekly"}
+
+
+def is_short_key(key: str) -> bool:
+    if key.startswith("scoped:"):
+        return False
+    return key in SHORT_WINDOW_KEYS or key.endswith("5h") or key.startswith("gemini-models:")
+
+
+def is_weekly_key(key: str) -> bool:
+    if key.startswith("scoped:"):
+        return False
+    return key in WEEKLY_WINDOW_KEYS or key.endswith("weekly")
+
+
+def empty_ultra_window(account: Account, window: Window) -> bool:
+    """A returned zero-usage session placeholder on Claude Ultra is not an active reset window."""
+    return (
+        account.provider == "claude"
+        and account.plan == "Ultra"
+        and window.key == "fiveHour"
+        and window.used is not None
+        and window.used <= 0
+        and any(w.key != "fiveHour" for w in account.windows)
+    )
 
 
 @dataclass
@@ -83,11 +119,18 @@ class ProviderState:
 
 def state_from_dict(data: dict) -> ProviderState:
     """Inverse of dataclasses.asdict for a ProviderState (used by the start-up snapshot cache)."""
+    known = set(Account.__dataclass_fields__) - {"windows", "benefits"}
+    window_keys = set(Window.__dataclass_fields__)
+    benefit_keys = set(Benefit.__dataclass_fields__)
     accounts = []
     for a in data.get("accounts") or []:
-        windows = tuple(Window(**w) for w in a.get("windows") or ())
-        benefits = tuple(Benefit(**b) for b in a.get("benefits") or ())
-        fields = {k: v for k, v in a.items() if k not in {"windows", "benefits"}}
+        windows = tuple(
+            Window(**{k: v for k, v in w.items() if k in window_keys}) for w in a.get("windows") or ()
+        )
+        benefits = tuple(
+            Benefit(**{k: v for k, v in b.items() if k in benefit_keys}) for b in a.get("benefits") or ()
+        )
+        fields = {k: v for k, v in a.items() if k in known}
         accounts.append(Account(**fields, windows=windows, benefits=benefits))
     return ProviderState(data["provider"], data["title"], accounts, data.get("error"))
 

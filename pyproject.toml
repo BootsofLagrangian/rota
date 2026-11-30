@@ -1,10 +1,12 @@
 [project]
 name = "rota"
-version = "0.1.0"
-description = "Quota board and conservative account rotation for Claude Code, OpenAI Codex and Antigravity, built on CCSwap"
+version = "0.5.0"
+description = "Quota board and conservative account rotation for Claude Code, OpenAI Codex and Antigravity"
 requires-python = ">=3.12"
 readme = "README.md"
-dependencies = ["ccswap==0.38.0", "antigravity-swap==0.3.0", "textual>=8.2.8,<9", "filelock>=3.16"]
+license = "MIT"
+license-files = ["LICENSE", "LICENSES/*.txt"]
+dependencies = ["textual>=8.2.8,<9", "filelock>=3.16"]
 
 [project.scripts]
 rota = "rota.cli:main"

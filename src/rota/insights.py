@@ -9,10 +9,13 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .models import Account, ProviderState
-
-SHORT_KEYS = {"fiveHour", "gemini-5h", "3p-5h", "gemini-models"}
-WEEKLY_KEYS = {"sevenDay", "weekly", "gemini-weekly", "3p-weekly"}
+from .models import (
+    Account,
+    ProviderState,
+    empty_ultra_window,
+    is_short_key,
+    is_weekly_key,
+)
 
 
 def same_reset(a, b, tolerance: float = 120.0) -> bool:
@@ -23,26 +26,40 @@ def same_reset(a, b, tolerance: float = 120.0) -> bool:
     return abs(a - b) <= tolerance
 
 
-def short_window(account: Account):
-    return next(
-        (w for w in account.windows if w.key.split(":", 1)[-1] in SHORT_KEYS or w.key.endswith("5h")), None
-    )
+def ordered_windows(account: Account, pool: str = "gemini"):
+    """Account windows without empty Ultra placeholders, scoped to the active AGY pool so unrelated pools
+    (e.g. `gemini-models` 5h and `3p-weekly`) are never mixed."""
+    windows = [w for w in account.windows if not empty_ultra_window(account, w)]
+    if account.provider != "agy":
+        return windows
+    if pool in {"gemini", "3p"}:
+        return [w for w in windows if w.pool == pool]
+    gemini = [w for w in windows if w.pool == "gemini"]
+    return gemini if gemini else windows
 
 
-def weekly_window(account: Account):
-    return next((w for w in account.windows if w.key.split(":", 1)[-1] in WEEKLY_KEYS), None)
+def short_window(account: Account, pool: str = "gemini"):
+    return next((w for w in ordered_windows(account, pool) if is_short_key(w.key)), None)
+
+
+def weekly_window(account: Account, pool: str = "gemini"):
+    return next((w for w in ordered_windows(account, pool) if is_weekly_key(w.key)), None)
 
 
 def window_length(account: Account, window):
     """Seconds in the quota window when it can be inferred from the key (or from a sibling sharing the reset)."""
-    key = window.key.split(":", 1)[-1]
-    if key == "fiveHour" or key.endswith("5h"):
+    if is_short_key(window.key):
         return 5 * 3600
-    if key in {"sevenDay", "weekly"} or key.endswith("weekly"):
+    if is_weekly_key(window.key):
         return 7 * 86400
     for other in account.windows:
-        if other.key != window.key and window.resets_at and same_reset(other.resets_at, window.resets_at):
-            length = window_length(account, other) if ":" not in other.key else None
+        if (
+            other.key != window.key
+            and not empty_ultra_window(account, other)
+            and window.resets_at
+            and same_reset(other.resets_at, window.resets_at)
+        ):
+            length = window_length(account, other) if not other.key.startswith("scoped:") else None
             if length:
                 return length
     return None
@@ -56,44 +73,114 @@ def pace(account: Account, window, now: float):
     return min(1.0, max(0.0, 1 - (window.resets_at - now) / length))
 
 
-def ewma_rate(samples, now: float, span: float = 7200, tau: float = 1800.0):
-    """Smoothed growth in %/h: exponentially weighted mean of interval rates (30-minute time constant), so a
-    three-minute sub-agent burst no longer swings the arrow. None with less than 5 minutes of data; a reset
-    (drop of 30+ points) is returned as that negative rate so the UI can label it."""
-    recent = [(at, used) for at, used in samples if now - at <= span]
+REPLICA_JITTER_PT = 2.0
+
+
+def cycle_samples(
+    samples,
+    current_reset: float | None = None,
+    current_used: float | None = None,
+    now: float | None = None,
+) -> list[tuple[float, float]]:
+    """Slice samples to the active cycle and clamp <=2 pt replica jitter so usage stays monotonic."""
+    if current_used is not None and current_reset is None and current_used <= 0:
+        return []
+    if now is not None and current_reset is not None and current_reset <= now:
+        return []
+    out: list[tuple[float, float]] = []
+    peak = 0.0
+    prev_reset: float | None = None
+    for item in samples:
+        at, used = item[0], item[1]
+        reset = item[2] if len(item) >= 3 else None
+        if now is not None and reset is not None and reset <= now:
+            out = []
+            peak = 0.0
+            prev_reset = None
+            continue
+        if current_reset is not None and reset is not None and not same_reset(reset, current_reset):
+            out = []
+            peak = 0.0
+            prev_reset = None
+            continue
+        if prev_reset is not None and reset is not None and not same_reset(prev_reset, reset):
+            out = []
+            peak = used
+        elif out and peak - used > REPLICA_JITTER_PT:
+            out = []
+            peak = used
+        else:
+            peak = max(peak, used) if out else used
+        out.append((at, peak))
+        if reset is not None:
+            prev_reset = reset
+    if current_used is not None and out and peak - current_used > REPLICA_JITTER_PT:
+        return []
+    return out
+
+
+def ewma_rate(
+    samples,
+    now: float,
+    span: float = 7200,
+    tau: float = 1800.0,
+    idle_s: float = 3600.0,
+):
+    """Non-negative smoothed growth in %/h over the current reset cycle (30-minute time constant)."""
+    windowed = [s for s in samples if 0 <= now - s[0] <= span]
+    recent = cycle_samples(windowed)
     if len(recent) < 2 or recent[-1][0] - recent[0][0] < 300:
         return None
+    first_at_peak = next(t for t, u in recent if u >= recent[-1][1])
+    if recent[-1][0] - first_at_peak >= idle_s:
+        return 0.0
     weighted = total = 0.0
-    for (t0, u0), (t1, u1) in zip(recent, recent[1:]):
-        if t1 - t0 < 30:
+    anchor_t, anchor_u = recent[0]
+    for t1, u1 in recent[1:]:
+        if t1 - anchor_t < 30:
             continue
-        rate = (u1 - u0) / ((t1 - t0) / 3600)
-        if rate < -30:
-            return rate
-        weight = math.exp(-(now - t1) / tau) * (t1 - t0)
+        rate = max(0.0, (u1 - anchor_u) / ((t1 - anchor_t) / 3600))
+        weight = tau * (math.exp(-(now - t1) / tau) - math.exp(-(now - anchor_t) / tau))
         weighted += weight * rate
         total += weight
-    return weighted / total if total else None
+        anchor_t, anchor_u = t1, u1
+    if not total:
+        return None
+    if now - anchor_t >= 30:
+        total += tau * (1.0 - math.exp(-(now - anchor_t) / tau))
+    return max(0.0, weighted / total)
 
 
 def growth(rows, since: float) -> dict[tuple[str, str], float]:
-    """Sum of positive usage deltas per (account, window) since `since`, ignoring resets and long gaps."""
+    """Sum of net usage growth per (account, window) since `since`, ignoring resets, gaps, and replica bounce."""
     out: dict[tuple[str, str], float] = {}
-    previous = None
+    previous = None  # (account, window, observed, high_water, reset)
     for account, window, observed, used, reset in rows:
         if observed < since:
-            previous = (account, window, observed, used, reset)
+            if (
+                previous
+                and previous[:2] == (account, window)
+                and same_reset(previous[4], reset)
+                and previous[3] - used <= REPLICA_JITTER_PT
+            ):
+                previous = (account, window, observed, max(previous[3], used), reset)
+            else:
+                previous = (account, window, observed, used, reset)
             continue
         if (
             previous
             and previous[:2] == (account, window)
             and same_reset(previous[4], reset)
             and observed - previous[2] <= 3600
+            and previous[3] - used <= REPLICA_JITTER_PT
         ):
-            delta = used - previous[3]
+            high = max(previous[3], used)
+            delta = high - previous[3]
             if 0 < delta <= 100:
                 out[(account, window)] = out.get((account, window), 0.0) + delta
-        previous = (account, window, observed, used, reset)
+            previous = (account, window, observed, high, reset)
+        else:
+            previous = (account, window, observed, used, reset)
     return out
 
 
@@ -107,9 +194,15 @@ class Binding:
     short_headroom: float  # 5h points left right now
 
 
-def binding(account: Account, growth_map, now: float) -> Binding | None:
-    short, weekly = short_window(account), weekly_window(account)
-    if short is None or weekly is None or short.used is None or weekly.used is None:
+def binding(account: Account, growth_map, now: float, pool: str = "gemini") -> Binding | None:
+    short, weekly = short_window(account, pool), weekly_window(account, pool)
+    if (
+        short is None
+        or weekly is None
+        or short.pool != weekly.pool
+        or short.used is None
+        or weekly.used is None
+    ):
         return None
     g_short = growth_map.get((account.key, short.key), 0.0)
     g_week = growth_map.get((account.key, weekly.key), 0.0)
@@ -138,13 +231,16 @@ class Blackout:
     uncapped: tuple[str, ...] = ()  # slots with weekly headroom and no 5-hour window at all (Claude Ultra)
 
 
-def blackout(state: ProviderState, rate: float | None, now: float) -> Blackout | None:
+def blackout(state: ProviderState, rate: float | None, now: float, pool: str = "gemini") -> Blackout | None:
     if not rate or rate <= 0:
         return None
     usable = [
         a
         for a in state.accounts
-        if not a.api_key and not a.disabled and a.switchable and (short_window(a) or weekly_window(a))
+        if not a.api_key
+        and not a.disabled
+        and a.switchable
+        and (short_window(a, pool) or weekly_window(a, pool))
     ]
     if not usable:
         return None
@@ -152,7 +248,7 @@ def blackout(state: ProviderState, rate: float | None, now: float) -> Blackout |
     resets = []
     uncapped = []
     for a in usable:
-        short, weekly = short_window(a), weekly_window(a)
+        short, weekly = short_window(a, pool), weekly_window(a, pool)
         if weekly is not None and weekly.used is not None and weekly.used >= 99:
             continue  # weekly lock-out: not part of the chain
         if short is None:
@@ -176,11 +272,11 @@ class Prewarm:
     active_exhaust_s: float
 
 
-def prewarm(state: ProviderState, rate: float | None, now: float) -> Prewarm | None:
+def prewarm(state: ProviderState, rate: float | None, now: float, pool: str = "gemini") -> Prewarm | None:
     if not rate or rate <= 0:
         return None
     active = next((a for a in state.accounts if a.active), None)
-    short = short_window(active) if active else None
+    short = short_window(active, pool) if active else None
     if short is None or short.used is None:
         return None
     exhaust = max(0.0, 100 - short.used) / rate * 3600
@@ -189,7 +285,7 @@ def prewarm(state: ProviderState, rate: float | None, now: float) -> Prewarm | N
     for a in state.accounts:
         if a.active or a.api_key or a.disabled or not a.switchable:
             continue
-        w = short_window(a)
+        w = short_window(a, pool)
         if w is not None and (w.used or 0) == 0 and w.resets_at is None:  # 5h clock has not started
             return Prewarm(a.slot, a.label, exhaust)
     return None
@@ -236,7 +332,7 @@ class Session:
 
 
 def session(
-    provider: str, requests, now: float, ttl_s: float = 3600.0, floor_tokens: float = 30_000
+    provider: str, requests, now: float, ttl_s: float = 300.0, floor_tokens: float = 30_000
 ) -> Session | None:
     rows = [r for r in requests if r[0] == provider and r[2] >= now - 6 * 3600]
     if not rows:
@@ -260,7 +356,9 @@ class StopWork:
     recover_at: float | None  # when the active 5h window resets if you stop now
 
 
-def stop_work(requests, states: list[ProviderState], today_cost: float, now: float) -> StopWork | None:
+def stop_work(
+    requests, states: list[ProviderState], today_cost: float, now: float, pool: str = "gemini"
+) -> StopWork | None:
     recent = [r for r in requests if r[2] >= now - 1800]
     if len(recent) < 12:
         return None
@@ -270,16 +368,19 @@ def stop_work(requests, states: list[ProviderState], today_cost: float, now: flo
     hour = datetime.fromtimestamp(now).hour
     late = hour >= 23 or hour < 6
     hot = any(
-        (short_window(a).used or 0) >= 85 for s in states for a in s.accounts if a.active and short_window(a)
+        (short_window(a, pool).used or 0) >= 85
+        for s in states
+        for a in s.accounts
+        if a.active and short_window(a, pool)
     )
     if ratio < 150 or not (late or hot):
         return None
     reason = "late-night loop" if late else "5h window nearly spent"
     resets = [
-        short_window(a).resets_at
+        short_window(a, pool).resets_at
         for s in states
         for a in s.accounts
-        if a.active and short_window(a) and short_window(a).resets_at
+        if a.active and short_window(a, pool) and short_window(a, pool).resets_at
     ]
     return StopWork(ratio, len(recent), reason, min(resets) if resets else None)
 
@@ -358,7 +459,13 @@ def misbilled(state: ProviderState, by_account, since: float, since_switch: bool
 
 
 def compute(
-    states: list[ProviderState], history, ledger, prices, pulse_today_cost: float, now: float
+    states: list[ProviderState],
+    history,
+    ledger,
+    prices,
+    pulse_today_cost: float,
+    now: float,
+    pool: str = "gemini",
 ) -> Insights:
     """All insights for the board; every piece degrades to None/empty on thin data."""
     out = Insights()
@@ -369,21 +476,28 @@ def compute(
     quota_30m: dict[str, float | None] = {}
     for state in states:
         for a in state.accounts:
-            b = binding(a, growth_map, now)
+            b = binding(a, growth_map, now, pool)
             if b is not None:
                 out.bindings[a.key] = b
         active = next((a for a in state.accounts if a.active), None)
-        short = short_window(active) if active else None
+        short = short_window(active, pool) if active else None
+        week = weekly_window(active, pool) if active else None
+        short_rate = None
         rate = None
         if active and short:
-            samples = [(at, used) for at, used, _ in history.samples(active.key, short.key, now)]
-            rate = ewma_rate(samples, now)
+            samples = (
+                []
+                if short.used is None
+                else cycle_samples(
+                    history.samples(active.key, short.key, now), short.resets_at, short.used, now
+                )
+            )
+            short_rate = rate = ewma_rate(samples, now, idle_s=1800.0) if active.fresh(now) else None
             earlier = [used for at, used in samples if at <= now - 1800]
             quota_30m[state.provider] = (
-                (short.used - earlier[-1]) if earlier and short.used is not None else None
+                max(0.0, short.used - earlier[-1]) if earlier and short.used is not None else None
             )
             frac = pace(active, short, now)
-            week = weekly_window(active)
             wfrac = pace(active, week, now) if week else None
             devs = [
                 u - f * 100
@@ -392,11 +506,27 @@ def compute(
             ]
             if devs:
                 deviations[state.provider] = max(devs)
+        elif active and week:
+            samples = (
+                []
+                if week.used is None
+                else cycle_samples(
+                    history.samples(active.key, week.key, now), week.resets_at, week.used, now
+                )
+            )
+            rate = ewma_rate(samples, now, idle_s=3600.0) if active.fresh(now) else None
+            earlier = [used for at, used in samples if at <= now - 1800]
+            quota_30m[state.provider] = (
+                max(0.0, week.used - earlier[-1]) if earlier and week.used is not None else None
+            )
+            wfrac = pace(active, week, now)
+            if week.used is not None and wfrac is not None:
+                deviations[state.provider] = week.used - wfrac * 100
         rates[state.provider] = rate
-        bo = blackout(state, rate, now)
+        bo = blackout(state, short_rate, now, pool)
         if bo is not None:
             out.blackouts[state.provider] = bo
-        pw = prewarm(state, rate, now)
+        pw = prewarm(state, short_rate, now, pool)
         if pw is not None:
             out.prewarms[state.provider] = pw
     if ledger is not None:
@@ -409,18 +539,28 @@ def compute(
             lev = leverage(state.provider, requests, prices, quota_30m.get(state.provider), now)
             if lev is not None:
                 out.leverages[state.provider] = lev
-            ses = session(state.provider, requests, now)
+            ttl_s = (
+                3600.0
+                if state.provider == "claude"
+                and hasattr(ledger, "has_1h_cache")
+                and ledger.has_1h_cache("claude", now - 3600)
+                else 300.0
+            )
+            ses = session(state.provider, requests, now, ttl_s=ttl_s)
             if ses is not None:
                 out.sessions[state.provider] = ses
-        out.stop = stop_work(requests, states, pulse_today_cost, now)
+        out.stop = stop_work(requests, states, pulse_today_cost, now, pool=pool)
         for state in states:
             switched = history.last_switch(state.provider)
-            since = max(switched, now - 6 * 3600) if switched else now - 6 * 3600
+            since_switch = bool(switched) and switched >= now - 6 * 3600
+            # Without a board switch, only inspect the last 30 minutes so external logins (ccswap / codex login)
+            # do not look "misbilled" for 6 hours because of work done before switching.
+            since = switched if since_switch else now - 1800
             try:
                 rows = ledger.requests_by_account(state.provider, since)
             except Exception:
                 continue
-            mb = misbilled(state, rows, since, bool(switched) and since == switched)
+            mb = misbilled(state, rows, since, since_switch)
             if mb is not None:
                 out.misbilled[state.provider] = mb
     out.failover = failover(deviations, rates)

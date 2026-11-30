@@ -1,10 +1,10 @@
 # rota
 
 **A duty roster for your AI coding accounts: one terminal board for Claude Code, OpenAI Codex and Antigravity
-quotas, built on CCSwap.** A *rota* says who is on duty; this one says which account is, and when the next one takes over.
+quotas.** A *rota* says who is on duty; this one says which account is, and when the next one takes over.
 Per-account usage windows, reset times, whatever the provider discloses about coupons, credits and extra usage,
-and conservative account rotation, all in one place. It reuses the accounts you already registered with
-CCSwap / antigravity-swap and never creates a credential store of its own.
+and conservative account rotation, all in one place. rota registers, refreshes and switches the saved logins
+itself.
 
 ![Demo board at 150×42 (synthetic accounts and usage)](docs/board-demo.svg)
 
@@ -12,19 +12,20 @@ The same ten demo accounts on an 80×24 terminal, still without scrolling:
 
 ![Demo board at 80×24 (synthetic accounts and usage)](docs/board-demo-80x24.svg)
 
-And on a 60×20 one, where every account becomes a single line:
+And on a 60×20 one, where all ten accounts remain visible:
 
 ![Demo board at 60×20 (synthetic accounts and usage)](docs/board-demo-60x20.svg)
 
 ## Install
 
 Grab the single-file binary for your platform from the [releases page](../../releases) and put it on your `PATH`.
-It embeds Python, Textual, CCSwap and antigravity-swap; the machine needs nothing else.
+It embeds Python, Textual and all three provider backends; besides it you only need the CLIs you actually use
+(`claude`, `codex`, `agy`).
 
 ```bash
 install -m 755 rota-linux-x86_64 ~/.local/bin/rota
 rota --demo board        # synthetic data, touches no real account
-rota board               # your CCSwap / aswap accounts
+rota board               # your registered accounts
 ```
 
 From source (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
@@ -38,9 +39,9 @@ uv tool install .                # global `rota` command
 Register accounts by logging in with each CLI and saving that login; repeat per account:
 
 ```bash
-uv run ccswap add          # current Claude Code login
-uv run ccswap codex add    # current Codex login
-uv run aswap add           # current agy login
+uv run rota add claude     # current Claude Code login
+uv run rota add codex      # current Codex login
+uv run rota add agy        # current agy login (internal backend)
 ```
 
 Or press `n` inside the board: it logs in inside a throw-away profile directory and registers the result without
@@ -53,23 +54,47 @@ Auto rotation is **off** by default.
 | Key | Action |
 | --- | --- |
 | `↑` `↓` (`k` `j`) | Select account, wrapping across providers |
-| `←` `→` (`h` `l`) | Jump to the next provider's first account |
+| `←` `→` (`h` `l`) | Jump to the next provider's last selected account |
+| `0` / `1` `2` `3` | Return to all providers (`0`) or jump to a provider's last selected account (`1`–`3`) |
 | `s` / `Enter` | Switch to the selected account (confirmation dialog) |
-| `r` | Refresh |
+| `r` | Force an immediate refresh across providers (throttled for 20 s against rapid repeats) |
 | `a` | Auto rotation on/off, applied to all providers from the next refresh |
-| `p` | Antigravity pool (all / Gemini / Claude·GPT): what rotation looks at and which windows the AGY card shows. `all` shows Gemini always and Claude/GPT only once they carry usage |
-| `f` | Cycle the filter (All → Claude → Codex → AGY), same as clicking the buttons |
-| `n` | Add an account |
+| `u` | Toggle full-board [Pulse](#pulse-panel) usage and API-equivalent value view on any terminal size |
+| `p` | Antigravity pool (Gemini / 3p / all): what rotation looks at and which windows the AGY card shows. Defaults to `gemini` and remembers your last choice; `all` shows Gemini always and Claude/GPT only once they carry usage |
+| `f` | Cycle the filter (All → Claude → Codex → AGY), remembered across runs |
+| `n` | Save the current login or sign in to another account |
+| `i` | Open selected account details: errors, token/login expiry, benefits, operational insights and usage |
+| `c` | Configure selected Codex account's Pro tier (`$100`/`$200`/`$500`) and/or monthly credit cap & reset schedule |
+| `d` | Remove the selected saved account (confirmation required) |
 | `q` | Quit |
 
 Clicking a card selects it. The filter only changes what is drawn; rotation still covers every provider.
-`NO_COLOR` disables colours. Wide terminals get the [Pulse panel](#pulse-panel) on the right.
+`NO_COLOR` disables colours. Wide terminals (`≥ 160` cols) get the [Pulse panel](#pulse-panel) beside the cards; narrower terminals keep a live value ticker in the top bar and open the full-board Pulse view on `u`.
 
 Each account header carries a **plan badge** (`Ultra` / `Max` / `Pro` / `Plus` / `Ultra Lite` …). Claude's comes from
-the `subscriptionType` / `rateLimitTier` fields of the credential CCSwap stores, Codex's from CCSwap's `planType`,
+the `subscriptionType` / `rateLimitTier` fields of the saved credential, Codex's from its `planType` plus optional Pro tier information,
 Antigravity's from `loadCodeAssist`'s `paidTier`. Anthropic renamed Max 20x to **Ultra** and Max 5x to **Max** on
 2026-10-30 while the credential still says `default_claude_max_20x`; the board shows the new names and keeps
 reading price overrides written under the old ones.
+
+Codex's OAuth tokens identify `$500/month` Pro Max accounts via `chatgpt_plan_type: "promax"` (**Pro+** gold badge
+on cards, `Pro $500` in details) and regular Pro via `pro` (**Pro**, `$200/month` default), while Education accounts
+appear as **Edu** and Antigravity's `$100` Ultra Lite tier appears as **Ultra-** so card headers stay tightly aligned.
+Speed-tier catalog flags (`ultrafast`) are available on `sol` models for standard Pro plans and are never used to
+guess subscription prices.
+
+You can also override a saved Codex Pro account's tier (with `c` on the board or from the CLI), and configure a
+personal monthly credit cap for Edu/Enterprise/Codex accounts:
+
+```bash
+rota prices account codex 2 --usd 500
+rota prices account codex 2 --clear   # return to automatic labeling (Pro · $200/mo default)
+rota prices cap 3 --credits 7000      # set monthly credit cap (auto-infers 1st UTC / contract reset cycle)
+```
+
+The setting appears as **Pro $500**, with **saved by you** in account details. It is tied to that saved account;
+other Pro accounts retain their labels. The subscription cost estimate uses that account's $500 denominator.
+Known $100 and $200 Pro tiers can be set the same way. The account setting does not change your subscription.
 
 ### Command line
 
@@ -84,10 +109,11 @@ rota prices                     # API rates in use and where they come from
 ```
 
 `rotate` and `auto` are dry runs without `--apply`. `auto` runs in the foreground; stop it with Ctrl+C.
-`--demo` and `--data-dir` go before the subcommand (`rota --demo rotate --apply`). The default poll interval
-is 60 s (`board --interval 120`). CCSwap's own per-account cache and back-off are respected, so a refresh is not
-necessarily a provider request: `r` re-queries only the accounts CCSwap considers due, and `Nm ago` on a card is
-CCSwap's last real measurement.
+`--demo`, `--no-aftercare` and `--data-dir` work either before or after the subcommand (`rota list --demo`,
+`rota board --auto --pool gemini`, `rota --version`). The default poll interval is 60 s (`board --interval 120`).
+The internal backends' per-account cache and back-off are respected during scheduled background polls; pressing `r`
+forces an immediate lookup (subject to a 20 s manual cooldown and upstream error back-offs), and `Nm ago` on a card is
+the last real measurement.
 
 ## Adaptive layout
 
@@ -103,11 +129,11 @@ board re-plans:
 
 | Density | Panel inner width | Card content |
 | --- | --- | --- |
-| **full** | ≥ 66 cols | header · one line per window (label, bar, decimal %, trend, reset countdown and clock, remaining estimate) · coupon / credit / plan rows |
+| **full** | ≥ 66 cols | header · one line per window (label, bar, %, status, activity, reset countdown, burn estimate) · coupon / credit / plan rows |
 | **roomy** | ≥ 44 cols | compact lines + benefits in the same row format (shared label column, a bar when there is a limit) + spacing between accounts |
 | **compact** | ≥ 44 cols | header with a benefits brief · one line per window (bar, %, trend, countdown, estimate) |
 | **dense** | narrower | header · two windows per line (bar, %, countdown); one per line when even that is too wide |
-| **micro** | the floor | one line per account: marker, slot, name, then `5h 92%  7d 71%` in the usage colours with the `↯` mark; the balance (`¤ 126`) rides along when a slot is left. Windows flow onto a second line only when they cannot follow the name |
+| **micro** | the floor | one line per account: marker, slot, name, then `5h 92%  7d 71%` in the usage colours; `!` at 95%, `x` at 100%. The balance (`¤ 126`) rides along when a slot is left. Windows flow onto a second line only when they cannot follow the name |
 
 Micro is used only when no richer density fits every account. If even micro does not fit, the toolbar and footer
 hide (their keys keep working) to give the board two more rows, and as a last step each panel's round frame
@@ -117,62 +143,66 @@ that does the board scroll. Mixed densities are normal: a column with room lifts
 Bars stretch into the spare width and labels shrink with density (`Claude/GPT weekly` ↔ `C/G 7d`). Credits and
 coupons use glyphs: `¤` credit balance, `⟲` reset coupons, `+` extra usage, `◈` included credits. Roomy and full
 cards show them as rows (`¤ Credits 125.5`); compact and dense cards lift them into the header (`¤ 41,851 · ⟲ 1`),
-dropping the plan badge and then shortening the name before giving them up, because the Codex balance matters.
+trimming long email domains first so compact plan badges stay anchored before dropping on ultra-narrow panels.
 
 ### Reading a bar
 
 ```
-5 hour ━━━━━━━┃━━━━━┄  92%  ↗12%/h  ↺ 1h59m  ≈11m
+5 hour ▓▓▓▓▓▓▓┃▓▓▓▓▓┄  92%   ▸▸  @ 1h59m  ~   32m
 ```
 
 | Element | Meaning |
 | --- | --- |
-| `━` / `┄` / `┤` | used / remaining / end cap (always faint, `┫` when full). Amber from 70 %, red from 90 % |
+| `━` / `═` / `▓` / `┄` / `┤` | used fill (`━` `<70%` seafoam-teal, `═` `70–89%` amber, `▓` `≥90%` coral with underlined `%` for CVD accessibility) / remaining / end cap (`┫` when full) |
 | `┃` pace marker | how much of the window has elapsed. Even use ends the fill here; fill to the right means you are ahead of pace |
 | `╎` rhythm tick | the same marker integrated over your own hour-of-week usage of the last 30 days, drawn when it differs by 3 pt or more. A Friday afternoon at 80 % is not "ahead" for someone who rests on weekends |
-| `↗12%/h` | growth per hour, a 30-minute EWMA over the last 45 minutes; `↘` right after a reset; omitted when idle or when the line is too narrow (`→ idle` in the details pane) |
-| `↺ 1h59m` | time to reset; the full density adds the local clock time |
-| `↯ 1h59m` | same slot, but **this cycle began with an off-schedule reset** (below). On lines too narrow for a countdown the `↯` sits right after the percentage |
-| `≈11m` | conservative remaining-time estimate (below); `—` when there are not enough samples |
+| `▸` / `▸▸` / `▸▸▸` | coarse recent quota activity (light / moderate / heavy), scaled to 5-hour vs weekly windows and never negative. Blank when idle (`idle` in details) |
+| `@ 1h59m` | time to the next reset; `@ ?` when unknown. The absolute local reset date/time is available in details (`i`) |
+| `95% !` / `100% x` | current warning state / fully used quota, shown only for fresh observations; no second warning ETA. Micro cards omit the space before the status |
+| `~ 32m` | rough time to **100% burned**, assuming recent work continues. `~ <1m` below one minute; `~ ?` when unknown |
+| `> @` | reset arrives before burnout at the recent pace; distinct from missing samples |
 
-**Off-schedule resets.** Providers sometimes clear a window early: incident clean-ups, coupons, plan changes (a Codex
-weekly window going from 86 % to 0 % three days before it was due). Every poll compares a window with its previous
-sample; a drop of 5 points or more, observed more than five minutes before the advertised reset, is recorded
-(`resets` table, kept 30 days). Until that cycle ends, the card shows `↯` instead of `↺` and the details pane adds
-`↯ reset off-schedule 10/28 15:36 · was due 11/02 15:39 · 86% cleared`. Resets at or after the advertised time are
-ordinary and are not recorded.
+Every account in a provider panel shares one column grid: label, bar, integer percentage, status, activity, reset
+and burn estimate (exact fractional percentages remain visible in `i` account details). Blank statuses and estimates
+keep their columns; narrower layouts drop whole columns. Numbers align on the right, markers on the left. Reset dates
+stay in details so a long date cannot shift a card's columns.
 
-**Accounts without a 5-hour window.** Verified Claude Ultra accounts have had no 5-hour limit since 2026-10-30 and
-the usage response simply omits it; some Codex Pro accounts report only the weekly window too. Those cards draw the
-weekly row alone and the details pane says `5 hour  no 5-hour window on this account · only the weekly window
-applies`. The chain estimate treats any such account with weekly headroom as the one that bridges every gap
-(`Chain … · no blackout · #2 has no 5-hour window`).
+**Early usage drops.** Every poll compares a window with its previous sample; a drop of 5 points or more,
+observed more than five minutes before the advertised reset, is recorded (`resets` table, kept 30 days).
+Details (`i`) show `past:` with the observation time and the previous usage and reset time. This is historical
+evidence of a usage drop; its cause is not known. Cards reserve `@` for the next scheduled reset and show no
+lightning symbol for past events.
+
+**Accounts without a reported 5-hour window.** Verified Ultra accounts are exempt according to Anthropic's
+plan guide, but missing usage data alone does not establish verification. Some responses omit the short window;
+others return an empty 0% / null-reset placeholder. Cards show the reported weekly windows, and details distinguish
+an omitted or inactive reset window from a verified exemption. Real scheduled or nonzero 5-hour readings remain visible.
 
 ### Remaining-time estimate
 
-`≈ 11m` is not "even use until the reset" but a conservative reference for *what you have been doing recently*,
+`~ 32m` is a conservative time to 100% used for *what you have been doing recently*,
 computed per account and window and never converted into tokens or requests:
 
-1. Only consecutive observations of the current reset cycle within the last two hours; a gap over 15 minutes or
-   a decrease starts a new run.
-2. At least 30 minutes and 7 observations, 3 growing intervals and 2 points of total growth.
-3. Growth per minute over the growing intervals: the larger of the 90th percentile and the latest three intervals'
-   maximum, times 1.25.
-4. `(95 − used) / growth`, minus the time since the last observation, floored to minutes.
-5. Hidden when the observation is older than five minutes, the query failed, the reset time is unknown or the
-   samples are too few; `—` when the result would run past the next reset.
+1. Consecutive observations of the current reset cycle within the last two hours; a gap over 15 minutes or a reset drop
+   starts a new run, while tiny multi-replica jitter (≤ 2 pt) is clamped monotonically.
+2. At least 15 minutes and 5 observations, 2 growth steps and 2 points of total growth, with growth in the last 30 minutes.
+3. Rolling 15-minute (5h windows) or 30-minute (weekly windows) burn rate: the larger of the 90th percentile and the
+   latest rolling window, times 1.25.
+4. `(100 − used) / growth`, minus the time since the last observation, floored to minutes.
+5. `~ ?` when the observation is older than five minutes, the query failed, the reset time is unknown or the
+   samples are too few; `> @` when the next reset is expected first.
 
 The details pane lists why a number is missing, how many intervals were used and the last two hours of usage.
 This is a safety-margined hint, not a guarantee or a confidence interval. Rotation does not use it.
 
 ## Pulse panel
 
-Columns stop growing at 72 cells; when 42 or more cells remain, the **Pulse** panel fills them.
+Columns cap at 58–72 cells when 38 or more cells remain for the **Pulse** panel; on any terminal size, pressing `u` (or clicking `Pulse` in the toolbar) opens a dedicated full-board Pulse view, while the top bar keeps a live `+$today · $API (×)` value ticker and urgent alert pill.
 
 | Section | Content |
 | --- | --- |
-| **Oct 1–18 · billed as API it would be** | Per-request token usage that Claude Code (`~/.claude/projects/**/*.jsonl`), Codex (`~/.codex/sessions/**/*.jsonl`) and Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`) leave on disk, priced at public API rates per model, accumulated since the first of the month: `$7,996 vs $200/mo 40.0×` per provider, the pace for the month, and the top three models |
-| **Right now** | One terse row per alert, hidden when nothing fires: `STOP?` (input:output token ratio over 150:1 in the last 30 min while it is night or the 5h window is past 85 %, with the recovery time), `BLACKOUT` (chained rotation still locks every account before the first 5h reset), `ROUTE` (one provider 10 pt ahead of pace while another has headroom), `PRE-WARM` (the active account runs out within five hours and a standby's 5h clock has not started). Roomy panels add API dollars per quota point, cache hit rate (last 30 min vs the 30 before, a 25 pt drop flags a cold context) and the active session's context size, last call, cache TTL and `/compact` saving. Panels under 60 cols or 16 rows keep only the alerts |
+| **Oct 1–18 · billed as API it would be** | Per-request token usage that Claude Code (`~/.claude/projects/**/*.jsonl`), Codex (`~/.codex/sessions/**/*.jsonl`) and Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`) leave on disk, priced at public API rates per model, accumulated since the first of the month: `$7,996 vs $200/mo 40.0×` per provider, today's burn (`today +$432`), token and cache-hit totals, the pace for the month, and the top three models |
+| **Right now** | One terse row per alert, hidden when nothing fires: `STOP?` (input:output token ratio over 150:1 in the last 30 min while it is night or the 5h window is past 85 %, with the recovery time), `BLACKOUT` (chained rotation still locks every account before the first 5h reset), `ROUTE` (one provider 10 pt ahead of pace while another has headroom), `PRE-WARM` (the active account runs out within five hours and a standby's 5h clock has not started). Roomy panels add API dollars per quota point, cache hit rate (last 30 min vs the 30 before, a 25 pt drop flags a cold context) and the active session's context size, last call, cache TTL and `/compact` saving. Panels under 48 cols or 14 rows keep only the alerts |
 | **When you burn it** | 24-bucket histogram of the last seven days' API-equivalent cost by local hour (5h window growth when there is no token log) |
 | **API-equivalent $ per day** | the last seven days |
 
@@ -180,7 +210,7 @@ Cards and the details pane gain three more lines:
 
 - **Binding** — which window binds first. From the last week: `weekly window · one full 5h burst costs 20 weekly pt · 0.5 full bursts left (0.25/day until the weekly reset)`.
 - **Chain** — how long rotating through every account of a provider lasts at the current EWMA rate, the first 5h reset, and whether there is a blackout gap.
-- **Billing** (Codex) — requests **billed to the previous login after a switch**. Codex loads `auth.json` into memory at start and never re-reads it, so sessions created by `codex` processes or an app-server daemon that predate the switch keep billing the old account. The ledger stores each request's `session_meta.creator_account_id` and compares it with the account ids CCSwap keeps per slot: `196 Codex requests since the switch at 19:17 were billed to #1 …, not the active #2 → restart those CLIs`. Claude Code transcripts carry no account id, so this is Codex-only.
+- **Billing** (Codex) — requests **billed to the previous login after a switch**. Codex loads `auth.json` into memory at start and never re-reads it, so sessions created by `codex` processes or an app-server daemon that predate the switch keep billing the old account. The ledger stores each request's `session_meta.creator_account_id` and compares it with the account ids stored per slot: `196 Codex requests since the switch at 19:17 were billed to #1 …, not the active #2 → restart those CLIs`. Claude Code transcripts carry no account id, so this is Codex-only.
 
 ### Switch aftercare
 
@@ -233,17 +263,41 @@ skip it quietly. The board never edits Codex or Claude configuration.
 
 ## Adding an account from the board
 
-`n`, pick a provider, and the board hands the terminal over to a login inside a **temporary profile directory**:
+Press `n` and choose a provider under **Save current login** to register the CLI login already available in
+this shell's profile.
+`CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME` and AGY's profile override are honored.
+
+Choose the provider under **Sign in to another account** to hand the terminal over to a login inside a
+**temporary profile directory**:
 
 | Provider | Login | Registration |
 | --- | --- | --- |
-| Claude Code | `CLAUDE_CONFIG_DIR=<tmp> claude auth login` | CCSwap `add_account` under the same env |
-| OpenAI Codex | `CODEX_HOME=<tmp> codex login` | CCSwap Codex `add_account` under the same env |
-| Antigravity | `agy --gemini_dir=<tmp>` (logs in on first run) | `aswap add --from-dir <tmp>` |
+| Claude Code | `CLAUDE_CONFIG_DIR=<tmp> CLAUDE_SECURESTORAGE_CONFIG_DIR=<tmp> claude auth login` | Internal registration from `<tmp>` |
+| OpenAI Codex | `CODEX_HOME=<tmp> codex login` | Internal registration from `<tmp>` |
+| Antigravity | `agy --gemini_dir=<tmp>` (logs in on first run) | Internal AGY registration from `<tmp>` |
 
-CCSwap's and aswap's account stores ignore those variables, so the registration lands in the normal store while
-the current logins in `~/.claude`, `~/.codex` and `~/.gemini` stay untouched. The temporary directory, credential
+The registration lands in rota's [account store](#storage-and-extension) while the current logins in `~/.claude`, `~/.codex` and `~/.gemini` stay untouched. The temporary directory, credential
 copy included, is deleted afterwards. A non-zero login exit registers nothing. Demo mode adds a fake account.
+
+AGY's isolated board enrollment requires file-based credentials. Windows Credential Manager and macOS / Linux
+keyrings are global, so rota refuses that enrollment flow before starting a login. On those backends, sign in
+with agy and use `rota add agy` to register the current login. `rota add agy --from-dir <profile>` also imports an
+existing file-based profile. `rota add claude --from-dir <profile>` and `rota add codex --from-dir <profile>`
+also register an existing profile. Enrollment routes each operation locally instead of changing the process's
+environment; Claude gets a separate secure-storage directory, and temporary Codex profiles select file credentials.
+
+## Inspecting and removing an account
+
+Select an account and press `i` for a scrollable details window, including on small terminals. It shows the
+usage failure (for example HTTP 403), saved access-token/login expiry when recorded, last successful reading
+and next retry. A denied usage request is distinguished from an expired or revoked login. Endpoint responses
+and tokens are never displayed. Close the window and use `n` to register a fresh login when needed.
+
+Press `d` to remove the selected account after reviewing its provider, slot and name in a confirmation dialog.
+The saved registry entry and credential copies are removed; the current CLI login and conversation history
+are kept. Removing the active saved account leaves its current login unmanaged. Removal rechecks slot identity
+under the backend lock, and refuses a Claude account with a live session profile. It does not perform a token
+refresh or an account switch. The demo simulates removal without touching real accounts.
 
 ## What is shown
 
@@ -251,7 +305,7 @@ copy included, is deleted afterwards. A non-zero login exit registers nothing. D
 | --- | --- |
 | Claude / Codex / AGY | per-account usage bars, time to reset and local clock per window |
 | Antigravity | the **Gemini 5h and weekly** windows agy's `/usage` shows, plus the Claude/GPT 5h and weekly pools. Claude/GPT appears on the card only when it carries usage or `p` selects it; the details pane always lists everything |
-| Reset coupons | count and first expiry as CCSwap returns them; **read-only**, never spent |
+| Reset coupons | count and first expiry returned by the provider; **read-only**, never spent |
 | Credits | balance, included credits and limit status as returned |
 | Extra usage | used / limit and currency, kept apart from API balances |
 | API-key accounts | shown with a `◇` marker; API billing balances are not looked up |
@@ -266,6 +320,13 @@ match `/usage`. Accounts without the group fall back to `fetchAvailableModels`' 
 single 5-hour pool (`Gemini 5h`, key `gemini-models`); model names from that API are not trusted, only the pool.
 Rotation checks that the selected pool has a reading (`gemini-*`, `3p-*` or both) instead of fixed bucket ids.
 
+Ultra cards omit a returned 5-hour placeholder when it is 0% used and other
+quota windows are available. Nonzero 5-hour readings stay visible. This does not mark an account
+verified or unlimited: [Anthropic's Ultra guide](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan)
+says the five-hour exemption applies to verified accounts. Full observations remain available in `i` and to
+rotation checks. Reset clocks use local time, with subsecond timestamps rounded up to a whole second for
+clock text so `00:59:59.5` and `01:00:00.2` both display `01:00`; stored timestamps and countdowns keep their precision.
+
 Percentages and credits are never summed across providers. API keys are shown as a type, never read or logged.
 Coupons and credits do not count as headroom for rotation.
 
@@ -279,16 +340,37 @@ Coupons and credits do not count as headroom for rotation.
 - Cooldown 5 minutes by default, persisted in SQLite across restarts.
 - Readings are refreshed right before the switch; a changed identity or verdict aborts it. A cross-process lock
   prevents duplicate switches.
-- Upstream refusals surface verbatim in the status line (e.g. a live `ccswap run` session on the target).
+- Credential-lifecycle refusals surface in the status line (e.g. a live Claude session profile on the target).
 - A failure or timeout may already have changed the login: cooldown applies and the result is marked for checking.
 - The provider panel's bottom border shows the current reason (`92% → 34% · most headroom`).
 
-Do not run this together with another CCSwap / aswap auto process. The board's lock does not coordinate other
-programs' decisions, and the window between reading and switching is not atomic against outside changes.
-Credential writes and platform keyrings are upstream's job. Running CLIs may keep their in-memory login (see
-aftercare). Session failover for AGY stays with `aswap run`.
+The window between reading and switching is not atomic against outside changes such as a manual login with the
+provider CLI. Running CLIs may keep their in-memory login (see [aftercare](#switch-aftercare)).
 
 ## Storage and extension
+
+Saved accounts live in rota's account store, created with private permissions:
+
+| Platform | Default location |
+| --- | --- |
+| Linux / WSL | `${XDG_DATA_HOME:-~/.local/share}/rota` |
+| macOS | `~/Library/Application Support/rota` (Claude backups use the Keychain service `rota` when it is unlocked) |
+| Windows | `%LOCALAPPDATA%\rota` |
+
+Claude Code and Codex accounts are under `cc/`, Antigravity accounts under `agy/`. Removing an account (`d`)
+deletes its entry and credential copies there; the CLIs' own logins are never part of the store.
+
+| Variable | Effect |
+| --- | --- |
+| `ROTA_HOME` | Account store location |
+| `ROTA_GEMINI_DIR` | agy's profile directory (default `~/.gemini`) |
+| `ROTA_AGY` | agy executable, when it is not on `PATH` |
+| `ROTA_AGY_BACKEND` | Force agy's credential backend: `file`, `wincred`, `keychain` or `secret-service` |
+| `ROTA_CLAUDE_CLIENT_ID` | Claude Code OAuth client id, when no installed `claude` executable can be read |
+
+rota ships no OAuth client ids or secrets. Saved Codex logins name their own client inside their tokens; Claude
+Code's client id is read once from the installed `claude` executable and cached per executable version; agy
+renews its own tokens through `agy` itself.
 
 History lives in `${XDG_STATE_HOME:-~/.local/state}/rota/history.sqlite3` (WAL mode): hashed account
 identities, window usage with observation and reset times, off-schedule reset events, the last switch per
@@ -308,8 +390,7 @@ scripts/build-binary.sh            # → build/bin/rota (rota.exe on Windows)
 The build uses a uv-managed standalone CPython (3.13 by default, `PYTHON=3.12` to change) because conda or system
 interpreters drag ICU and libstdc++ along and triple size and start-up time. Dependencies come pinned from
 `uv.lock`. A binary runs only on the OS and architecture it was built on; the release workflow builds Linux
-(x86_64, arm64), macOS (arm64) and Windows (x86_64) on tags. The AGY backend runs `aswap` as a subprocess, which
-the binary provides by re-executing itself as `rota --run-antigravity-swap …` (internal flag). One-file
+(x86_64, arm64), macOS (arm64) and Windows (x86_64) on tags. One-file
 executables unpack to a temporary directory on start, so they start a little slower than `uv tool install .`.
 
 ## Verification
@@ -321,11 +402,14 @@ uv build
 scripts/build-binary.sh
 ```
 
-Unit tests, contract tests against the installed CCSwap types and serialisation, and Textual tests with the demo
+Unit tests cover the internal lifecycle and serialization contracts: registration, identity matching, inactive
+refresh, failed-switch rollback, stash/successor adoption and keychain failures. Textual tests use the demo
 providers (keys, filters, switching, lock conflicts, and resizing from 80×24 to 220×60 while every account stays on
 the board). Real logins, quota APIs, credential switches and macOS / Windows keyrings are exercised only through
 daily use, not in CI. Estimates are empty until some history has accumulated; that is expected.
 
-Built on [CCSwap](https://github.com/errhythm/ccswap) 0.38.0 and
-[antigravity-swap](https://github.com/hrmasss/antigravity-swap) 0.3.0, both MIT, used as dependencies without
-copying their code. Versions and the integration contract are recorded in [docs/upstream.md](docs/upstream.md).
+The internal Claude/Codex backend is adapted from [CCSwap](https://github.com/errhythm/ccswap) 0.38.0 (MIT).
+Its copyright and permission notice is in [LICENSES/ccswap.txt](LICENSES/ccswap.txt).
+The AGY credential lifecycle is adapted from [antigravity-swap](https://github.com/hrmasss/antigravity-swap) 0.3.0
+(MIT), with its copyright and permission notice in [LICENSES/antigravity-swap.txt](LICENSES/antigravity-swap.txt).
+Source provenance and the changes made since are recorded in [docs/upstream.md](docs/upstream.md).

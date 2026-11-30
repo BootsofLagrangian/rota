@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import insights as insight_rules
-from .models import Account, ProviderState
+from .models import Account, ProviderState, empty_ultra_window, is_short_key
 
 # USD per month (fallback when no PriceBook is supplied; the book's `plans` table is the editable source).
 PRICES = {
@@ -21,12 +21,21 @@ PRICES = {
     ("claude", "Max 20x"): 200.0,
     ("codex", "Plus"): 20.0,
     ("codex", "Pro"): 200.0,
+    ("codex", "Pro-"): 100.0,
+    ("codex", "Pro+"): 500.0,
+    ("codex", "Pro $100"): 100.0,
+    ("codex", "Pro $200"): 200.0,
+    ("codex", "Pro $500"): 500.0,
     ("codex", "Team"): 30.0,
+    ("agy", "Plus"): 4.99,
     ("agy", "Pro"): 19.99,
-    ("agy", "Ultra"): 249.99,
+    ("agy", "Ultra-"): 99.99,
+    ("agy", "Ultra Lite"): 99.99,
+    ("agy", "Ultra"): 199.99,
 }
 WEEKS_PER_MONTH = 4.345
-SHORT_WINDOWS = {"fiveHour", "gemini-5h", "3p-5h", "gemini-models"}
+# OpenAI Codex credit packs: $40 per 1,000 credits ($0.04/credit = 25 credits per $1 at API token rates).
+CODEX_CREDITS_PER_USD = 25.0
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,8 @@ class Pulse:
     by_model: dict[str, float] = field(default_factory=dict)
     price_note: str = ""  # where the rates came from and how fresh they are
     insights: "insight_rules.Insights | None" = None
+    tokens: dict = field(default_factory=dict)  # provider → ledger.Totals, month to date
+    codex_credits: object = None  # ledger.CodexCreditStats when ledger is supplied
 
     @property
     def api_total(self) -> float:
@@ -101,11 +112,10 @@ class Pulse:
 
 
 def burn_events(rows, now: float):
-    """Positive usage deltas of short (5h-class) windows: (time, points). Resets and gaps start over."""
-    previous = None
+    """Positive net usage deltas of short (5h-class) windows: (time, points). Resets, gaps, and replica bounce ignored."""
+    previous = None  # (account, window, observed, high_water, reset)
     for account, window, observed, used, reset in rows:
-        key = window.split(":", 1)[-1]
-        if key not in SHORT_WINDOWS and not key.endswith("5h"):
+        if not is_short_key(window):
             previous = None
             continue
         if (
@@ -113,18 +123,20 @@ def burn_events(rows, now: float):
             and previous[:2] == (account, window)
             and insight_rules.same_reset(previous[4], reset)
             and observed > previous[2]
+            and observed - previous[2] <= 3600
+            and previous[3] - used <= insight_rules.REPLICA_JITTER_PT
         ):
-            delta = used - previous[3]
-            if 0 < delta <= 100 and observed - previous[2] <= 3600:
+            high = max(previous[3], used)
+            delta = high - previous[3]
+            if 0 < delta <= 100:
                 yield observed, delta
-        previous = (account, window, observed, used, reset)
+            previous = (account, window, observed, high, reset)
+        else:
+            previous = (account, window, observed, used, reset)
 
 
-def weekly_window(account: Account):
-    for w in account.windows:
-        if w.key.split(":", 1)[-1] in {"sevenDay", "weekly", "gemini-weekly", "3p-weekly"}:
-            return w
-    return None
+def weekly_window(account: Account, pool: str = "gemini"):
+    return insight_rules.weekly_window(account, pool)
 
 
 def plan_total_of(states, prices) -> float:
@@ -154,7 +166,13 @@ def break_even(series, plan_total: float) -> float | None:
 
 
 def compute(
-    states: list[ProviderState], history, now: float, days: int = 7, ledger=None, prices=None
+    states: list[ProviderState],
+    history,
+    now: float,
+    days: int = 7,
+    ledger=None,
+    prices=None,
+    pool: str = "gemini",
 ) -> Pulse:
     pulse = Pulse()
     if prices is None and ledger is not None:
@@ -177,6 +195,7 @@ def compute(
             pulse.api_cost = dict(month.cost)
             pulse.gen_cost = dict(month.generation)
             pulse.cache_cost = dict(month.cache)
+            pulse.tokens = dict(month.tokens)
             pulse.by_model = dict(month.by_model)
             pulse.daily_cost = list(week.daily)
             pulse.daily_split = list(week.daily_split)
@@ -185,10 +204,31 @@ def compute(
             pulse.break_even = break_even(month.series, plan_total_of(states, prices))
             if prices is not None:
                 pulse.price_note = prices.describe(month.by_model, now)
+            if hasattr(ledger, "codex_credit_stats"):
+                from .codex_credits import identity_digest, infer_credit_cycle, load_codex_credit_prefs
+
+                caps, observed = load_codex_credit_prefs(history)
+                acct_cycles: dict[str, float] = {}
+                for st in states:
+                    if st.provider != "codex":
+                        continue
+                    for acct in st.accounts:
+                        if acct.account_id and not acct.api_key:
+                            dg = identity_digest(acct.identity)
+                            cyc = infer_credit_cycle(acct, now, cap=caps.get(dg), observed_day=observed.get(dg))
+                            acct_cycles[acct.account_id] = cyc.cycle_start
+                try:
+                    pulse.codex_credits = ledger.codex_credit_stats(
+                        now, month_start.timestamp(), account_cycles=acct_cycles
+                    )
+                except TypeError:
+                    pulse.codex_credits = ledger.codex_credit_stats(now, month_start.timestamp())
         except Exception:
             pass
     try:
-        pulse.insights = insight_rules.compute(states, history, ledger, prices, pulse.today_cost, now)
+        pulse.insights = insight_rules.compute(
+            states, history, ledger, prices, pulse.today_cost, now, pool=pool
+        )
     except Exception:
         pulse.insights = None
     rows = history.recent(now - days * 86400)
@@ -210,16 +250,17 @@ def compute(
                 if prices is not None
                 else PRICES.get((a.provider, a.plan))
             )
-            weekly = weekly_window(a)
+            weekly = weekly_window(a, pool)
+            fallback_windows = [w for w in insight_rules.ordered_windows(a, pool) if w.used is not None]
             used = (
                 weekly.used
                 if weekly and weekly.used is not None
-                else max((w.used for w in a.windows if w.used is not None), default=None)
+                else max((w.used for w in fallback_windows), default=None)
             )
             spent = price * used / 100 if price is not None and used is not None else None
             pulse.values.append(ValueRow(a.provider, a.slot, a.label, a.plan, used, price, spent))
             for w in a.windows:
-                if w.resets_at and w.resets_at > now:
+                if not empty_ultra_window(a, w) and w.resets_at and w.resets_at > now:
                     pulse.resets.append((w.resets_at, f"{state.title} #{a.slot} {w.label}"))
     pulse.resets.sort()
     return pulse

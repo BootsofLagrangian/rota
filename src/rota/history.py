@@ -40,6 +40,7 @@ class History:
                     account TEXT, window TEXT, at REAL, scheduled REAL, used_before REAL,
                     PRIMARY KEY (account, window, at));
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
+                CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
 
         self._backfill_resets()
@@ -180,6 +181,20 @@ class History:
                 (account, window, now - 7200),
             ).fetchall()
 
+    def samples_map(
+        self, now: float, window_s: float = 7200
+    ) -> dict[tuple[str, str], list[tuple[float, float, float]]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT account, window, observed, used, reset FROM samples "
+                "WHERE observed >= ? ORDER BY observed ASC",
+                (now - window_s,),
+            ).fetchall()
+        out: dict[tuple[str, str], list[tuple[float, float, float]]] = {}
+        for account, window, observed, used, reset in rows:
+            out.setdefault((account, window), []).append((observed, used, reset))
+        return out
+
     def last_switch(self, provider: str) -> float:
         with self.connect() as db:
             row = db.execute("SELECT at FROM switches WHERE provider=?", (provider,)).fetchone()
@@ -188,3 +203,12 @@ class History:
     def mark_switch(self, provider: str, now: float):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
+
+    def get_pref(self, key: str, default: str | None = None) -> str | None:
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM prefs WHERE key=?", (key,)).fetchone()
+        return row[0] if row is not None else default
+
+    def set_pref(self, key: str, value: str) -> None:
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO prefs VALUES (?, ?)", (key, value))

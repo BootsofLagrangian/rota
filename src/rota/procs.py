@@ -17,9 +17,11 @@ keeps running), not the server, and are ignored.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +54,7 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+@functools.lru_cache(maxsize=1)
 def _boot_time() -> float | None:
     try:
         for line in Path("/proc/stat").read_text().splitlines():
@@ -62,6 +65,7 @@ def _boot_time() -> float | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
 def _ticks() -> float:
     try:
         return float(os.sysconf("SC_CLK_TCK"))
@@ -164,30 +168,52 @@ def session_roots(found: dict[int, Proc], parent=parent_pid, limit: int = 64) ->
     return roots
 
 
-def processes(provider: str = "codex") -> list[Proc]:
+def _processes_many(providers) -> dict[str, list[Proc]]:
+    targets = [p for p in dict.fromkeys(providers) if p in MATCHERS]
+    if not targets:
+        return {}
     boot = _boot_time()
     if boot is None or not Path("/proc").is_dir():
-        return []
-    found: dict[int, Proc] = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        argv = _cmdline(pid)
-        role = classify(argv, provider)
-        if role is None:
-            continue
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            continue
-        started = parse_start(stat, boot)
-        if started is None:
-            continue
-        shown = " ".join(os.path.basename(argv[0]) if i == 0 else a for i, a in enumerate(argv[:4]))
-        found[pid] = Proc(pid, started, role, shown[:60], parse_ppid(stat) or 0)
-    parents = {pid: p.ppid for pid, p in found.items()}
-    return session_roots(found, lambda pid: parents.get(pid) or parent_pid(pid))
+        return {p: [] for p in targets}
+    found_by_provider: dict[str, dict[int, Proc]] = {p: {} for p in targets}
+    try:
+        scandir_it = os.scandir("/proc")
+    except OSError:
+        return {p: [] for p in targets}
+    with (scandir_it if hasattr(scandir_it, "__enter__") else nullcontext(scandir_it)) as entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            argv = _cmdline(pid)
+            if not argv:
+                continue
+            matched = [(p, role) for p in targets if (role := classify(argv, p)) is not None]
+            if not matched:
+                continue
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text()
+            except OSError:
+                continue
+            started = parse_start(stat, boot)
+            if started is None:
+                continue
+            ppid = parse_ppid(stat) or 0
+            shown = " ".join(os.path.basename(argv[0]) if i == 0 else a for i, a in enumerate(argv[:4]))[:60]
+            for p, role in matched:
+                found_by_provider[p][pid] = Proc(pid, started, role, shown, ppid)
+    out: dict[str, list[Proc]] = {}
+    for p, found in found_by_provider.items():
+        if not found:
+            out[p] = []
+        else:
+            parents = {pid: proc.ppid for pid, proc in found.items()}
+            out[p] = session_roots(found, lambda pid, parents=parents: parents.get(pid) or parent_pid(pid))
+    return out
+
+
+def processes(provider: str = "codex") -> list[Proc]:
+    return _processes_many((provider,)).get(provider, [])
 
 
 codex_processes = processes  # backwards-compatible name
@@ -227,10 +253,19 @@ def stale(provider: str, switched_at: float, procs: list[Proc] | None = None, no
     return Stale(provider, switched_at, tuple(old))
 
 
-def stale_all(switches: dict[str, float]) -> dict[str, Stale]:
+def stale_all(switches: dict[str, float], now: float | None = None) -> dict[str, Stale]:
+    now = time.time() if now is None else now
+    eligible = [
+        p
+        for p, at in switches.items()
+        if p in KEEPS_LOGIN and p in MATCHERS and at and now - at <= 7 * 86400
+    ]
+    if not eligible:
+        return {}
+    scanned = _processes_many(eligible)
     out = {}
-    for provider, at in switches.items():
-        s = stale(provider, at)
+    for provider in eligible:
+        s = stale(provider, switches[provider], procs=scanned.get(provider, []), now=now)
         if s is not None:
             out[provider] = s
     return out

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build a self-contained single-file executable with PyInstaller.
+# Build a self-contained --onedir executable bundle with PyInstaller.
 #
-#   scripts/build-binary.sh            # → build/bin/rota  (rota.exe on Windows)
+#   scripts/build-binary.sh            # → build/dist/rota/rota + build/bin/rota symlink
 #   PYTHON=3.12 scripts/build-binary.sh
 #
-# The binary embeds the interpreter, Textual, CCSwap and antigravity-swap; the target machine needs no Python.
-# A uv-managed standalone CPython (default 3.13) is used on purpose: conda/system interpreters drag in
-# ICU/libstdc++ and roughly triple the binary size and the one-file extraction time at start-up.
+# The bundle embeds the interpreter, Textual and the internal provider backends; the target machine needs no Python.
+# --onedir avoids extracting 19 MB to /tmp/_MEI* on every invocation; a uv-managed standalone CPython (default 3.13)
+# avoids dragging in conda/system ICU/libstdc++.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,20 +21,27 @@ PY="${VENV}/bin/python"; [ -x "${PY}" ] || PY="${VENV}/Scripts/python.exe"
 uv export --group dev --no-emit-project --no-hashes -o build/requirements-build.txt >/dev/null
 uv pip install --python "${PY}" -q -r build/requirements-build.txt .
 
-"${PY}" -m PyInstaller --noconfirm --clean --onefile --name rota \
-  --distpath build/bin --workpath build/pyinstaller --specpath build --paths src \
-  --collect-all textual --collect-all claude_swap --collect-all antigravity_swap \
-  --collect-all keyring --collect-all truststore \
-  --copy-metadata ccswap --copy-metadata antigravity-swap --copy-metadata rota \
-  --hidden-import antigravity_swap.cli --hidden-import claude_swap.switcher \
-  --hidden-import claude_swap.codex --hidden-import claude_swap.json_output \
+"${PY}" -m PyInstaller --noconfirm --clean --onedir --name rota \
+  --distpath build/dist --workpath build/pyinstaller --specpath build --paths src \
+  --collect-all textual \
+  --collect-all keyring \
+  --copy-metadata rota \
+  --add-data "$(pwd)/LICENSES/antigravity-swap.txt:LICENSES" \
+  --add-data "$(pwd)/LICENSES/ccswap.txt:LICENSES" \
   "$@" \
   src/rota/__main__.py
 
-BIN=build/bin/rota; [ -x "${BIN}" ] || BIN=build/bin/rota.exe
+mkdir -p build/bin
+if [ -x "build/dist/rota/rota" ]; then
+  ln -sfn ../dist/rota/rota build/bin/rota
+  BIN=build/bin/rota
+else
+  BIN=build/dist/rota/rota.exe
+fi
 echo
 ls -la "${BIN}"
 echo "Smoke test:"
+"${BIN}" --version >/dev/null && echo "  --version              OK"
 "${BIN}" --demo list >/dev/null && echo "  --demo list            OK"
-"${BIN}" --run-antigravity-swap --version >/dev/null && echo "  embedded aswap entry   OK"
-echo "Install: cp ${BIN} ~/.local/bin/rota"
+"${BIN}" add --help >/dev/null && echo "  internal AGY entry     OK"
+echo "Install: rm -rf ~/.local/share/rota && cp -a build/dist/rota ~/.local/share/rota && ln -sfn ../share/rota/rota ~/.local/bin/rota"

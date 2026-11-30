@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
-from .models import Account, ProviderState
+from .models import Account, ProviderState, Window, empty_ultra_window, is_short_key
+
+BUILTIN_BASELINE = {"claude": {"sevenDay"}, "codex": {"weekly"}}
 
 
 @dataclass(frozen=True)
@@ -28,7 +30,21 @@ class Decision:
 
 
 def relevant(account: Account, pool: str):
-    return [w for w in account.windows if account.provider != "agy" or pool == "all" or w.pool == pool]
+    return [
+        w
+        for w in account.windows
+        if not empty_ultra_window(account, w)
+        and (account.provider != "agy" or pool == "all" or w.pool == pool)
+    ]
+
+
+def _dormant_short(window: Window) -> bool:
+    return (
+        window.used is not None
+        and window.used <= 0
+        and window.resets_at is None
+        and is_short_key(window.key)
+    )
 
 
 def score(account: Account, policy: Policy, now: float, required: set[str]) -> float | None:
@@ -43,9 +59,28 @@ def score(account: Account, policy: Policy, now: float, required: set[str]) -> f
     windows = relevant(account, policy.pool)
     if not windows or not required.issubset({w.key for w in windows}):
         return None
-    if any(w.used is None or w.resets_at is None or w.resets_at <= now for w in windows):
+    if account.provider == "agy":
+        needed_pool = "3p" if policy.pool == "3p" else "gemini"
+        if not any(w.pool == needed_pool for w in windows):
+            return None
+    active_windows = [w for w in windows if not _dormant_short(w)]
+    if not active_windows or any(w.used is None for w in windows):
+        return None
+    if any(w.resets_at is None or w.resets_at <= now for w in active_windows):
         return None
     return max(w.used for w in windows)
+
+
+def _unscored_reason(account: Account, now: float) -> str:
+    if account.api_key:
+        return "Active account uses an API key · excluded from rotation"
+    if account.disabled or not account.switchable:
+        return "Active account is excluded from rotation"
+    if account.limited_until is not None and account.limited_until > now:
+        return "Active account is temporarily rate-limited"
+    if not account.fresh(now):
+        return "Active account needs a fresh quota reading"
+    return "Active account has incomplete or expired quota windows"
 
 
 def decide(state: ProviderState, policy: Policy, now: float, last_switch: float = 0) -> Decision:
@@ -55,19 +90,20 @@ def decide(state: ProviderState, policy: Policy, now: float, last_switch: float 
     if len(active) != 1:
         return Decision(None, "Active account is ambiguous")
     current = active[0]
-    required = {w.key for w in relevant(current, policy.pool)}
-    baseline = {"claude": {"fiveHour", "sevenDay"}, "codex": {"weekly"}}
-    required |= baseline.get(state.provider, set())
+    if state.provider in BUILTIN_BASELINE:
+        required = set(BUILTIN_BASELINE[state.provider])
+    elif state.provider == "agy":
+        required = set()
+    else:
+        required = {w.key for w in relevant(current, policy.pool)}
     if state.provider == "agy":
-        # Antigravity exposes different quota pools per account (the quota summary lists Claude/GPT buckets,
-        # the model list carries the Gemini pool), so require a reading for every pool the policy covers
-        # rather than fixed bucket ids.
-        needed = {"gemini", "3p"} if policy.pool == "all" else {policy.pool}
+        # Gemini is the primary AGY pool; 3p is secondary unless explicitly selected via pool == "3p".
+        needed = {"3p"} if policy.pool == "3p" else {"gemini"}
         if not all(any(w.pool == pool for w in current.windows) for pool in needed):
             return Decision(None, "Active account has no quota reading for the selected AGY pool")
     used = score(current, policy, now, required)
     if used is None:
-        return Decision(None, "Active account needs a fresh quota reading · API/paid accounts excluded")
+        return Decision(None, _unscored_reason(current, now))
     if now - last_switch < policy.cooldown:
         return Decision(None, "Rotation cooldown")
     if used < policy.threshold:

@@ -27,7 +27,7 @@ async def shoot(name, size):
             await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause(0.5)
-            svg = app.export_screenshot(title="auth-monitor --demo")
+            svg = app.export_screenshot(title="rota --demo")
             (OUT / f"{name}.svg").write_text(svg)
 
 

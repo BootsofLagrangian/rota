@@ -1,6 +1,6 @@
 """What has to happen right after an account switch so the new login is actually the one being used.
 
-CCSwap and antigravity-swap only swap credential files. Codex read the old file when it started and keeps that
+The provider backends swap stored credentials. Codex read the old file when it started and keeps that
 login in memory; this includes the shared `codex app-server` daemon that every later `codex` command attaches to,
 so the daemon is restarted here, but only the one Codex registered in `daemon.pid` and only when it predates the
 switch: `codex app-server daemon restart` starts a daemon when none runs, which is wrong for people who disabled

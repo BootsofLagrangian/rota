@@ -1,21 +1,19 @@
-"""Provider registry. OAuth and credential writes belong to upstream backends."""
+"""Provider registry for the internal Claude, Codex and Antigravity backends."""
 
 from __future__ import annotations
 
 import json
-import os
-import re
-import subprocess
-import sys
 import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import replace
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Protocol
 
+from .agy.backend import AgyBackend
+from .agy.rpc import agy_rpc
+from .agy.usage import HOSTS
+from .diagnostics import credential_time, diagnostic
 from .models import Account, Benefit, ProviderState, SwitchResult, Window, number, timestamp
 
 
@@ -29,7 +27,7 @@ class Provider(Protocol):
     # Optional enrolment contract (used by the board's "add account" flow):
     # `enroll_login(workdir)` returns (argv, extra_env) for an interactive login that writes ONLY into
     # `workdir`, or None when no interactive step is needed. `enroll_register(workdir)` stores that login in
-    # the upstream account store and returns a one-line message. The user's active login is never touched.
+    # the account store and returns a one-line message. The user's active login is never touched.
     def enroll_login(self, workdir: Path) -> tuple[list[str], dict[str, str]] | None: ...
     def enroll_register(self, workdir: Path) -> str: ...
 
@@ -58,25 +56,52 @@ def benefits_from_usage(usage: dict) -> tuple[Benefit, ...]:
         out.append(Benefit("Reset coupons", value))
     credits = usage.get("credits")
     if isinstance(credits, dict):
+        approx_parts = [
+            f"≈ {number(credits[k]):,.0f} {lbl}"
+            for k, lbl in (("approxLocalMessages", "local msgs"), ("approxCloudMessages", "cloud msgs"))
+            if number(credits.get(k)) is not None and number(credits.get(k)) > 0
+        ]
+        approx_suffix = f" ({', '.join(approx_parts)})" if approx_parts else ""
         if credits.get("unlimited") is True:
             out.append(Benefit("Credits", "unlimited (provider response)"))
         elif number(credits.get("balance")) is not None:
-            out.append(Benefit("Credits", f"{number(credits['balance']):g}"))
+            out.append(Benefit("Credits", f"{number(credits['balance']):g}{approx_suffix}"))
         elif "hasCredits" in credits:
             out.append(
-                Benefit("Credits", "available · balance not disclosed" if credits["hasCredits"] else "none")
+                Benefit(
+                    "Credits",
+                    f"available · balance not disclosed{approx_suffix}" if credits["hasCredits"] else "none",
+                )
             )
         if credits.get("limitReached") is True:
             out.append(Benefit("Credit status", "limit reached"))
     allowance = usage.get("creditAllowance")
     if isinstance(allowance, dict):
-        parts = [
-            f"{label} {number(allowance[key]):g}"
-            for key, label in (("remaining", "remaining"), ("used", "used"), ("limit", "limit"))
-            if number(allowance.get(key)) is not None
-        ]
-        if parts:
-            out.append(Benefit("Included credits", " / ".join(parts)))
+        used_val = number(allowance.get("used"))
+        limit_val = number(allowance.get("limit"))
+        rem_val = number(allowance.get("remaining"))
+        reset_ts = timestamp(allowance.get("resetsAt"))
+        reset_suffix = ""
+        if reset_ts:
+            from datetime import datetime
+
+            reset_suffix = f" · resets {datetime.fromtimestamp(reset_ts):%m/%d}"
+        if used_val is not None and limit_val is not None and limit_val > 0:
+            effective_rem = rem_val if rem_val is not None else max(0.0, limit_val - used_val)
+            rem_note = f" ({effective_rem:g} left)"
+            out.append(Benefit("Included credits", f"{used_val:g} / {limit_val:g}{rem_note}{reset_suffix}"))
+        else:
+            parts = [
+                f"{label} {number(allowance[key]):g}"
+                for key, label in (("remaining", "remaining"), ("used", "used"), ("limit", "limit"))
+                if number(allowance.get(key)) is not None
+            ]
+            if parts:
+                out.append(Benefit("Included credits", " / ".join(parts) + reset_suffix))
+        if allowance.get("limitReached") is True and not any(b.label == "Credit status" for b in out):
+            out.append(Benefit("Credit status", "limit reached"))
+        if reset_ts:
+            out.append(Benefit("Allow reset", str(allowance["resetsAt"]), "meta"))
     spend = usage.get("spend")
     if isinstance(spend, dict) and number(spend.get("used")) is not None:
         value = f"{number(spend['used']):g}"
@@ -141,6 +166,10 @@ def parse_account(provider: str, row: dict, now: float) -> Account:
         switchable=row.get("switchable", True) is True,
         limited_until=timestamp(row.get("limitedUntil")),
         api_key=api,
+        diagnostic=diagnostic(status, row.get("usageError")),
+        access_expires_at=timestamp(row.get("accessExpiresAt")),
+        login_expires_at=timestamp(row.get("loginExpiresAt")),
+        retry_at=timestamp(row.get("usageRetryAt")),
     )
 
 
@@ -163,31 +192,37 @@ def claude_plan(creds: str) -> str:
 
 
 def codex_plan(plan_type: str) -> str:
-    known = {"pro": "Pro", "plus": "Plus", "team": "Team", "business": "Business", "enterprise": "Enterprise"}
+    known = {
+        "pro": "Pro",
+        "prolite": "Pro $100",
+        "pro_lite": "Pro $100",
+        "pro_100": "Pro $100",
+        "pro100": "Pro $100",
+        "pro_200": "Pro $200",
+        "pro200": "Pro $200",
+        "promax": "Pro $500",
+        "pro_max": "Pro $500",
+        "pro_500": "Pro $500",
+        "pro500": "Pro $500",
+        "plus": "Plus",
+        "team": "Team",
+        "business": "Business",
+        "enterprise": "Enterprise",
+        "edu": "Edu",
+        "education": "Edu",
+    }
     return known.get((plan_type or "").lower(), (plan_type or "").replace("_", " ").title())
 
 
-@contextmanager
-def environment(**values):
-    """Temporarily point an upstream library at another profile directory."""
-    saved = {k: os.environ.get(k) for k in values}
-    os.environ.update(values)
-    try:
-        yield
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
-class CCSwapProvider:
+class CodingProvider:
     def __init__(self, provider: str):
         self.id = provider
         self.title = "Claude Code" if provider == "claude" else "OpenAI Codex"
         self._backend = None
-        # Login CLI and the env var that redirects its config dir; CCSwap's own store ignores this var.
+        from .codex_plans import PlanLabels
+
+        self._plan_labels = PlanLabels()
+        # CLI profile routing is separate from the shared compatible account store.
         self.login = (
             (["claude", "auth", "login"], "CLAUDE_CONFIG_DIR")
             if provider == "claude"
@@ -196,42 +231,68 @@ class CCSwapProvider:
 
     def enroll_login(self, workdir: Path):
         argv, var = self.login
-        return argv, {var: str(workdir)}
+        env = {var: str(workdir)}
+        if self.id == "claude":
+            env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = str(workdir)
+        else:
+            (workdir / "config.toml").write_text('cli_auth_credentials_store = "file"\n', encoding="utf-8")
+        return argv, env
+
+    def register(self, workdir: Path | None = None) -> str:
+        from contextlib import nullcontext
+
+        from .cc.codex import CodexAccountSwitcher
+        from .cc.locking import FileLock
+        from .cc.profiles import profile_directory
+        from .cc.switcher import ClaudeAccountSwitcher
+
+        with profile_directory(self.id, workdir) if workdir is not None else nullcontext():
+            backend = ClaudeAccountSwitcher() if self.id == "claude" else CodexAccountSwitcher()
+            # Codex locks inside add_account; Claude's original CLI supplied this lock.
+            with FileLock(backend.lock_file) if self.id == "claude" else nullcontext():
+                backend.add_account(assume_yes=True)
+        return f"{self.title}: account registered · your active login was not changed"
+
+    def register_current(self) -> str:
+        return self.register()
 
     def enroll_register(self, workdir: Path) -> str:
-        argv, var = self.login
-        with environment(**{var: str(workdir)}):
-            if self.id == "claude":
-                from claude_swap.switcher import ClaudeAccountSwitcher
-
-                ClaudeAccountSwitcher().add_account(assume_yes=True)
-            else:
-                from claude_swap.codex import CodexAccountSwitcher
-
-                CodexAccountSwitcher().add_account(assume_yes=True)
-        return f"{self.title}: account registered · your active login was not changed"
+        return self.register(workdir)
 
     @property
     def backend(self):
         if self._backend is None:
             if self.id == "claude":
-                from claude_swap.switcher import ClaudeAccountSwitcher
+                from rota.cc.switcher import ClaudeAccountSwitcher
 
                 self._backend = ClaudeAccountSwitcher()
             else:
-                from claude_swap.codex import CodexAccountSwitcher
+                from rota.cc.codex import CodexAccountSwitcher
 
                 self._backend = CodexAccountSwitcher()
         return self._backend
 
-    def collect(self) -> ProviderState:
-        # Codex list --json only contains account metadata in CCSwap 0.38.0.
-        # Use the dashboard snapshot API, which includes actual quota measurements.
-        from claude_swap.json_output import account_row
+    def collect(self, force: bool = False) -> ProviderState:
+        # One snapshot keeps account identity and quota measurements in the same collection pass.
+        from rota.cc.json_output import account_row
 
-        snap = self.backend.accounts_snapshot()
+        snap = (
+            self.backend.accounts_snapshot(force=True)
+            if force
+            else self.backend.accounts_snapshot()
+        )
         plans = self._plans()
         ids = self._account_ids()
+        metadata = (
+            self.backend._read_sequence().get("accounts", {})
+            if self.id == "codex" and hasattr(self.backend, "_read_sequence")
+            else {}
+        )
+        codex_live_auth = (
+            self.backend._read_json(self.backend.auth_file)
+            if self.id == "codex" and hasattr(self.backend, "_read_json") and hasattr(self.backend, "auth_file")
+            else None
+        )
         accounts = []
         for a in snap.accounts:
             entry = a.usage
@@ -249,10 +310,76 @@ class CCSwapProvider:
                 alias=a.alias,
                 disabled=a.disabled,
             )
-            row.update(switchable=a.switchable, authMode=a.kind)
+            row.update(
+                switchable=a.switchable,
+                authMode=a.kind,
+                usageError=entry.last_error,
+                usageRetryAt=entry.backoff_until,
+            )
+            sub_meta = ()
+            try:
+                if self.id == "claude":
+                    from .cc.oauth import extract_oauth_data
+
+                    cred = (
+                        extract_oauth_data(self.backend._read_account_credentials(str(a.number), a.email))
+                        or {}
+                    )
+                    row["accessExpiresAt"] = credential_time(cred.get("expiresAt"), milliseconds=True)
+                    row["loginExpiresAt"] = credential_time(
+                        cred.get("refreshTokenExpiresAt"), milliseconds=True
+                    )
+                else:
+                    from .cc.codex import _decode_jwt_payload, read_verified_codex_auth
+
+                    slot_str = str(a.number)
+                    meta_row = (
+                        metadata[slot_str]
+                        if slot_str in metadata
+                        else {
+                            "email": a.email,
+                            "accountId": a.org_uuid,
+                            "authMode": "api_key" if a.kind == "api_key" else "oauth",
+                        }
+                    )
+                    auth = read_verified_codex_auth(
+                        self.backend, slot_str, meta_row, is_active=a.is_active, live_auth=codex_live_auth
+                    )
+                    tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
+                    claims = _decode_jwt_payload(tokens.get("access_token"))
+                    row["accessExpiresAt"] = credential_time(claims.get("exp"))
+                    id_claims = _decode_jwt_payload(tokens.get("id_token"))
+                    ns = id_claims.get("https://api.openai.com/auth")
+                    sub_start = ns.get("chatgpt_subscription_active_start") if isinstance(ns, dict) else None
+                    if sub_start and timestamp(sub_start) is not None:
+                        sub_meta = (Benefit("Subscription start", str(sub_start), "meta"),)
+            except (AttributeError, ValueError, OSError):
+                pass
             account = parse_account(self.id, row, snap.taken_at)
+            label = plans.get(str(a.number), "")
+            benefits = ()
+            if (
+                self.id == "codex"
+                and str(a.number) in metadata
+                and metadata[str(a.number)].get("email", "") == a.email
+                and metadata[str(a.number)].get("accountId", "") == a.org_uuid
+                and ("api_key" if metadata[str(a.number)].get("authMode") == "api_key" else "oauth") == a.kind
+            ):
+                label, benefits = self._plan_labels.label(
+                    self.backend, str(a.number), metadata[str(a.number)], label
+                )
             accounts.append(
-                replace(account, plan=plans.get(str(a.number), ""), account_id=ids.get(str(a.number), ""))
+                replace(
+                    account,
+                    plan=label,
+                    account_id=ids.get(str(a.number), ""),
+                    benefits=account.benefits + benefits + sub_meta,
+                    fresh_until=(
+                        entry.next_poll_at + 90.0
+                        if account.status == "ok" and entry.next_poll_at is not None
+                        else None
+                    ),
+                )
             )
         return ProviderState(self.id, self.title, accounts)
 
@@ -274,7 +401,7 @@ class CCSwapProvider:
             return {}
 
     def _plans(self) -> dict[str, str]:
-        """Per-slot subscription labels. Reads CCSwap's own stores; any failure just leaves the badge empty."""
+        """Per-slot subscription labels. Reads the compatible account stores; any failure just leaves the badge empty."""
         try:
             if self.id == "claude":
                 return {
@@ -282,7 +409,7 @@ class CCSwapProvider:
                     for num, _email, _org, _uuid, _active, creds, _alias in self.backend._build_accounts_info()
                 }
             data = self.backend._read_sequence()
-            active = data.get("activeAccountNumber")
+            active = self.backend.current_account_number()
             return {
                 str(num): codex_plan(
                     self.backend._account_plan(str(num), acct, str(active) if active else None)
@@ -292,6 +419,11 @@ class CCSwapProvider:
         except Exception:
             return {}
 
+    def remove(self, slot: str, expected_key: str) -> str:
+        from .removal import remove_coding
+
+        return remove_coding(self, slot, expected_key)
+
     def switch(self, slot: str) -> SwitchResult:
         result = self.backend.switch_to(slot, json_output=True)
         switched = result.get("switched") is True
@@ -299,7 +431,7 @@ class CCSwapProvider:
             switched,
             "Account switched · running CLIs may need a restart."
             if switched
-            else "Not switched. Re-check the active account.",
+            else "Already active · no switch needed",
         )
 
 
@@ -344,49 +476,6 @@ def gemini_pools(models: dict, now: float) -> list[Window]:
     return windows
 
 
-AGY_UA_VERSION_FALLBACK = "1.4.2"
-AGY_VERSION_TTL = 3600  # agy auto-updates in place; re-read the version so the User-Agent follows it
-_agy_version: tuple[float, str] | None = None
-
-
-def agy_version(now: float | None = None) -> str:
-    """Installed agy CLI version (`agy --version`), re-read hourly; falls back to a known release."""
-    global _agy_version
-    now = time.time() if now is None else now
-    if _agy_version is None or _agy_version[0] <= now:
-        version = ""
-        try:
-            out = subprocess.run(
-                ["agy", "--version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL
-            )
-            if out.returncode == 0 and out.stdout.strip():
-                version = out.stdout.strip().splitlines()[-1].strip()
-        except (OSError, subprocess.TimeoutExpired):
-            version = ""
-        good = version if re.fullmatch(r"\d+(\.\d+)*", version) else AGY_UA_VERSION_FALLBACK
-        _agy_version = (now + AGY_VERSION_TTL, good)
-    return _agy_version[1]
-
-
-def agy_rpc(host: str, path: str, body: dict, token: str) -> dict:
-    """The call aswap makes, identified as the agy CLI. `daily-cloudcode-pa` (the host agy itself uses) lists
-    the Gemini quota group only to a `antigravity/cli/<version>` User-Agent; any other client gets just the
-    Claude/GPT group. Verified 2026-10-19 by capturing agy's own `/usage` requests: the UA was the sole
-    difference."""
-    req = urllib.request.Request(
-        f"https://{host}{path}",
-        data=json.dumps(body).encode(),
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": f"antigravity/cli/{agy_version()}",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
 def summary_windows(groups, now: float) -> list[Window]:
     """Quota windows from retrieveUserQuotaSummary groups: `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`.
 
@@ -421,17 +510,25 @@ GOOGLE_TIERS = {
 class AgyProvider:
     id = "agy"
     title = "Antigravity"
-    INSIGHT_TTL = 3600
+    INSIGHT_TTL = 600  # 10 min so subscription upgrades (e.g. Ultra Lite -> Ultra) surface promptly
+    INSIGHT_EMPTY_TTL = 60  # retry transient loadCodeAssist failures on the next refresh instead of waiting
     MODELS_TTL = 50  # just under the board's refresh interval: one fetch per refresh per account
 
     def __init__(self):
+        self._backend: AgyBackend | None = None
         self._insight: dict[str, tuple[float, tuple[Benefit, ...]]] = {}
         self._models: dict[str, tuple[float, list[Window], list[str]]] = {}
-        self._summary: dict[str, tuple[float, list[Window]]] = {}
+        self._models_since: dict[tuple[str, str], float] = {}
         self._project: dict[str, str] = {}
 
+    @property
+    def backend(self) -> AgyBackend:
+        if self._backend is None:
+            self._backend = AgyBackend()
+        return self._backend
+
     def _token(self, slot: str, now: float):
-        from antigravity_swap.store import load_cred
+        from .agy.store import load_cred
 
         cred = load_cred(int(slot))
         if cred is None or cred.expired(now) or not cred.access_token:
@@ -440,8 +537,6 @@ class AgyProvider:
 
     def _call(self, slot: str, token: str, path: str, body: dict | None = None) -> dict:
         """One RPC on the hosts agy uses, with the account's Code Assist project cached per slot."""
-        from antigravity_swap.usage import HOSTS
-
         last: Exception | None = None
         for host in HOSTS:
             try:
@@ -459,34 +554,40 @@ class AgyProvider:
                 self._project.pop(slot, None)
         raise RuntimeError(f"agy RPC failed ({type(last).__name__ if last else 'no host'})")
 
-    def quota_summary(self, slot: str, now: float) -> list[Window]:
-        """The 5h/weekly buckets per model group, as agy's /usage shows them; cached per slot for MODELS_TTL."""
-        cached = self._summary.get(slot)
-        if cached and cached[0] > now:
-            return cached[1]
-        windows: list[Window] = []
-        try:
-            token = self._token(slot, now)
-            if token:
-                groups = self._call(slot, token, "/v1internal:retrieveUserQuotaSummary").get("groups") or []
-                windows = summary_windows(groups, now)
-        except Exception:
-            windows = []
-        self._summary[slot] = (now + self.MODELS_TTL, windows)
-        return windows
+    def _stabilize_model_windows(
+        self, slot: str, prev_ts: float, prev_windows: list[Window], windows: list[Window], now: float
+    ) -> list[Window]:
+        if now < prev_ts or not prev_windows:
+            return windows
+        prev_map = {w.key: w for w in prev_windows}
+        out: list[Window] = []
+        for w in windows:
+            pw = prev_map.get(w.key)
+            since_ts = self._models_since.get((slot, w.key), prev_ts)
+            if pw is not None and 0 <= now - since_ts <= 300.0:
+                if pw.resets_at and w.resets_at and pw.resets_at - w.resets_at > 60 and pw.resets_at > now:
+                    self._models_since[(slot, w.key)] = since_ts
+                    out.append(pw)
+                    continue
+                if (
+                    pw.resets_at
+                    and w.resets_at
+                    and abs(w.resets_at - pw.resets_at) <= 15
+                    and pw.used is not None
+                    and w.used is not None
+                    and 0 < pw.used - w.used <= 2.0
+                ):
+                    self._models_since[(slot, w.key)] = since_ts
+                    out.append(replace(w, used=pw.used))
+                    continue
+            self._models_since.pop((slot, w.key), None)
+            out.append(w)
+        return out
 
-    def quota_windows(self, slot: str, now: float) -> list[Window]:
-        """Summary buckets first; the per-model Gemini pool only when the summary carries no Gemini group."""
-        windows = self.quota_summary(slot, now)
-        if not any(w.pool == "gemini" for w in windows):
-            pools, _families = self.model_quota(slot, now)
-            windows = windows + pools
-        return windows
-
-    def model_quota(self, slot: str, now: float) -> tuple[list[Window], list[str]]:
+    def model_quota(self, slot: str, now: float, force: bool = False) -> tuple[list[Window], list[str]]:
         """Gemini pool windows plus the Google model families covered; cached per slot for MODELS_TTL."""
         cached = self._models.get(slot)
-        if cached and cached[0] > now:
+        if not force and cached and cached[0] > now:
             return cached[1], cached[2]
         windows: list[Window] = []
         families: list[str] = []
@@ -495,6 +596,10 @@ class AgyProvider:
             if token:
                 models = self._call(slot, token, "/v1internal:fetchAvailableModels").get("models") or {}
                 windows = gemini_pools(models, now)
+                if cached:
+                    windows = self._stabilize_model_windows(
+                        slot, cached[0] - self.MODELS_TTL, cached[1], windows, now
+                    )
                 families = sorted(
                     {
                         family(str(m.get("displayName")))
@@ -511,54 +616,50 @@ class AgyProvider:
         return windows, families
 
     def enroll_login(self, workdir: Path):
-        # agy signs in on first start; --gemini_dir keeps that login out of ~/.gemini.
+        self.backend.check_enrollment()
+        # The file backend honors --gemini_dir; global keyrings cannot isolate this login.
         return ["agy", f"--gemini_dir={workdir}"], {}
 
-    def enroll_register(self, workdir: Path) -> str:
-        result = subprocess.run(
-            self._command(["add", "--from-dir", str(workdir)]),
-            capture_output=True,
-            text=True,
-            timeout=120,
-            stdin=subprocess.DEVNULL,
-        )
-        if result.returncode:
-            raise RuntimeError(f"aswap add failed (exit {result.returncode})")
-        return f"{self.title}: {result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'registered'}"
+    def register_current(self) -> str:
+        return f"{self.title}: {self.backend.register()}"
 
-    def insight(self, slot: str, now: float) -> tuple[Benefit, ...]:
+    def enroll_register(self, workdir: Path) -> str:
+        return f"{self.title}: {self.backend.register(workdir)}"
+
+    def insight(self, slot: str, now: float, force: bool = False) -> tuple[Benefit, ...]:
         """Plan tier and which models each quota group covers, straight from the two RPCs agy uses.
 
-        Cached per slot for an hour; any failure simply yields nothing. The quota API only lists groups
-        that have limits for this account, so a missing Gemini group is reported as such rather than guessed.
+        Cached per slot for INSIGHT_TTL (bypassed when force=True); any failure preserves the prior
+        cached plan if one exists and retries after INSIGHT_EMPTY_TTL.
         """
         cached = self._insight.get(slot)
-        if cached and cached[0] > now:
+        if not force and cached and cached[0] > now:
             return cached[1]
         benefits: tuple[Benefit, ...] = ()
         try:
-            from antigravity_swap.usage import HOSTS, _call
-
             token = self._token(slot, now)
             if token:
                 info = {}
                 for host in HOSTS:
                     try:
-                        info = _call(host, "/v1internal:loadCodeAssist", {}, token)
+                        info = agy_rpc(host, "/v1internal:loadCodeAssist", {}, token)
                         break
                     except Exception:
                         continue
                 if info.get("cloudaicompanionProject"):
                     self._project[slot] = info["cloudaicompanionProject"]
-                summary = self._call(slot, token, "/v1internal:retrieveUserQuotaSummary") if info else {}
-                benefits = self._describe(info, summary)
+                benefits = self._describe(info)
         except Exception:
             benefits = ()
-        self._insight[slot] = (now + self.INSIGHT_TTL, benefits)
+        if not benefits and cached and cached[1]:
+            self._insight[slot] = (now + self.INSIGHT_EMPTY_TTL, cached[1])
+            return cached[1]
+        ttl = self.INSIGHT_TTL if benefits else self.INSIGHT_EMPTY_TTL
+        self._insight[slot] = (now + ttl, benefits)
         return benefits
 
     @staticmethod
-    def _describe(info: dict, summary: dict) -> tuple[Benefit, ...]:
+    def _describe(info: dict) -> tuple[Benefit, ...]:
         out = []
         # paidTier is the Google One AI subscription (e.g. "Google AI Ultra"); currentTier is the Code Assist
         # product tier label, which reads "free-tier" even on paid subscriptions. Show the subscription first.
@@ -577,51 +678,40 @@ class AgyProvider:
             parts.append(f"Code Assist tier: {tier.get('id') or tier.get('name')}")
         if parts:
             out.append(Benefit("Plan", " · ".join(parts), "meta"))
-        groups = summary.get("groups") or []
-        for g in groups:
-            if not isinstance(g, dict):
-                continue
         return tuple(out)
 
-    @staticmethod
-    def _command(args: list[str]) -> list[str]:
-        if getattr(sys, "frozen", False):  # single-binary build: re-enter through our own entry point
-            return [sys.executable, "--run-antigravity-swap", *args]
-        return [sys.executable, "-m", "antigravity_swap", *args]
-
-    def _run(self, args: list[str]) -> dict:
-        result = subprocess.run(
-            self._command(args),
-            capture_output=True,
-            text=True,
-            timeout=120,
-            stdin=subprocess.DEVNULL,
-        )
-        if result.returncode:
-            # Never propagate upstream stderr: it may contain credential material.
-            raise RuntimeError(f"aswap failed (exit {result.returncode})")
-        data = json.loads(result.stdout)
-        if data.get("schemaVersion") != 1:
-            raise ValueError("unsupported aswap schema")
-        return data
-
-    def collect(self) -> ProviderState:
-        data = self._run(["list", "--json"])
+    def collect(self, force: bool = False) -> ProviderState:
+        rows = self.backend.snapshot(force=True) if force else self.backend.snapshot()
         now = time.time()
         accounts = []
-        parsed = [parse_account(self.id, row, now) for row in data["accounts"]]
+        parsed = [parse_account(self.id, row, now) for row in rows]
         # The two extra RPCs per account (model quota, plan) are independent: run them all at once.
         with ThreadPoolExecutor(max_workers=max(1, 2 * len(parsed))) as pool:
-            quota_jobs = {a.slot: pool.submit(self.quota_windows, a.slot, now) for a in parsed}
-            insight_jobs = {a.slot: pool.submit(self.insight, a.slot, now) for a in parsed}
+            quota_jobs = {
+                a.slot: (
+                    pool.submit(self.model_quota, a.slot, now, True)
+                    if force
+                    else pool.submit(self.model_quota, a.slot, now)
+                )
+                for a in parsed
+                if a.status == "ok" and not any(w.pool == "gemini" for w in a.windows)
+            }
+            insight_jobs = {
+                a.slot: (
+                    pool.submit(self.insight, a.slot, now, True)
+                    if force
+                    else pool.submit(self.insight, a.slot, now)
+                )
+                for a in parsed
+            }
         for account in parsed:
-            fresh = quota_jobs[account.slot].result()
+            fresh = quota_jobs[account.slot].result()[0] if account.slot in quota_jobs else []
             insight = insight_jobs[account.slot].result()
             benefits = account.benefits + insight
-            if not any(w.pool == "gemini" for w in fresh) and account.status == "ok":
+            if not any(w.pool == "gemini" for w in (*account.windows, *fresh)) and account.status == "ok":
                 benefits += (Benefit("Gemini", "no Gemini quota in the quota summary or the model list"),)
             plan = next((b.value.split(" · ")[0].split(" (")[0] for b in insight if b.label == "Plan"), "")
-            # Our own summary call wins over aswap's reading of the same buckets; Gemini first, 5h before weekly.
+            # Supplement the summary with model pools only when it has no Gemini buckets.
             keys = {w.key for w in fresh}
             windows = sorted(
                 (*fresh, *(w for w in account.windows if w.key not in keys)),
@@ -630,20 +720,35 @@ class AgyProvider:
             accounts.append(replace(account, windows=tuple(windows), benefits=benefits, plan=plan))
         return ProviderState(self.id, self.title, accounts)
 
+    def remove(self, slot: str, expected_key: str) -> str:
+        from .removal import remove_agy
+
+        message = remove_agy(self.backend, slot, expected_key)
+        for cache in (self._models, self._project, self._insight):
+            cache.pop(slot, None)
+        return message
+
     def switch(self, slot: str) -> SwitchResult:
-        result = self._run(["switch", slot, "--json"])
+        result = self.backend.switch(slot)
         switched = result.get("switched") is True
         verified = result.get("verified")
+        if not switched:
+            return SwitchResult(
+                False,
+                "Switch not verified · check status"
+                if verified is False
+                else "Already active · no switch needed",
+            )
         detail = (
             "login verification failed · check status"
             if verified is False
             else "applies from the next agy session"
         )
-        return SwitchResult(switched, f"{'Switched' if switched else 'No switch'} · {detail}")
+        return SwitchResult(True, f"Switched · {detail}")
 
 
 def registry() -> dict[str, Provider]:
-    providers = [CCSwapProvider("claude"), CCSwapProvider("codex"), AgyProvider()]
+    providers = [CodingProvider("claude"), CodingProvider("codex"), AgyProvider()]
     for plugin in entry_points(group="rota.providers"):
         providers.append(plugin.load()())
     result = {}

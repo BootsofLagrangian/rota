@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,40 +95,70 @@ def parse_claude(line: bytes, state: dict):
     return at, model, totals
 
 
+def _codex_rate_limit_overage(rl: object) -> bool:
+    if not isinstance(rl, dict):
+        return False
+    p1 = rl.get("primary")
+    p2 = rl.get("secondary")
+    u1 = p1.get("used_percent") if isinstance(p1, dict) else None
+    u2 = p2.get("used_percent") if isinstance(p2, dict) else None
+    if isinstance(u1, (int, float)) and not isinstance(u1, bool) and u1 >= 100.0:
+        return True
+    if isinstance(u2, (int, float)) and not isinstance(u2, bool) and u2 >= 100.0:
+        return True
+    credits = rl.get("credits")
+    if p1 is None and p2 is None and isinstance(credits, dict) and credits.get("has_credits") is True:
+        return True
+    return False
+
+
 def parse_codex(line: bytes, state: dict):
     """(epoch, model, Totals) for one Codex rollout line, or None. Model comes from the preceding turn_context;
     the session's login (creator_account_id) from its session_meta line is kept in state["account"]."""
-    if b'"session_meta"' in line and b'"creator_account_id"' in line:
-        try:
-            payload = json.loads(line).get("payload") or {}
-        except ValueError:
-            return None
-        if payload.get("creator_account_id"):
-            state["account"] = str(payload["creator_account_id"])
-        return None
-    if b'"turn_context"' in line:
-        try:
-            payload = json.loads(line).get("payload") or {}
-        except ValueError:
-            return None
-        if payload.get("model"):
-            state["model"] = str(payload["model"])
-        return None
-    if b'"token_count"' not in line:
+    if (
+        b'"session_meta"' not in line
+        and b'"turn_context"' not in line
+        and b'"token_count"' not in line
+    ):
         return None
     try:
         d = json.loads(line)
     except ValueError:
         return None
-    payload = d.get("payload") if isinstance(d, dict) else None
-    info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+    if not isinstance(d, dict):
+        return None
+    kind = d.get("type")
+    payload = d.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if kind == "session_meta":
+        if payload.get("creator_account_id"):
+            state["account"] = str(payload["creator_account_id"])
+        return None
+    if kind == "turn_context":
+        if payload.get("model"):
+            state["model"] = str(payload["model"])
+        if "service_tier" in payload:
+            state["service_tier"] = str(payload.get("service_tier") or "")
+        return None
+    info = payload.get("info") if kind == "event_msg" and payload.get("type") == "token_count" else None
     usage = info.get("last_token_usage") if isinstance(info, dict) else None
     if not isinstance(usage, dict):
         return None
     at = _epoch(d.get("timestamp"))
-    model = state.get("model") or "gpt"
     if at is None:
         return None
+    tot_usage = info.get("total_token_usage")
+    tot_val = tot_usage.get("total_tokens") if isinstance(tot_usage, dict) else None
+    if tot_val is not None and not isinstance(tot_val, bool):
+        dedup_key = f"tot:{tot_val}"
+        if dedup_key == state.get("last_key"):
+            return None
+        state["last_key"] = dedup_key
+    model = state.get("model") or "gpt"
+    state["last_overage"] = _codex_rate_limit_overage(payload.get("rate_limits"))
+    tier = str(state.get("service_tier") or "").lower()
+    state["last_mult"] = 2.0 if tier in {"fast", "priority"} else 1.0
     cached = float(usage.get("cached_input_tokens") or 0)
     totals = Totals(
         input=max(
@@ -161,6 +192,15 @@ class Summary:
         return sum(self.cost.values())
 
 
+@dataclass(frozen=True)
+class CodexCreditStats:
+    """Local Codex token-usage benchmark & overage credit ledger per account."""
+
+    account_mtd: dict[str, tuple[int, float]] = field(default_factory=dict)  # account_id → (sessions, total_usd)
+    model_medians: tuple[tuple[str, float, int], ...] = ()  # (model, median_session_usd, sessions_30d)
+    account_overage: dict[str, tuple[int, float]] = field(default_factory=dict)  # account_id → (overage_sessions, overage_usd)
+
+
 class Ledger:
     def __init__(
         self,
@@ -186,6 +226,10 @@ class Ledger:
                     provider TEXT, model TEXT, hour INTEGER, source TEXT DEFAULT '',
                     input REAL, cache_read REAL, cache_write_5m REAL, cache_write_1h REAL, output REAL,
                     PRIMARY KEY (provider, model, hour, source));
+                CREATE TABLE IF NOT EXISTS codex_overage (
+                    model TEXT, hour INTEGER, source TEXT DEFAULT '', mult REAL DEFAULT 1.0,
+                    input REAL, cache_read REAL, cache_write_5m REAL, cache_write_1h REAL, output REAL,
+                    PRIMARY KEY (model, hour, source, mult));
                 CREATE TABLE IF NOT EXISTS recent_requests (
                     provider TEXT, model TEXT, source TEXT, ts REAL,
                     input REAL, cache_read REAL, cache_write REAL, output REAL);
@@ -194,10 +238,101 @@ class Ledger:
             request_columns = {row[1] for row in db.execute("PRAGMA table_info(recent_requests)")}
             if "account" not in request_columns:  # schema v3: which login made the request (Codex)
                 db.execute("ALTER TABLE recent_requests ADD COLUMN account TEXT")
+            file_columns = {row[1] for row in db.execute("PRAGMA table_info(ledger_files)")}
+            if "last_model" not in file_columns:
+                db.execute("ALTER TABLE ledger_files ADD COLUMN last_model TEXT")
+            if "last_account" not in file_columns:
+                db.execute("ALTER TABLE ledger_files ADD COLUMN last_account TEXT")
+            if "last_tier" not in file_columns:
+                db.execute("ALTER TABLE ledger_files ADD COLUMN last_tier TEXT")
+            self._repair_codex_models_once(db)
+            self._backfill_codex_overage_once(db)
+
+    def _repair_codex_models_once(self, db):
+        """One-time repair: earlier incremental scans forgot turn_context's model after offset > 0 and fell
+        back to 'gpt'. Reset only affected files that still exist on disk so the next scan reprices them."""
+        db.execute("CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT)")
+        if db.execute("SELECT 1 FROM prefs WHERE key='codex_model_repair_v1'").fetchone():
+            return
+        if not self.roots.get("codex"):
+            return
+        sources = [
+            row[0]
+            for row in db.execute(
+                "SELECT DISTINCT source FROM token_usage "
+                "WHERE provider='codex' AND model='gpt' AND source != '' AND source != 'demo'"
+            )
+        ]
+        for source in sources:
+            if not Path(source).is_file():
+                continue
+            db.execute("DELETE FROM ledger_files WHERE path=?", (source,))
+            db.execute("DELETE FROM token_usage WHERE provider='codex' AND source=?", (source,))
+            db.execute("DELETE FROM recent_requests WHERE provider='codex' AND source=?", (source,))
+        db.execute("INSERT OR REPLACE INTO prefs VALUES ('codex_model_repair_v1', '1')")
+
+    def _backfill_codex_overage_once(self, db):
+        """One-time backfill: populate `codex_overage` & `last_tier` strictly up to each file's indexed `offset`."""
+        db.execute("CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT)")
+        if db.execute("SELECT 1 FROM prefs WHERE key='codex_overage_backfill_v1'").fetchone():
+            return
+        rows = db.execute(
+            "SELECT lf.path, lf.offset FROM ledger_files lf "
+            "WHERE lf.offset > 0 AND ("
+            "  lf.last_account IS NOT NULL "
+            "  OR EXISTS (SELECT 1 FROM token_usage tu WHERE tu.provider='codex' AND tu.source = lf.path)"
+            ")"
+        ).fetchall()
+        for source, lf_offset in rows:
+            p = Path(source)
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if not p.is_file() or st.st_size < lf_offset:
+                continue
+            state: dict = {}
+            overage_buckets: dict[tuple[str, int, float], Totals] = {}
+            pos = 0
+            try:
+                with open(p, "rb") as fh:
+                    while pos < lf_offset:
+                        line = fh.readline()
+                        if not line or not line.endswith(b"\n") or pos + len(line) > lf_offset:
+                            break
+                        pos += len(line)
+                        event = parse_codex(line, state)
+                        if event is None or not state.get("last_overage"):
+                            continue
+                        at, model, totals = event
+                        mult = float(state.get("last_mult") or 1.0)
+                        overage_buckets.setdefault((model, int(at // 3600), mult), Totals()).add(totals)
+            except OSError:
+                continue
+            db.execute("DELETE FROM codex_overage WHERE source=?", (source,))
+            for (model, hour, mult), t in overage_buckets.items():
+                db.execute(
+                    "INSERT INTO codex_overage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (model, hour, source, mult, t.input, t.cache_read, t.cache_write_5m, t.cache_write_1h, t.output),
+                )
+            db.execute(
+                "UPDATE ledger_files SET last_tier = ?, last_key = COALESCE(?, last_key) WHERE path = ?",
+                (state.get("service_tier", ""), state.get("last_key"), source),
+            )
+        db.execute("INSERT OR REPLACE INTO prefs VALUES ('codex_overage_backfill_v1', '1')")
 
     # ── scanning ──
+    _UNSET = object()
+
     def scan(self, now: float) -> int:
         """Tail every transcript changed recently; returns the number of usage events added."""
+        with self.history.connect() as db:
+            known = {
+                path: (offset, size, last_key, last_model, last_account, last_tier)
+                for path, offset, size, last_key, last_model, last_account, last_tier in db.execute(
+                    "SELECT path, offset, size, last_key, last_model, last_account, last_tier FROM ledger_files"
+                ).fetchall()
+            }
         added = 0
         for provider, root in self.roots.items():
             if not root.is_dir():
@@ -209,50 +344,72 @@ class Ledger:
                     continue
                 if now - stat.st_mtime > self.max_age:
                     continue
+                row = known.get(str(path))
                 if provider == "agy":
-                    added += self._scan_sqlite(provider, path, stat, now)
+                    added += self._scan_sqlite(provider, path, stat, now, row=row)
                 else:
-                    added += self._scan_file(provider, path, stat.st_size, now)
+                    added += self._scan_file(provider, path, stat.st_size, now, row=row)
         with self.history.connect() as db:
             db.execute("DELETE FROM recent_requests WHERE ts < ?", (now - RECENT_WINDOW,))
-            self._backfill_logins(db)
+            self._backfill_logins(db, known=known)
         return added
 
-    def _backfill_logins(self, db):
-        """Codex requests stored before the login column existed: read each session's first line once."""
-        sources = [
+    def _backfill_logins(self, db, known: dict | None = None):
+        """Codex requests & files stored before the login column existed: read each session's first line once."""
+        req_sources = {
             row[0]
             for row in db.execute(
                 "SELECT DISTINCT source FROM recent_requests WHERE provider='codex' AND account IS NULL"
             )
-        ]
-        for source in sources:
+            if row[0] and row[0] != "demo"
+        }
+        null_files = (
+            {p for p, r in known.items() if r[4] is None}
+            if known is not None
+            else {
+                row[0]
+                for row in db.execute(
+                    "SELECT path FROM ledger_files WHERE last_account IS NULL"
+                )
+            }
+        )
+        file_sources: set[str] = set()
+        if null_files and "codex" in self.roots:
+            file_sources = {
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT source FROM token_usage WHERE provider='codex' AND source != '' AND source != 'demo'"
+                )
+                if row[0] in null_files
+            }
+        for source in req_sources | file_sources:
             state: dict = {}
             try:
                 with open(source, "rb") as fh:
                     parse_codex(fh.readline(), state)
             except OSError:
-                continue
-            account = state.get("account")
-            if account:
+                pass
+            account = state.get("account") or ""
+            if source in req_sources:
                 db.execute(
                     "UPDATE recent_requests SET account=? WHERE source=? AND account IS NULL",
                     (account, source),
                 )
-            else:  # no login recorded: mark so the file is not re-read every refresh
+            if source in file_sources:
                 db.execute(
-                    "UPDATE recent_requests SET account='' WHERE source=? AND account IS NULL", (source,)
+                    "UPDATE ledger_files SET last_account=? WHERE path=? AND last_account IS NULL",
+                    (account, source),
                 )
 
-    def _scan_sqlite(self, provider: str, path: Path, stat, now: float = 0.0) -> int:
+    def _scan_sqlite(self, provider: str, path: Path, stat, now: float = 0.0, row=_UNSET) -> int:
         """Antigravity conversation DBs are rewritten in place: re-read the whole file when size/mtime change."""
-        from . import agy_usage
-
         stamp = int(stat.st_mtime)
-        with self.history.connect() as db:
-            row = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
+        if row is self._UNSET:
+            with self.history.connect() as db:
+                row = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
         if row and row[0] == stamp and row[1] == stat.st_size:
             return 0
+        from . import agy_usage
         buckets: dict[tuple[str, int], Totals] = {}
         requests: list[tuple] = []
         try:
@@ -288,27 +445,54 @@ class Ledger:
                     ),
                 )
             db.execute(
-                "INSERT OR REPLACE INTO ledger_files VALUES (?, ?, ?, ?)",
-                (str(path), stamp, stat.st_size, None),
+                "INSERT OR REPLACE INTO ledger_files (path, offset, size, last_key, last_model, last_account) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (str(path), stamp, stat.st_size, None, None, None),
             )
         return len(buckets)
 
-    def _scan_file(self, provider: str, path: Path, size: int, now: float = 0.0) -> int:
-        with self.history.connect() as db:
-            row = db.execute(
-                "SELECT offset, size, last_key FROM ledger_files WHERE path=?", (str(path),)
-            ).fetchone()
-        offset, last_key = (row[0], row[2]) if row and row[1] <= size else (0, None)
+    def _scan_file(self, provider: str, path: Path, size: int, now: float = 0.0, row=_UNSET) -> int:
+        if row is self._UNSET:
+            with self.history.connect() as db:
+                row = db.execute(
+                    "SELECT offset, size, last_key, last_model, last_account, last_tier FROM ledger_files WHERE path=?",
+                    (str(path),),
+                ).fetchone()
+        truncated = bool(row and row[1] > size)
+        if row and row[1] <= size:
+            offset, last_key, last_model, last_account = row[0], row[2], row[3], row[4]
+            last_tier = row[5] if len(row) > 5 else None
+        else:
+            offset, last_key, last_model, last_account, last_tier = 0, None, None, None, None
         if offset >= size:
             return 0
-        state = {"last_key": last_key}
+        state: dict = {"last_key": last_key}
+        if last_model:
+            state["model"] = last_model
+        if last_account:
+            state["account"] = last_account
+        if last_tier is not None:
+            state["service_tier"] = last_tier
         buckets: dict[tuple[str, int], Totals] = {}
+        overage_buckets: dict[tuple[str, int, float], Totals] = {}
         requests: list[tuple] = []
         parse = PARSERS[provider]
         try:
             with open(path, "rb") as fh:
-                if provider == "codex" and offset:  # resuming mid-file: the login sits on the first line
-                    parse(fh.readline(), state)
+                if provider == "codex" and offset:
+                    if not state.get("account"):
+                        parse(fh.readline(), state)
+                    if not state.get("model") or "service_tier" not in state:
+                        fh.seek(0)
+                        pos = 0
+                        while pos < offset:
+                            header = fh.readline()
+                            if not header:
+                                break
+                            pos += len(header)
+                            if b'"turn_context"' in header or b'"session_meta"' in header:
+                                parse(header, state)
+                        state.setdefault("service_tier", "")
                 fh.seek(offset)
                 while True:
                     line = fh.readline()
@@ -321,12 +505,20 @@ class Ledger:
                     if event is None:
                         continue
                     at, model, totals = event
-                    buckets.setdefault((model, int(at // 3600)), Totals()).add(totals)
+                    hour = int(at // 3600)
+                    buckets.setdefault((model, hour), Totals()).add(totals)
+                    if provider == "codex" and state.get("last_overage"):
+                        mult = float(state.get("last_mult") or 1.0)
+                        overage_buckets.setdefault((model, hour, mult), Totals()).add(totals)
                     if now and at >= now - RECENT_WINDOW:
                         requests.append((provider, model, str(path), at, totals, state.get("account")))
         except OSError:
             return 0
         with self.history.connect() as db:
+            if truncated:
+                db.execute("DELETE FROM token_usage WHERE provider=? AND source=?", (provider, str(path)))
+                db.execute("DELETE FROM codex_overage WHERE source=?", (str(path),))
+                db.execute("DELETE FROM recent_requests WHERE source=?", (str(path),))
             for (model, hour), t in buckets.items():
                 db.execute(
                     "INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -345,10 +537,38 @@ class Ledger:
                         t.output,
                     ),
                 )
+            for (model, hour, mult), t in overage_buckets.items():
+                db.execute(
+                    "INSERT INTO codex_overage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(model, hour, source, mult) DO UPDATE SET input=input+excluded.input, "
+                    "cache_read=cache_read+excluded.cache_read, cache_write_5m=cache_write_5m+excluded.cache_write_5m, "
+                    "cache_write_1h=cache_write_1h+excluded.cache_write_1h, output=output+excluded.output",
+                    (
+                        model,
+                        hour,
+                        str(path),
+                        mult,
+                        t.input,
+                        t.cache_read,
+                        t.cache_write_5m,
+                        t.cache_write_1h,
+                        t.output,
+                    ),
+                )
             self._store_requests(db, requests)
             db.execute(
-                "INSERT OR REPLACE INTO ledger_files VALUES (?, ?, ?, ?)",
-                (str(path), offset, size, state.get("last_key")),
+                "INSERT OR REPLACE INTO ledger_files "
+                "(path, offset, size, last_key, last_model, last_account, last_tier) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    str(path),
+                    offset,
+                    size,
+                    state.get("last_key"),
+                    state.get("model"),
+                    state.get("account") or ("" if provider == "codex" else None),
+                    state.get("service_tier", "") if provider == "codex" else None,
+                ),
             )
         return len(buckets)
 
@@ -368,15 +588,18 @@ class Ledger:
         since_hour = int(((now - days * 86400) if since is None else since) // 3600)
         with self.history.connect() as db:
             rows = db.execute(
-                "SELECT provider, model, hour, input, cache_read, cache_write_5m, cache_write_1h, output "
-                "FROM token_usage WHERE hour >= ?",
+                "SELECT provider, model, hour, SUM(input), SUM(cache_read), SUM(cache_write_5m), "
+                "SUM(cache_write_1h), SUM(output), COUNT(*) "
+                "FROM token_usage WHERE hour >= ? GROUP BY provider, model, hour",
                 (since_hour,),
             ).fetchall()
         summary = Summary()
         today = datetime.fromtimestamp(now).date()
         per_day: dict = {}
         per_hour: dict[int, float] = {}
-        for provider, model, hour, inp, read, w5, w1, out in rows:
+        local_hours: dict[int, datetime] = {}
+        for provider, model, hour, inp, read, w5, w1, out, cnt in rows:
+            inp, read, w5, w1, out = inp or 0.0, read or 0.0, w5 or 0.0, w1 or 0.0, out or 0.0
             generation, cache = self.prices.split(model, inp, out, read, w5, w1)
             usd = generation + cache
             summary.cost[provider] = summary.cost.get(provider, 0.0) + usd
@@ -384,12 +607,14 @@ class Ledger:
             summary.cache[provider] = summary.cache.get(provider, 0.0) + cache
             summary.by_model[model] = summary.by_model.get(model, 0.0) + usd
             summary.tokens.setdefault(provider, Totals()).add(Totals(inp, read, w5, w1, out))
-            local = datetime.fromtimestamp(hour * 3600)
+            local = local_hours.get(hour)
+            if local is None:
+                local = local_hours[hour] = datetime.fromtimestamp(hour * 3600)
             summary.hourly[local.hour] += usd
             day_gen, day_cache = per_day.get(local.date(), (0.0, 0.0))
             per_day[local.date()] = (day_gen + generation, day_cache + cache)
             per_hour[hour] = per_hour.get(hour, 0.0) + usd
-            summary.events += 1
+            summary.events += cnt
         for offset in range(days - 1, -1, -1):
             day = datetime.fromtimestamp(now - offset * 86400).date()
             label = "Today" if day == today else day.strftime("%a")
@@ -404,14 +629,20 @@ class Ledger:
         since_hour = int((now - days * 86400) // 3600)
         with self.history.connect() as db:
             rows = db.execute(
-                "SELECT model, hour, input, cache_read, cache_write_5m, cache_write_1h, output FROM token_usage "
-                "WHERE hour >= ?",
+                "SELECT provider, model, hour, SUM(input), SUM(cache_read), SUM(cache_write_5m), "
+                "SUM(cache_write_1h), SUM(output), COUNT(*) "
+                "FROM token_usage WHERE hour >= ? GROUP BY provider, model, hour",
                 (since_hour,),
             ).fetchall()
         weights = [0.0] * 168
-        for model, hour, inp, read, w5, w1, out in rows:
-            local = datetime.fromtimestamp(hour * 3600)
-            weights[local.weekday() * 24 + local.hour] += self.prices.cost(model, inp, out, read, w5, w1)
+        local_hours: dict[int, datetime] = {}
+        for _provider, model, hour, inp, read, w5, w1, out, _cnt in rows:
+            local = local_hours.get(hour)
+            if local is None:
+                local = local_hours[hour] = datetime.fromtimestamp(hour * 3600)
+            weights[local.weekday() * 24 + local.hour] += self.prices.cost(
+                model, inp or 0.0, out or 0.0, read or 0.0, w5 or 0.0, w1 or 0.0
+            )
         return weights
 
     def requests_since(self, since: float):
@@ -431,6 +662,111 @@ class Ledger:
                 "GROUP BY account ORDER BY count(*) DESC",
                 (provider, since),
             ).fetchall()
+
+    def has_1h_cache(self, provider: str, since: float) -> bool:
+        """True when recent token_usage rows record 1-hour prompt-cache writes for `provider`."""
+        since_hour = int(since // 3600)
+        with self.history.connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM token_usage WHERE provider=? AND hour >= ? AND cache_write_1h > 0 LIMIT 1",
+                (provider, since_hour),
+            ).fetchone()
+        return row is not None
+
+    def codex_overage_usd(self, account_id: str, since: float) -> float:
+        """API-equivalent USD (with Fast-mode multiplier) of overage turns for `account_id` since `since`."""
+        if not account_id:
+            return 0.0
+        since_hour = int(since // 3600)
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT co.model, co.mult, SUM(co.input), SUM(co.cache_read), "
+                "SUM(co.cache_write_5m), SUM(co.cache_write_1h), SUM(co.output) "
+                "FROM codex_overage co "
+                "JOIN ledger_files lf ON lf.path = co.source "
+                "WHERE lf.last_account = ? AND co.hour >= ? AND co.source NOT IN ('', 'demo') "
+                "GROUP BY co.model, co.mult",
+                (account_id, since_hour),
+            ).fetchall()
+        total = 0.0
+        for model, mult, inp, read, w5, w1, out in rows:
+            usd = self.prices.cost(model, inp or 0.0, out or 0.0, read or 0.0, w5 or 0.0, w1 or 0.0)
+            total += usd * float(mult or 1.0)
+        return total
+
+    def codex_credit_stats(
+        self,
+        now: float,
+        month_since: float,
+        days: int = 30,
+        account_cycles: dict[str, float] | None = None,
+    ) -> CodexCreditStats:
+        """Per-account cycle Codex spend, overage credit spend, and 30-day median session cost per model."""
+        default_hour = int(month_since // 3600)
+        cycle_hours = {acct: int(ts // 3600) for acct, ts in (account_cycles or {}).items() if acct}
+        min_cycle_hour = min([default_hour, *cycle_hours.values()])
+        lookback_hour = min(min_cycle_hour, int((now - days * 86400) // 3600))
+        since_30d_hour = int((now - days * 86400) // 3600)
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT lf.last_account, tu.model, tu.source, tu.hour, "
+                "tu.input, tu.cache_read, tu.cache_write_5m, tu.cache_write_1h, tu.output "
+                "FROM token_usage tu "
+                "LEFT JOIN ledger_files lf ON lf.path = tu.source "
+                "WHERE tu.provider = 'codex' AND tu.hour >= ? AND tu.source NOT IN ('', 'demo')",
+                (lookback_hour,),
+            ).fetchall()
+            ov_rows = db.execute(
+                "SELECT lf.last_account, co.model, co.source, co.hour, co.mult, "
+                "co.input, co.cache_read, co.cache_write_5m, co.cache_write_1h, co.output "
+                "FROM codex_overage co "
+                "LEFT JOIN ledger_files lf ON lf.path = co.source "
+                "WHERE co.hour >= ? AND co.source NOT IN ('', 'demo')",
+                (min_cycle_hour,),
+            ).fetchall()
+        acct_sources: dict[str, set[str]] = {}
+        acct_usd: dict[str, float] = {}
+        session_usd: dict[tuple[str, str], float] = {}
+        for acct, model, source, hour, inp, read, w5, w1, out in rows:
+            usd = self.prices.cost(model, inp or 0.0, out or 0.0, read or 0.0, w5 or 0.0, w1 or 0.0)
+            if usd > 0 and hour >= since_30d_hour:
+                session_usd[(model, source)] = session_usd.get((model, source), 0.0) + usd
+            if acct:
+                key = str(acct)
+                target_hour = cycle_hours.get(key, default_hour)
+                if hour >= target_hour:
+                    acct_sources.setdefault(key, set()).add(source)
+                    acct_usd[key] = acct_usd.get(key, 0.0) + usd
+        ov_sources: dict[str, set[str]] = {}
+        ov_usd: dict[str, float] = {}
+        for acct, model, source, hour, mult, inp, read, w5, w1, out in ov_rows:
+            if not acct:
+                continue
+            key = str(acct)
+            target_hour = cycle_hours.get(key, default_hour)
+            if hour < target_hour:
+                continue
+            usd = self.prices.cost(model, inp or 0.0, out or 0.0, read or 0.0, w5 or 0.0, w1 or 0.0) * float(
+                mult or 1.0
+            )
+            if usd > 0:
+                ov_sources.setdefault(key, set()).add(source)
+                ov_usd[key] = ov_usd.get(key, 0.0) + usd
+        by_model: dict[str, list[float]] = {}
+        for (model, _source), usd in session_usd.items():
+            by_model.setdefault(model, []).append(usd)
+        medians = [
+            (model, statistics.median(vals), len(vals))
+            for model, vals in sorted(by_model.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:3]
+            if vals
+        ]
+        account_mtd = {acct: (len(srcs), acct_usd.get(acct, 0.0)) for acct, srcs in acct_sources.items()}
+        account_overage = {acct: (len(srcs), ov_usd.get(acct, 0.0)) for acct, srcs in ov_sources.items()}
+        return CodexCreditStats(
+            account_mtd=account_mtd,
+            model_medians=tuple(medians),
+            account_overage=account_overage,
+        )
 
     def seed_requests(self, rows):
         """Insert synthetic (provider, model, ts, input, cache_read, cache_write, output[, account]) requests (demo)."""
@@ -453,4 +789,15 @@ def utc_hour(stamp: str) -> int:
     )
 
 
-__all__ = ["Ledger", "Summary", "Totals", "PRICES", "cost_usd", "price_for", "utc_hour", "ROOTS", "os"]
+__all__ = [
+    "CodexCreditStats",
+    "Ledger",
+    "Summary",
+    "Totals",
+    "PRICES",
+    "cost_usd",
+    "price_for",
+    "utc_hour",
+    "ROOTS",
+    "os",
+]

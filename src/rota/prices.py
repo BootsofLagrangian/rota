@@ -58,11 +58,31 @@ BUILTIN_PLANS = {
     "claude:Max 20x": 200.0,
     "codex:Plus": 20.0,
     "codex:Pro": 200.0,
+    "codex:Pro-": 100.0,
+    "codex:Pro+": 500.0,
+    "codex:Pro $100": 100.0,
+    "codex:Pro $200": 200.0,
+    "codex:Pro $500": 500.0,
     "codex:Team": 30.0,
     "agy:Plus": 4.99,
     "agy:Pro": 19.99,
+    "agy:Ultra-": 99.99,
     "agy:Ultra Lite": 99.99,  # paidTier id g1-ultra-lite-tier (5x Pro limits)
     "agy:Ultra": 199.99,  # paidTier id g1-ultra-tier (20x Pro limits)
+}
+PLAN_KEY_ALIASES = {
+    "codex:Pro+": "codex:Pro $500",
+    "codex:Pro $500": "codex:Pro+",
+    "codex:Pro-": "codex:Pro $100",
+    "codex:Pro $100": "codex:Pro-",
+    "agy:Ultra-": "agy:Ultra Lite",
+    "agy:Ultra Lite": "agy:Ultra-",
+    "codex:Education": "codex:Edu",
+    "codex:Edu": "codex:Education",
+    "codex:Ent": "codex:Enterprise",
+    "codex:Enterprise": "codex:Ent",
+    "codex:Biz": "codex:Business",
+    "codex:Business": "codex:Biz",
 }
 FAMILIES = ("claude", "gpt", "gemini")
 
@@ -129,9 +149,14 @@ class PriceBook:
                 book._set(model, rates, "local")
             for plan, price in (local.get("plans") or {}).items():
                 try:
-                    book.plans[str(plan)] = float(price)
+                    pval = float(price)
                 except (TypeError, ValueError):
                     continue
+                pkey = str(plan)
+                book.plans[pkey] = pval
+                alias = PLAN_KEY_ALIASES.get(pkey)
+                if alias and alias not in (local.get("plans") or {}):
+                    book.plans[alias] = pval
         return book
 
     def _set(self, model, rates, origin):
