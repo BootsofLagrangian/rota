@@ -2373,3 +2373,30 @@ def test_codex_cycle_rollover_sleep_guard_and_verified_live_auth(tmp_path):
     assert read_verified_codex_auth(fb, "3", meta3, is_active=True) == live_doc
     assert read_verified_codex_auth(fb, "3", meta3, is_active=False) == stale_backup
     assert read_verified_codex_auth(fb, "2", meta3, is_active=False) == {}
+
+
+def test_every_lazy_import_resolves():
+    """Function-level imports only fail when the code path runs; check them all statically."""
+    import ast
+    import importlib
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src"
+    for path in (root / "rota").rglob("*.py"):
+        package = ".".join(path.relative_to(root).parent.parts)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.level:
+                base = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
+                name = base + ("." + node.module if node.module else "")
+            elif (node.module or "").startswith("rota"):
+                name = node.module
+            else:
+                continue
+            module = importlib.import_module(name)
+            for alias in node.names:
+                assert hasattr(module, alias.name) or importlib.util.find_spec(f"{name}.{alias.name}"), (
+                    f"{path}: from {name} import {alias.name}"
+                )

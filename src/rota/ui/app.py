@@ -634,7 +634,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         codex_prov = self.monitor.providers.get("codex")
         if is_pro and not self.demo and codex_prov is not None and hasattr(codex_prov, "backend"):
             try:
-                from .providers import codex_plan
+                from ..providers import codex_plan
 
                 backend = codex_prov.backend
                 seq_row = (await asyncio.to_thread(backend._read_sequence)).get("accounts", {}).get(account.slot, {})
