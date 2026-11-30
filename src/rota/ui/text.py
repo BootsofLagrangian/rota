@@ -5,9 +5,9 @@ from __future__ import annotations
 from rich.text import Text
 from textual.color import Color
 
-from .. import insights as insight_rules
-from ..forecast import Estimate
-from ..models import is_short_key
+from ..domain import insights as insight_rules
+from ..domain.forecast import Estimate
+from ..domain.models import is_short_key
 from .theme import (
     ACCENT,
     BAD,

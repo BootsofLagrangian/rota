@@ -9,8 +9,8 @@ from rich.text import Text
 from textual.color import Color
 from textual.widgets import Static
 
-from ..models import is_short_key, is_weekly_key
-from ..rotation import decide
+from ..domain.models import is_short_key, is_weekly_key
+from ..domain.rotation import decide
 from .benefits import INTERNAL_META_LABELS, card_benefits, codex_credit_detail_lines
 from .cards import (
     _inactive_ultra_five_hour,

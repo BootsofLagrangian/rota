@@ -1,0 +1,437 @@
+# Adapted from antigravity-swap 0.3.0 (MIT), Copyright (c) 2026 hrmasss.
+# See LICENSES/antigravity-swap.txt and docs/upstream.md.
+
+"""Operations on accounts: add, switch, and read quota."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from rota.providers.agy import binary as agy
+from rota.providers.agy import paths
+from rota.providers.agy.credentials import (
+    Backend,
+    Credential,
+    CredentialError,
+    CredentialUnavailable,
+    FileBackend,
+    default_backend,
+    parse_rfc3339,
+)
+from rota.providers.agy.files import locked, read_json, write_json
+from rota.providers.agy.quota import UsageError, fetch
+from rota.providers.agy.settings import Settings
+from rota.providers.agy.store import Account, Registry, StoreError, capture, load_cred, save_cred, usage_path
+
+
+class SwitchError(Exception):
+    pass
+
+
+@dataclass
+class SwitchResult:
+    switched: bool
+    frm: Account | None
+    to: Account
+    reason: str
+    verified: bool | None = None
+
+    def as_json(self) -> dict:
+        def ref(a):
+            return None if a is None else {"number": a.slot, "email": a.email, "alias": a.alias}
+
+        return {
+            "switched": self.switched,
+            "from": ref(self.frm),
+            "to": ref(self.to),
+            "reason": self.reason,
+            "verified": self.verified,
+        }
+
+
+class Manager:
+    def __init__(self, settings: Settings | None = None, backend: Backend | None = None):
+        self.settings = settings or Settings.load()
+        self.gdir = paths.gemini_dir()
+        self.backend = backend or default_backend(self.gdir)
+        self._agy: list[str] | None = None
+        self.on_swap = None  # callback(account) before a renew-by-swap, for progress output
+
+    # -- basics -----------------------------------------------------------------------
+
+    @property
+    def isolates(self) -> bool:
+        """True when each account can run in its own directory at the same time."""
+        return self.backend.isolates_sessions
+
+    def agy_cmd(self) -> list[str]:
+        if self._agy is None:
+            self._agy = agy.find_agy(self.settings.get("agy.path"))
+        return self._agy
+
+    def current_login(self) -> Credential | None:
+        try:
+            return self.backend.read()
+        except CredentialUnavailable:
+            raise
+        except (OSError, CredentialError):
+            return None
+
+    def active(self, reg: Registry) -> Account | None:
+        cred = self.current_login()
+        return reg.find_identity(cred.identity()) if cred else None
+
+    def capture_active(self, reg: Registry) -> Account | None:
+        """Save the live default login back to its slot, so a renewed token is never lost."""
+        cred = self.current_login()
+        if cred is None:
+            return None
+        acct = reg.find_identity(cred.identity())
+        if acct:
+            capture(acct.slot, cred)
+        return acct
+
+    # -- add --------------------------------------------------------------------------
+
+    def add(
+        self,
+        reg: Registry,
+        slot: int | None = None,
+        alias: str | None = None,
+        from_dir: Path | None = None,
+        force: bool = False,
+    ) -> tuple[Account, str]:
+        if from_dir is not None:
+            cred = FileBackend(Path(from_dir)).read()
+            if cred is None:
+                raise StoreError(f"no agy login in {from_dir}")
+        else:
+            cred = self.current_login()
+            if cred is None:
+                raise StoreError("agy is not signed in. Run agy, sign in, then: rota add agy")
+        ident = cred.identity()
+        if not ident.email and not ident.sub:
+            raise StoreError("this login carries no identity; sign in again with agy")
+        existing = reg.find_identity(ident)
+        if existing and (slot is None or slot == existing.slot):
+            save_cred(existing.slot, cred)
+            existing.email, existing.sub = ident.email or existing.email, ident.sub or existing.sub
+            if alias:
+                self._check_alias(reg, alias, existing.slot)
+                existing.alias = alias
+            existing.quarantined, existing.quarantine_reason = False, None
+            return existing, "updated"
+        if existing and slot is not None and slot != existing.slot:
+            raise StoreError(f"{ident.email} is already account {existing.slot}")
+        if slot is not None and reg.get(slot):
+            if not force:
+                raise StoreError(f"slot {slot} holds {reg.get(slot).label}; pass --force to overwrite")
+            reg.remove(slot)
+        slot = slot or reg.free_slot()
+        if alias:
+            self._check_alias(reg, alias, slot)
+        acct = Account(slot=slot, email=ident.email, sub=ident.sub, alias=alias, added_at=time.time())
+        reg.accounts.append(acct)
+        reg.accounts.sort(key=lambda a: a.slot)
+        save_cred(slot, cred)
+        return acct, "added"
+
+    @staticmethod
+    def _check_alias(reg: Registry, alias: str, slot: int) -> None:
+        if alias.isdigit():
+            raise StoreError("an alias cannot be a number; numbers are slots")
+        for a in reg.accounts:
+            if a.slot != slot and a.alias and a.alias.lower() == alias.lower():
+                raise StoreError(f"alias '{alias}' already names account {a.slot}")
+
+    # -- switch -----------------------------------------------------------------------
+
+    def switch(
+        self, reg: Registry, target: Account, verify: bool | None = None, force: bool = False
+    ) -> SwitchResult:
+        """Make ``target`` the login plain ``agy`` uses. New agy launches pick it up."""
+        if target.quarantined and not force:
+            raise SwitchError(
+                f"account {target.slot} is quarantined ({target.quarantine_reason}); "
+                f"sign in with it and run: rota add agy"
+            )
+        prev = self.capture_active(reg)
+        if prev and prev.slot == target.slot and not force:
+            return SwitchResult(False, prev, target, "already active")
+        cred = self._freshest(target)
+        if cred is None:
+            raise SwitchError(f"no stored login for account {target.slot}")
+        before = self.current_login()
+        self.backend.write(cred)
+        verify = self.settings.get("switch.verify") if verify is None else verify
+        verified = None
+        if verify:
+            try:
+                check = agy.check_login(self.agy_cmd(), self.gdir)
+            except agy.AgyNotFound:
+                check = None
+            if check is not None:
+                verified = check.ok
+                if not check.ok and check.kind in ("signin", "verify"):
+                    target.quarantined = True
+                    target.quarantine_reason = (
+                        "login rejected" if check.kind == "signin" else "account needs verification"
+                    )
+                    if before is not None:
+                        self.backend.write(before)
+                    else:
+                        self.backend.delete()
+                    raise SwitchError(
+                        f"account {target.slot} login does not work ({check.kind}); "
+                        f"switched back. It is quarantined until you re-add it."
+                    )
+                if check.ok:
+                    after = self.current_login()
+                    if after is None or not after.identity().matches(target.email, target.sub):
+                        if before is not None:
+                            self.backend.write(before)
+                        else:
+                            self.backend.delete()
+                        raise SwitchError("login changed during verification; switch aborted")
+                    capture(target.slot, after)
+        record_switch(target.slot)
+        return SwitchResult(True, prev, target, "switched", verified)
+
+    def _freshest(self, acct: Account) -> Credential | None:
+        """The stored login, or the session directory's copy if agy renewed it there."""
+        stored = load_cred(acct.slot)
+        if stored is not None and not stored.identity().matches(acct.email, acct.sub):
+            raise CredentialError(f"stored login does not match account {acct.slot}")
+        if self.isolates:
+            sess = FileBackend(paths.session_dir(acct.slot))
+            if sess.path.exists():
+                try:
+                    live = sess.read()
+                except CredentialError:
+                    live = None
+                if (
+                    live is not None
+                    and live.identity().matches(acct.email, acct.sub)
+                    and live.newer_than(stored)
+                ):
+                    save_cred(acct.slot, live)
+                    return live
+        return stored
+
+    # -- quota ------------------------------------------------------------------------
+
+    def cached(self, acct: Account) -> dict:
+        return read_json(usage_path(acct.slot), default={}) or {}
+
+    def usage_age(self, acct: Account) -> float | None:
+        rec = self.cached(acct)
+        ts = (rec.get("reading") or {}).get("ts")
+        return None if not ts else time.time() - ts
+
+    def refresh_usage(
+        self,
+        reg: Registry,
+        acct: Account,
+        force: bool = False,
+        active: Account | None = None,
+        max_age: float | None = None,
+    ) -> dict:
+        """Fetch quota for one account unless the cached reading is fresh enough."""
+        rec = self.cached(acct)
+        if max_age is None:
+            max_age = float(self.settings.get("usage.max_age_seconds"))
+        age = self.usage_age(acct)
+        if not force and age is not None and age < max_age and rec.get("status") == "ok":
+            return rec
+        is_active = active is not None and active.slot == acct.slot
+        cred, renewed = self._usage_cred(acct, is_active)
+        status, err = "ok", None
+        reading = None
+        for attempt in range(2):
+            if cred is None:
+                status, err = "no_login", "no stored login"
+                break
+            if cred.expired() and not renewed:
+                cred, renewed, renew_status = self._renew(reg, acct, is_active)
+                if renew_status:
+                    status, err = renew_status
+                    break
+            if cred is None:
+                status, err = "no_login", "no stored login after renewal"
+                break
+            try:
+                reading = _stabilize_reading(
+                    rec.get("reading"),
+                    fetch(cred.access_token or "", (rec.get("reading") or {}).get("project")),
+                )
+                status, err = "ok", None
+                break
+            except UsageError as e:
+                if e.kind == "auth" and not renewed and attempt == 0:
+                    cred, renewed, renew_status = self._renew(reg, acct, is_active)
+                    if renew_status:
+                        status, err = renew_status
+                        break
+                    continue
+                status = "token_expired" if e.kind == "auth" else "unavailable"
+                err = e.kind
+                break
+        new = {
+            "status": status,
+            "error": err,
+            "checked_at": time.time(),
+            "reading": reading or rec.get("reading"),
+        }
+        write_json(usage_path(acct.slot), new, private=True)
+        return new
+
+    def _usage_cred(self, acct: Account, is_active: bool) -> tuple[Credential | None, bool]:
+        if is_active:
+            cred = self.current_login()
+            if cred is not None and cred.identity().matches(acct.email, acct.sub):
+                capture(acct.slot, cred)
+                return cred, False
+        return self._freshest(acct), False
+
+    def _renew(self, reg: Registry, acct: Account, is_active: bool):
+        """Renew one account's access token with ``agy models``. Returns (cred, renewed, failure)."""
+        if not self.settings.get("usage.renew"):
+            return load_cred(acct.slot), True, ("token_expired", "renew disabled")
+        try:
+            cmd = self.agy_cmd()
+        except agy.AgyNotFound:
+            return load_cred(acct.slot), True, ("token_expired", "agy not found")
+        if is_active:
+            check = agy.check_login(cmd, self.gdir)
+            cred = self.current_login()
+            if cred is not None and cred.identity().matches(acct.email, acct.sub):
+                capture(acct.slot, cred)
+        elif self.isolates:
+            sdir = agy.prepare_session(acct.slot, default_gdir=self.gdir)
+            check = agy.check_login(cmd, sdir)
+            cred = FileBackend(sdir).read()
+            if cred is not None and cred.identity().matches(acct.email, acct.sub):
+                capture(acct.slot, cred)
+        elif self.settings.get("usage.renew_inactive"):
+            check, cred = self._renew_by_swap(cmd, acct)
+            if check is None:
+                return load_cred(acct.slot), True, ("no_login", "no stored login")
+        else:
+            return (
+                load_cred(acct.slot),
+                True,
+                ("token_expired", "only the active login renews on this platform"),
+            )
+        if cred is None or not cred.identity().matches(acct.email, acct.sub):
+            return None, True, ("no_login", "login changed during renewal")
+        if not check.ok:
+            if check.kind in ("signin", "verify"):
+                acct.quarantined = True
+                acct.quarantine_reason = (
+                    "login rejected" if check.kind == "signin" else "account needs verification"
+                )
+                return cred, True, ("dead_login", check.kind)
+            return cred, True, ("unavailable", check.kind)
+        return cred, True, None
+
+    def _renew_by_swap(self, cmd: list[str], acct: Account):
+        """Renew a non-active account where agy has one global login (Windows, keyrings).
+
+        The account's login goes in for the few seconds `agy models` takes, then the
+        original comes back. Running sessions are unaffected (they hold their token in
+        memory). The renewed login is kept only if it is still this account, so a
+        running session that happens to write its own token meanwhile is never saved
+        into the wrong slot.
+        """
+        stored = load_cred(acct.slot)
+        if stored is None:
+            return None, None
+        before = self.current_login()
+        if before is None:
+            return agy.Check(False, "error", "no current login to restore"), stored
+        if self.on_swap:
+            self.on_swap(acct)
+        try:
+            self.backend.write(stored)
+            check = agy.check_login(cmd, self.gdir)
+            after = self.current_login()
+        finally:
+            if before is not None:
+                self.backend.write(before)
+        if after is not None and after.identity().matches(acct.email, acct.sub):
+            capture(acct.slot, after)
+            return check, after
+        return check, stored
+
+
+def _stabilize_reading(prev: dict | None, current: dict, max_lag_s: float = 300.0) -> dict:
+    """Guard against lagging Cloud Code replicas returning a just-superseded reset cycle or tiny downward jitter."""
+    if not isinstance(prev, dict) or not isinstance(current, dict):
+        return current
+    prev_ts, cur_ts = prev.get("ts"), current.get("ts")
+    if not isinstance(prev_ts, (int, float)) or not isinstance(cur_ts, (int, float)):
+        return current
+    if cur_ts < prev_ts:
+        return current
+    prev_buckets = {
+        b.get("bucket_id"): b
+        for g in (prev.get("groups") or [])
+        for b in (g.get("buckets") or [])
+        if isinstance(b, dict) and b.get("bucket_id")
+    }
+    if not prev_buckets:
+        return current
+    groups = []
+    for g in current.get("groups") or []:
+        buckets = []
+        for b in g.get("buckets") or []:
+            clean_b = {k: v for k, v in b.items() if k != "_stabilized_since"}
+            pb = prev_buckets.get(b.get("bucket_id"))
+            if pb is not None:
+                since_ts = pb.get("_stabilized_since", prev_ts)
+                if isinstance(since_ts, (int, float)) and 0 <= cur_ts - since_ts <= max_lag_s:
+                    p_reset = parse_rfc3339(pb.get("reset_time"))
+                    c_reset = parse_rfc3339(b.get("reset_time"))
+                    p_rem = pb.get("remaining_fraction")
+                    c_rem = b.get("remaining_fraction")
+                    # Once one replica rolled over to the next reset window, ignore stale replicas still on the old one.
+                    if p_reset and c_reset and p_reset - c_reset > 60 and p_reset > cur_ts:
+                        buckets.append({**pb, "_stabilized_since": since_ts})
+                        continue
+                    # Same reset window, but remaining_fraction crept up by <=2% due to replica lag: keep monotonic floor.
+                    if (
+                        p_reset
+                        and c_reset
+                        and abs(c_reset - p_reset) <= 15
+                        and isinstance(p_rem, (int, float))
+                        and isinstance(c_rem, (int, float))
+                        and 0 < c_rem - p_rem <= 0.02
+                    ):
+                        clean_b = {**clean_b, "remaining_fraction": p_rem, "_stabilized_since": since_ts}
+            buckets.append(clean_b)
+        groups.append({**g, "buckets": buckets})
+    return {**current, "groups": groups}
+
+
+SWITCH_LOG_LEN = 200
+
+
+def record_switch(slot: int, when: float | None = None) -> None:
+    """Remember when the default login changed, so running sessions can be attributed."""
+    st = read_json(paths.state_file(), default={}) or {}
+    log = st.get("switches") or []
+    log.append({"ts": when or time.time(), "slot": slot})
+    st["switches"] = log[-SWITCH_LOG_LEN:]
+    write_json(paths.state_file(), st)
+
+
+def with_registry(fn):
+    """Run ``fn(reg)`` under the store lock and save the registry afterwards."""
+    with locked():
+        reg = Registry.load()
+        try:
+            return fn(reg)
+        finally:
+            reg.save()

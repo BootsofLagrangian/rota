@@ -13,10 +13,10 @@ from rich.panel import Panel
 from rich.text import Text
 from textual.widget import Widget
 
-from .. import insights as insight_rules
-from ..forecast import Estimate, estimate
-from ..models import Account, empty_ultra_window, is_short_key
-from ..rotation import Policy, decide
+from ..domain import insights as insight_rules
+from ..domain.forecast import Estimate, estimate
+from ..domain.models import Account, empty_ultra_window, is_short_key
+from ..domain.rotation import Policy, decide
 from .benefits import brief_parts, card_benefits
 from .clipboard import clean_selected_text
 from .text import (

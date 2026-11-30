@@ -5,8 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from rota.demo import providers, seed_history
-from rota.service import Monitor
+from rota.engine.monitor import Monitor
+from rota.providers.demo import providers, seed_history
 from rota.ui import MonitorApp
 
 OUT = Path(sys.argv[1])

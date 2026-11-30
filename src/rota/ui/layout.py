@@ -10,7 +10,7 @@ from rich.text import Text
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Static
 
-from ..rotation import decide
+from ..domain.rotation import decide
 from .cards import AccountCard, card_height, panel_height, shown
 from .pulse_view import PulsePanel
 from .text import provider_color

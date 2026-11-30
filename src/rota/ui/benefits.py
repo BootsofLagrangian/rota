@@ -6,8 +6,8 @@ import re
 
 from rich.text import Text
 
-from .. import codex_credits
-from ..models import Account, Benefit
+from ..domain import credits as codex_credits
+from ..domain.models import Account, Benefit
 from .text import fit, money
 from .theme import ACCENT, FG, GLYPH, MUTED, OK, RATIO, SOFT, WARN
 

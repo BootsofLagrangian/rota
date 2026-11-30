@@ -2,12 +2,13 @@
 
 import pytest
 
-from rota import codex_credits
-from rota.codex_plans import PlanLabels, apply_pro_tier_to_account
-from rota.history import History
-from rota.models import Account, Benefit, ProviderState
-from rota.prices import PriceBook
-from rota.pulse import PRICES
+from rota.domain import credits as codex_credits
+from rota.domain.models import Account, Benefit, ProviderState
+from rota.domain.plans import apply_pro_tier_to_account
+from rota.domain.pulse import PRICES
+from rota.providers.codex.tiers import PlanLabels
+from rota.records.history import History
+from rota.records.prices import PriceBook
 
 ROW = {"email": "one@example.test", "accountId": "account-one", "authMode": "chatgpt"}
 
@@ -105,7 +106,7 @@ def test_enrich_codex_state_heals_stale_inferred_pro_500_and_education_snapshot(
     assert apply_pro_tier_to_account(saved_on_promax, None, default_plan="Pro $500").plan == "Pro $500"
 
     # Compact badge plan overrides (`agy:Ultra-`, `codex:Pro+`) propagate to canonical plan lookups.
-    from rota import prices as price_book
+    from rota.records import prices as price_book
 
     price_book.set_override(tmp_path, "", None, "agy:Ultra-", 79.99)
     price_book.set_override(tmp_path, "", None, "codex:Pro+", 450.0)

@@ -14,8 +14,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
-from .. import codex_credits, codex_plans
-from ..models import Account
+from ..domain import credits as codex_credits
+from ..domain import plans as codex_plans
+from ..domain.models import Account
 from .benefits import INTERNAL_META_LABELS, append_codex_credit_guide
 from .cards import _inactive_ultra_five_hour, current_forecast, early_mark, idle_window_clock, reset_clock
 from .clipboard import clean_selected_text

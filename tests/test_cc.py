@@ -8,12 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from rota.cc import codex, oauth
-from rota.cc.codex_usage import CodexUsageError
-from rota.cc.exceptions import ConfigError, SwitchError
-from rota.cc.models import Platform
-from rota.cc.profiles import profile_directory
-from rota.providers import CodingProvider
+from rota.providers.builtin import CodingProvider
+from rota.providers.claude import oauth
+from rota.providers.claude.snapshot import Platform
+from rota.providers.codex import switcher as codex
+from rota.providers.codex.usage import CodexUsageError
+from rota.providers.errors import ConfigError, SwitchError
+from rota.system.profiles import profile_directory
 
 
 def cc_credential(name, generation=0):
@@ -85,8 +86,8 @@ def homes(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
     monkeypatch.delenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("ROTA_HOME", str(tmp_path / "data" / "rota"))
-    monkeypatch.setattr("rota.cc.switcher.get_running_instances", lambda: [])
-    monkeypatch.setattr("rota.cc.session.scan_live_sessions", lambda *a: ([], False))
+    monkeypatch.setattr("rota.providers.claude.switcher.core.get_running_instances", lambda: [])
+    monkeypatch.setattr("rota.providers.claude.session.scan_live_sessions", lambda *a: ([], False))
     monkeypatch.setattr(codex, "_codex_restart_hint", lambda: "restart if needed")
 
     def profile(token):
@@ -179,7 +180,7 @@ def test_isolated_registration_preserves_active_login(homes, tmp_path, provider_
 
 
 def test_profile_routing_is_local_to_its_thread(homes, tmp_path):
-    from rota.cc.paths import get_claude_config_home
+    from rota.providers.claude.paths import get_claude_config_home
 
     with profile_directory("claude", tmp_path / "enroll"):
         assert get_claude_config_home() == tmp_path / "enroll"
@@ -340,7 +341,7 @@ def test_claude_refuses_live_session_target(homes, monkeypatch):
     provider = seed_claude(homes)
     from types import SimpleNamespace
 
-    monkeypatch.setattr("rota.cc.session.scan_live_sessions", lambda *a: ([SimpleNamespace(pid=123)], False))
+    monkeypatch.setattr("rota.providers.claude.session.scan_live_sessions", lambda *a: ([SimpleNamespace(pid=123)], False))
     monkeypatch.setattr(provider.backend, "_session_profile_ahead", lambda *a: True)
     with pytest.raises(SwitchError, match="session"):
         provider.switch("2")
@@ -413,7 +414,7 @@ def test_claude_consumed_successor_survives_failed_backup_write(homes, monkeypat
 
 
 def test_claude_mac_keychain_timeout_remains_degraded(homes, monkeypatch):
-    from rota.cc import macos_keychain
+    from rota.system import keychain as macos_keychain
 
     provider = seed_claude(homes)
     backend = provider.backend
@@ -431,7 +432,7 @@ def test_claude_mac_keychain_timeout_remains_degraded(homes, monkeypatch):
 def test_mac_keychain_wrapper_timeout_and_missing_are_distinct(monkeypatch):
     import subprocess
 
-    from rota.cc import macos_keychain
+    from rota.system import keychain as macos_keychain
 
     def timeout(argv, **kwargs):
         assert kwargs["timeout"] == 5
@@ -465,7 +466,7 @@ def test_codex_switch_rolls_back_failed_roster_write(homes, monkeypatch, has_log
 
 @pytest.mark.parametrize("operation", ["usage", "refresh"])
 def test_codex_transport_normalizes_socket_timeout(homes, monkeypatch, operation):
-    from rota.cc import codex_usage
+    from rota.providers.codex import usage as codex_usage
 
     def timeout(*args, **kwargs):
         raise TimeoutError("SECRET network details")
@@ -532,7 +533,7 @@ def test_remove_refuses_stale_slot_and_failed_registry_write_keeps_credentials(h
 
 
 def test_claude_remove_refuses_live_session(homes, monkeypatch):
-    from rota.cc.exceptions import SessionError
+    from rota.providers.errors import SessionError
 
     provider = seed_claude(homes)
     target = provider.collect().accounts[1]
@@ -547,8 +548,8 @@ def test_claude_remove_refuses_live_session(homes, monkeypatch):
 
 
 def test_claude_diagnostics_preserve_failure_kind_and_token_expiry(homes, monkeypatch):
-    from rota.cc.json_output import USAGE_RELOGIN_REQUIRED
-    from rota.cc.usage_store import UsageEntry
+    from rota.providers.claude.rows import USAGE_RELOGIN_REQUIRED
+    from rota.providers.claude.usage.store import UsageEntry
 
     provider = seed_claude(homes)
     monkeypatch.setattr(
@@ -567,7 +568,7 @@ def test_claude_diagnostics_preserve_failure_kind_and_token_expiry(homes, monkey
 
 
 def test_claude_removal_reports_failed_session_keychain_cleanup(homes, monkeypatch):
-    from rota.cc import macos_keychain
+    from rota.system import keychain as macos_keychain
 
     provider = seed_claude(homes)
     target = provider.collect().accounts[1]
@@ -588,8 +589,8 @@ def test_claude_removal_reports_failed_session_keychain_cleanup(homes, monkeypat
 
 
 def test_claude_removal_preserves_redirected_current_secure_store(homes, monkeypatch):
-    from rota.cc import macos_keychain
-    from rota.cc.session import keychain_service_name
+    from rota.providers.claude.session import keychain_service_name
+    from rota.system import keychain as macos_keychain
 
     provider = seed_claude(homes)
     target = provider.collect().accounts[1]
@@ -632,7 +633,7 @@ def test_claude_removal_reports_failed_stash_unlink(homes, monkeypatch):
 
 
 def test_pro_price_setting_persists_for_one_identity_through_reregistration(homes):
-    from rota.codex_plans import set_pro_tier
+    from rota.providers.codex.tiers import set_pro_tier
 
     provider = seed_codex(homes)
     backend = provider.backend
@@ -678,7 +679,7 @@ def test_plan_label_enrichment_refuses_metadata_for_a_replaced_snapshot_slot(hom
 def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     import base64
 
-    from rota.cc import client_ids
+    from rota.providers import client_ids
 
     def jwt(claims):
         body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")

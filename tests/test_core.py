@@ -3,12 +3,12 @@ from dataclasses import replace
 
 import pytest
 
-from rota.forecast import estimate
-from rota.history import History
-from rota.models import Account, Benefit, ProviderState, SwitchResult, Window
-from rota.providers import CodingProvider, parse_account
-from rota.rotation import Policy, decide
-from rota.service import Monitor
+from rota.domain.forecast import estimate
+from rota.domain.models import Account, Benefit, ProviderState, SwitchResult, Window
+from rota.domain.rotation import Policy, decide
+from rota.engine.monitor import Monitor
+from rota.providers.builtin import CodingProvider, parse_account
+from rota.records.history import History
 
 NOW = 1800000000.0
 
@@ -127,8 +127,8 @@ def test_history_dedup_identity_and_permissions(tmp_path):
 
 
 def test_history_notes_off_schedule_resets(tmp_path):
-    from rota.insights import Blackout, blackout
-    from rota.models import Account, ProviderState
+    from rota.domain.insights import Blackout, blackout
+    from rota.domain.models import Account, ProviderState
 
     h = History(tmp_path)
     weekly = Window("weekly", "Weekly", 86.0, NOW + 4 * 86400)
@@ -272,8 +272,8 @@ def test_exception_does_not_leak_secret(tmp_path):
 
 
 def test_internal_coding_snapshot_contract():
-    from rota.cc.models import AccountSnapshot, AccountsSnapshot
-    from rota.cc.usage_store import UsageEntry
+    from rota.providers.claude.snapshot import AccountSnapshot, AccountsSnapshot
+    from rota.providers.claude.usage.store import UsageEntry
 
     entry = UsageEntry(
         last_good={"weekly": {"pct": 42, "resets_at": "2027-01-22T00:00:00Z"}, "credits": {"balance": 12}},
@@ -297,7 +297,7 @@ def test_internal_coding_snapshot_contract():
 
 
 def test_gemini_pools_group_models_sharing_a_quota():
-    from rota.providers import gemini_pools
+    from rota.providers.builtin import gemini_pools
 
     reset = "2026-10-17T18:18:43Z"
     models = {
@@ -343,7 +343,8 @@ def test_agy_rotation_accepts_model_pool_window():
 
 
 def test_plan_labels():
-    from rota.providers import claude_plan, codex_plan
+    from rota.domain.plans import codex_plan
+    from rota.providers.builtin import claude_plan
 
     creds = '{"claudeAiOauth": {"accessToken": "x", "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}}'
     assert claude_plan(creds) == "Ultra"  # renamed 2026-10-30; the credential keeps the old tier id
@@ -355,8 +356,8 @@ def test_plan_labels():
 
 
 def test_switch_refusal_message_is_surfaced(tmp_path):
-    from rota.cc.exceptions import SwitchError
-    from rota.service import Monitor
+    from rota.engine.monitor import Monitor
+    from rota.providers.errors import SwitchError
 
     class Refusing:
         id, title = "claude", "Claude Code"
@@ -380,8 +381,8 @@ def test_switch_refusal_message_is_surfaced(tmp_path):
 
 
 def test_pulse_aggregates_burn_and_plan_value(tmp_path):
-    from rota import pulse
-    from rota.history import History
+    from rota.domain import pulse
+    from rota.records.history import History
 
     h = History(tmp_path)
     a = replace(account(active=True), plan="Max 20x")
@@ -413,8 +414,8 @@ def test_pulse_aggregates_burn_and_plan_value(tmp_path):
 def test_ledger_tails_transcripts_incrementally(tmp_path):
     import json
 
-    from rota.history import History
-    from rota.ledger import Ledger, cost_usd
+    from rota.records.history import History
+    from rota.records.ledger import Ledger, cost_usd
 
     claude_dir = tmp_path / "claude" / "proj"
     codex_dir = tmp_path / "codex" / "2026" / "10" / "18"
@@ -481,7 +482,7 @@ def test_ledger_tails_transcripts_incrementally(tmp_path):
 def test_snapshot_round_trip(tmp_path):
     from dataclasses import asdict
 
-    from rota.history import History
+    from rota.records.history import History
 
     h = History(tmp_path)
     a = replace(account(active=True), plan="Max 20x", benefits=(Benefit("Credits", "12"),))
@@ -499,7 +500,7 @@ def test_snapshot_round_trip(tmp_path):
 def test_price_book_layers_and_litellm_conversion(tmp_path):
     import json
 
-    from rota import prices
+    from rota.records import prices
 
     table = {
         "claude-opus-5-5": {
@@ -556,9 +557,9 @@ def test_price_book_layers_and_litellm_conversion(tmp_path):
 def test_ledger_requests_and_cost_split(tmp_path):
     import json
 
-    from rota.history import History
-    from rota.ledger import Ledger
-    from rota.pulse import break_even
+    from rota.domain.pulse import break_even
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
 
     now = 1792738800.0
     claude_dir = tmp_path / "claude" / "p"
@@ -602,7 +603,7 @@ def test_trend_is_smoothed_against_bursts():
 
 
 def test_insights_rules():
-    from rota import insights
+    from rota.domain import insights
 
     five = Window("fiveHour", "5 hour", 20, NOW + 10000)
     week = Window("sevenDay", "Weekly", 90, NOW + 2 * 86400)
@@ -655,10 +656,10 @@ def test_insights_rules():
 
 
 def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
-    from rota import pulse
-    from rota.history import History
-    from rota.ledger import Ledger
-    from rota.prices import PriceBook
+    from rota.domain import pulse
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
+    from rota.records.prices import PriceBook
 
     h = History(tmp_path)
     five = Window("fiveHour", "5 hour", 80, NOW + 7200)
@@ -686,7 +687,7 @@ def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
 
 
 def test_growth_tolerates_reset_stamp_jitter():
-    from rota import insights, pulse
+    from rota.domain import insights, pulse
 
     base = NOW - 3600
     rows = [  # CCSwap's resets_at drifts by a second between polls; the window is still the same window
@@ -703,10 +704,10 @@ def test_growth_tolerates_reset_stamp_jitter():
 def test_codex_requests_carry_their_login_and_misbilling_is_detected(tmp_path):
     import json
 
-    from rota import insights
-    from rota.history import History
-    from rota.ledger import Ledger
-    from rota.prices import PriceBook
+    from rota.domain import insights
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
+    from rota.records.prices import PriceBook
 
     now = time.time()  # the scanner skips files older than 35 days, so this test runs on the real clock
     root = tmp_path / "codex"
@@ -760,7 +761,7 @@ def test_codex_requests_carry_their_login_and_misbilling_is_detected(tmp_path):
 
 
 def test_summary_windows_follow_agy_usage_groups():
-    from rota.providers import summary_windows
+    from rota.providers.builtin import summary_windows
 
     groups = [
         {
@@ -813,7 +814,7 @@ def test_summary_windows_follow_agy_usage_groups():
 
 
 def test_process_scanner_classifies_and_finds_stale_codex():
-    from rota import procs
+    from rota.system import procs
 
     boot = 1_792_135_129.0
     stat = "11211 (codex app-server) S 1 11211 11211 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 9 0 42593 1 2 3 4"
@@ -864,7 +865,8 @@ def test_process_scanner_classifies_and_finds_stale_codex():
 def test_aftercare_restarts_the_codex_daemon_and_counts_leftovers():
     import subprocess
 
-    from rota import aftercare, procs
+    from rota.engine import aftercare
+    from rota.system import procs
 
     switched = NOW
     daemon = procs.Proc(11211, NOW - 86400, "app-server daemon", "codex app-server")
@@ -976,8 +978,8 @@ def test_forecast_tolerates_resets_at_subsecond_jitter_and_fresh_until():
 
 
 def test_coding_provider_sets_fresh_until_from_next_poll_at():
-    from rota.cc.models import AccountSnapshot, AccountsSnapshot
-    from rota.cc.usage_store import UsageEntry
+    from rota.providers.claude.snapshot import AccountSnapshot, AccountsSnapshot
+    from rota.providers.claude.usage.store import UsageEntry
 
     entry = UsageEntry(
         last_good={"seven_day": {"pct": 20, "resets_at": "2027-01-22T00:00:00Z"}},
@@ -1108,8 +1110,8 @@ def test_claude_ultra_cross_plan_and_agy_gemini_primary_rotation():
 def test_codex_incremental_scan_preserves_model_and_repairs_gpt_fallback_once(tmp_path):
     import json
 
-    from rota.ledger import Ledger, cost_usd
-    from rota.prices import PriceBook
+    from rota.records.ledger import Ledger, cost_usd
+    from rota.records.prices import PriceBook
 
     now = time.time()
     root = tmp_path / "codex"
@@ -1186,9 +1188,9 @@ def test_manual_switch_noop_does_not_trigger_cooldown_and_prefetched_rotate_skip
 
 
 def test_weekly_only_insights_cache_ttl_and_external_switch_misbilling(tmp_path):
-    from rota import insights
-    from rota.ledger import Ledger
-    from rota.prices import PriceBook
+    from rota.domain import insights
+    from rota.records.ledger import Ledger
+    from rota.records.prices import PriceBook
 
     h = History(tmp_path)
     u1 = Account(
@@ -1298,7 +1300,7 @@ def test_cli_accepts_global_flags_after_subcommand_and_persists_pool(tmp_path, c
 
 
 def test_agy_cross_pool_isolation_and_multi_pool_gemini_models_keys(tmp_path):
-    from rota import insights, pulse
+    from rota.domain import insights, pulse
 
     h = History(tmp_path)
     agy = Account(
@@ -1349,7 +1351,7 @@ def test_agy_cross_pool_isolation_and_multi_pool_gemini_models_keys(tmp_path):
 def test_parse_codex_ignores_malformed_or_non_dict_lines():
     import json
 
-    from rota.ledger import parse_codex
+    from rota.records.ledger import parse_codex
 
     state = {"model": "gpt-6-astra", "account": "acct-1"}
     for line in (
@@ -1376,8 +1378,8 @@ def test_parse_codex_ignores_malformed_or_non_dict_lines():
 
 
 def test_ewma_rate_forecast_and_burn_ignore_reset_drops_and_agy_replica_jitter():
-    from rota import insights, pulse
-    from rota.agy.manager import _stabilize_reading
+    from rota.domain import insights, pulse
+    from rota.providers.agy.manager import _stabilize_reading
 
     # 1. Off-schedule reset (54% -> 6% over 300s, then 6% -> 10% across 5m polls) never produces -557%/h.
     reset_ts = NOW + 3 * 86400
@@ -1472,7 +1474,7 @@ def test_ewma_rate_forecast_and_burn_ignore_reset_drops_and_agy_replica_jitter()
 
 
 def test_force_refresh_bypasses_poll_ttl_while_respecting_backoff():
-    from rota.cc.usage_store import _row_eligible
+    from rota.providers.claude.usage.store import _row_eligible
 
     fresh_row = {
         "fetchedAt": NOW - 10,
@@ -1492,9 +1494,9 @@ def test_force_refresh_bypasses_poll_ttl_while_respecting_backoff():
 def test_phase2_review_regressions(tmp_path):
     from datetime import datetime, timezone
 
-    from rota import insights, pulse
-    from rota.agy.manager import _stabilize_reading
-    from rota.providers import AgyProvider
+    from rota.domain import insights, pulse
+    from rota.providers.agy.manager import _stabilize_reading
+    from rota.providers.builtin import AgyProvider
     from rota.ui import build_card, percent, window_line
 
     # 1. Dormant (0%, None) or reset-dropped (5%, None) windows never inherit pre-reset 50% -> 95% samples.
@@ -1600,8 +1602,8 @@ def test_phase2_review_regressions(tmp_path):
 
 
 def test_ultra_zero_five_hour_with_countdown_or_expired_epoch_is_ignored(tmp_path):
-    from rota import insights, pulse
-    from rota.models import empty_ultra_window
+    from rota.domain import insights, pulse
+    from rota.domain.models import empty_ultra_window
 
     h = History(tmp_path)
     active_hot = Account(
@@ -1723,8 +1725,8 @@ def test_ledger_preloaded_scan_sql_aggregation_and_pulse_tokens(tmp_path):
     import json
     from datetime import datetime, timezone
 
-    from rota import pulse
-    from rota.ledger import Ledger, Totals
+    from rota.domain import pulse
+    from rota.records.ledger import Ledger, Totals
 
     now = time.time()
     stamp = datetime.fromtimestamp(now - 300, tz=timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1784,7 +1786,7 @@ def test_procs_stale_all_scans_proc_once_and_cli_version_defers_heavy_imports(mo
     import subprocess
     import sys
 
-    from rota import procs
+    from rota.system import procs
 
     assert hasattr(procs._boot_time, "cache_info")
     assert hasattr(procs._ticks, "cache_info")
@@ -1865,11 +1867,12 @@ def test_codex_edu_plan_benefits_and_credit_stats(tmp_path):
     import json
     import os
 
-    from rota import pulse
-    from rota.cc.codex import codex_org_label
-    from rota.history import History
-    from rota.ledger import Ledger
-    from rota.providers import benefits_from_usage, codex_plan
+    from rota.domain import pulse
+    from rota.domain.plans import codex_plan
+    from rota.providers.builtin import benefits_from_usage
+    from rota.providers.codex.switcher import codex_org_label
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
 
     assert codex_plan("edu") == "Edu"
     assert codex_plan("education") == "Edu"
@@ -1972,10 +1975,10 @@ def test_codex_credit_cap_cycle_inference_and_overage_tracking(tmp_path):
     import os
     from datetime import datetime, timezone
 
-    from rota import codex_credits
-    from rota.history import History
-    from rota.ledger import Ledger
-    from rota.models import Account, Benefit, ProviderState, Window
+    from rota.domain import credits as codex_credits
+    from rota.domain.models import Account, Benefit, ProviderState, Window
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
 
     # 2027-02-16 12:00 UTC (tests February short-month clamping too)
     now = datetime(2027, 2, 16, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -2163,8 +2166,8 @@ def test_codex_overage_backfill_active_fast_rollout_and_embedded_cr(tmp_path):
     import os
     from datetime import datetime, timezone
 
-    from rota.history import History
-    from rota.ledger import Ledger
+    from rota.records.history import History
+    from rota.records.ledger import Ledger
 
     now = datetime(2027, 2, 16, 12, 0, tzinfo=timezone.utc).timestamp()
     cycle_start = datetime(2027, 2, 1, 0, 0, tzinfo=timezone.utc).timestamp()
@@ -2271,10 +2274,10 @@ def test_codex_cycle_rollover_sleep_guard_and_verified_live_auth(tmp_path):
     import json
     from datetime import datetime, timezone
 
-    from rota import codex_credits
-    from rota.cc.codex import read_verified_codex_auth
-    from rota.history import History
-    from rota.models import Account, Benefit
+    from rota.domain import credits as codex_credits
+    from rota.domain.models import Account, Benefit
+    from rota.providers.codex.switcher import read_verified_codex_auth
+    from rota.records.history import History
 
     # 1) Stale `Allow reset` right after Feb 1 rollover rolls forward to Feb 1 -> Mar 1
     now_feb = datetime(2027, 2, 1, 2, 0, tzinfo=timezone.utc).timestamp()
@@ -2400,3 +2403,36 @@ def test_every_lazy_import_resolves():
                 assert hasattr(module, alias.name) or importlib.util.find_spec(f"{name}.{alias.name}"), (
                     f"{path}: from {name} import {alias.name}"
                 )
+
+
+def test_explain_keeps_lifecycle_error_text():
+    """Lifecycle errors from the moved provider packages still reach the board with their message."""
+    from rota.engine.monitor import explain
+    from rota.providers.agy.store import StoreError
+    from rota.providers.errors import ClaudeSwitchError, ValidationError
+    from rota.system.keychain import KeychainError
+
+    assert explain(ClaudeSwitchError("slot  2\nis busy")) == "ClaudeSwitchError: slot 2 is busy"
+    assert explain(ValidationError("bad tier")) == "ValidationError: bad tier"
+    assert explain(StoreError("unsupported AGY account registry schema")) == (
+        "StoreError: unsupported AGY account registry schema"
+    )
+    assert explain(KeychainError("locked")) == "KeychainError: locked"
+    assert explain(ValueError("token=secret")) == "ValueError"
+
+
+def test_public_plugin_imports_stay_light():
+    """docs/providers.md: `rota.providers.Provider` and `rota.models.*` import without loading a backend."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys\n"
+        "from rota.providers import Provider\n"
+        "from rota.domain.contract import Provider as Real\n"
+        "assert Provider is Real\n"
+        "assert not [m for m in sys.modules if m.startswith(('rota.providers.', 'rota.engine'))], "
+        "sorted(m for m in sys.modules if m.startswith('rota'))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr

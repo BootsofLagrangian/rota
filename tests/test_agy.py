@@ -8,16 +8,18 @@ import urllib.error
 
 import pytest
 
-from rota.agy import agy, paths, usage
-from rota.agy.backend import AgyBackend
-from rota.agy.credentials import Backend, Credential, CredentialError, FileBackend, jwt_claims
-from rota.agy.fsutil import write_json
-from rota.agy.manager import Manager, SwitchError
-from rota.agy.settings import Settings
-from rota.agy.store import Account, Registry, StoreError, load_cred, save_cred, usage_path
-from rota.models import Benefit
-from rota.providers import AgyProvider
-from rota.rotation import Policy, decide
+from rota.domain.models import Benefit
+from rota.domain.rotation import Policy, decide
+from rota.providers.agy import binary as agy
+from rota.providers.agy import paths
+from rota.providers.agy import quota as usage
+from rota.providers.agy.backend import AgyBackend
+from rota.providers.agy.credentials import Backend, Credential, CredentialError, FileBackend, jwt_claims
+from rota.providers.agy.files import write_json
+from rota.providers.agy.manager import Manager, SwitchError
+from rota.providers.agy.settings import Settings
+from rota.providers.agy.store import Account, Registry, StoreError, load_cred, save_cred, usage_path
+from rota.providers.builtin import AgyProvider
 
 
 def credential(email="one@example.test", *, expiry=None, token="access", claims=None):
@@ -146,7 +148,7 @@ def test_failure_retains_reading_and_blocks_rotation(backend, monkeypatch):
     def unavailable(*a):
         raise usage.UsageError("network", "secret must not reach the board")
 
-    monkeypatch.setattr("rota.agy.manager.fetch", unavailable)
+    monkeypatch.setattr("rota.providers.agy.manager.fetch", unavailable)
     provider = AgyProvider()
     provider._backend = backend
     monkeypatch.setattr(provider, "insight", lambda *a: ())
@@ -169,7 +171,7 @@ def test_expired_inactive_login_renews_in_session_dir(backend, monkeypatch):
         return agy.Check(True, "ok")
 
     monkeypatch.setattr(agy, "check_login", check)
-    monkeypatch.setattr("rota.agy.manager.fetch", lambda token, project: reading())
+    monkeypatch.setattr("rota.providers.agy.manager.fetch", lambda token, project: reading())
     rows = backend.snapshot()
     assert rows[1]["usageStatus"] == "ok"
     assert load_cred(2).access_token == "renewed"
@@ -190,7 +192,7 @@ def test_http_401_renews_once_then_retries(backend, monkeypatch):
         FileBackend(gdir).write(credential(token="renewed"))
         return agy.Check(True, "ok")
 
-    monkeypatch.setattr("rota.agy.manager.fetch", fetch)
+    monkeypatch.setattr("rota.providers.agy.manager.fetch", fetch)
     monkeypatch.setattr(agy, "check_login", check)
     reg = Registry.load()
     rec = backend.manager.refresh_usage(reg, reg.get(1), active=reg.get(1))
@@ -305,7 +307,7 @@ def test_rpc_falls_back_and_reloads_stale_project(monkeypatch):
 
 
 def test_shared_store_lock_times_out_and_recovers(backend):
-    from rota.agy.fsutil import locked
+    from rota.providers.agy.files import locked
 
     with locked():
         with pytest.raises(TimeoutError, match="busy"):
@@ -318,8 +320,8 @@ def test_shared_store_lock_times_out_and_recovers(backend):
 def test_keyring_timeout_does_not_fall_back_to_a_different_login_store(backend, monkeypatch):
     import subprocess
 
-    from rota.agy import credentials
-    from rota.agy.credentials import CredentialUnavailable, MacKeychainBackend, SecretServiceBackend
+    from rota.providers.agy import credentials
+    from rota.providers.agy.credentials import CredentialUnavailable, MacKeychainBackend, SecretServiceBackend
 
     def stalled(argv, **kwargs):
         assert kwargs["timeout"] == 15
@@ -359,7 +361,7 @@ def test_verification_identity_change_restores_previous_login(backend, monkeypat
 
 @pytest.mark.parametrize("slot", ["1", "2"])
 def test_remove_agy_keeps_live_login_and_session_history(backend, slot):
-    from rota.removal import account_key, remove_agy
+    from rota.providers.removal import account_key, remove_agy
 
     one, _ = seed(backend)
     directory = paths.session_dir(int(slot))
@@ -376,7 +378,7 @@ def test_remove_agy_keeps_live_login_and_session_history(backend, slot):
 
 
 def test_remove_agy_checks_identity_and_preserves_files_on_save_failure(backend, monkeypatch):
-    from rota.removal import account_key, remove_agy
+    from rota.providers.removal import account_key, remove_agy
 
     seed(backend)
     with pytest.raises(StoreError, match="Account list changed"):
@@ -388,7 +390,7 @@ def test_remove_agy_checks_identity_and_preserves_files_on_save_failure(backend,
 
 
 def test_remove_agy_preserves_current_login_in_session_directory(backend):
-    from rota.removal import account_key, remove_agy
+    from rota.providers.removal import account_key, remove_agy
 
     one, _ = seed(backend)
     backend.manager.gdir = paths.session_dir(1)
@@ -401,7 +403,7 @@ def test_remove_agy_preserves_current_login_in_session_directory(backend):
 
 
 def test_agy_force_refresh_bypasses_insight_cache_for_tier_upgrade(backend, monkeypatch):
-    from rota import providers
+    from rota.providers import builtin as providers
 
     seed(backend)
     for slot in (1, 2):

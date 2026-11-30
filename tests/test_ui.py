@@ -4,8 +4,8 @@ from dataclasses import replace
 import pytest
 from textual.widgets import Static
 
-from rota.demo import providers, seed_history
-from rota.service import Monitor
+from rota.engine.monitor import Monitor
+from rota.providers.demo import providers, seed_history
 from rota.ui import AccountCard, MonitorApp, SwitchDialog
 
 
@@ -150,7 +150,7 @@ async def test_refresh_keeps_widgets_when_accounts_unchanged(tmp_path):
 
 
 def test_pulse_panel_compact_mode_keeps_only_numbers_and_alerts():
-    from rota.pulse import Pulse, ValueRow
+    from rota.domain.pulse import Pulse, ValueRow
     from rota.ui import PulsePanel
 
     data = Pulse(
@@ -173,7 +173,7 @@ def test_pulse_panel_compact_mode_keeps_only_numbers_and_alerts():
 def test_tiny_card_header_keeps_the_credit_balance_in_view():
     import time
 
-    from rota.models import Account, Benefit, Window
+    from rota.domain.models import Account, Benefit, Window
     from rota.ui import brief_parts, build_card, header_line
 
     class NoHistory:
@@ -210,7 +210,7 @@ def test_tiny_card_header_keeps_the_credit_balance_in_view():
 
 
 def test_agy_card_shows_claude_gpt_buckets_only_when_used_or_chosen():
-    from rota.models import Account, Window
+    from rota.domain.models import Account, Window
     from rota.ui import shown
 
     gem = Window("gemini-models", "Gemini · 5 hour", 14.6, 1e9, "gemini")
@@ -231,7 +231,7 @@ def test_agy_card_shows_claude_gpt_buckets_only_when_used_or_chosen():
 
 
 def test_restart_hint_text_names_the_daemon_and_clients():
-    from rota import procs
+    from rota.system import procs
     from rota.ui import stale_detail
 
     now = 1_800_000_000.0
@@ -250,7 +250,7 @@ def test_restart_hint_text_names_the_daemon_and_clients():
 
 
 def test_past_usage_drops_do_not_look_like_future_warnings_on_cards():
-    from rota.models import Account, Window
+    from rota.domain.models import Account, Window
     from rota.ui import build_card, dense_chunk, early_mark, window_line
 
     class H:
@@ -300,7 +300,7 @@ async def test_tiny_boards_fall_back_to_micro_lines_and_frameless_panels(tmp_pat
                 assert app.plan.frame is frame and app.plan.chrome == chrome, size
                 assert app.query_one("#toolbar").display is (chrome == 4)
     # A micro card is one line when its windows fit after the name, otherwise the windows flow below it.
-    from rota.models import Account, Window
+    from rota.domain.models import Account, Window
 
     a = Account(
         "claude",
@@ -391,8 +391,8 @@ async def test_save_current_login_from_board_does_not_start_login_cli(tmp_path):
 
 
 def test_ultra_empty_session_placeholder_is_hidden_without_altering_raw_constraints():
-    from rota.models import Account, ProviderState, Window
-    from rota.rotation import Policy, decide
+    from rota.domain.models import Account, ProviderState, Window
+    from rota.domain.rotation import Policy, decide
     from rota.ui import shown
 
     now = time.time()
@@ -457,7 +457,7 @@ async def test_weekly_only_details_do_not_claim_verified_exemption(tmp_path):
 
 
 def test_forecast_symbols_distinguish_warning_empty_reset_and_unknown():
-    from rota.forecast import Estimate
+    from rota.domain.forecast import Estimate
     from rota.ui import forecast_text, trend_text
 
     result = Estimate(21, "recent pace")
@@ -475,8 +475,8 @@ def test_forecast_symbols_distinguish_warning_empty_reset_and_unknown():
 
 
 def test_symbolic_card_rows_fit_without_truncating_times():
-    from rota.forecast import Estimate
-    from rota.models import Account, Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Account, Window
     from rota.ui import CardData, card_lines, window_line
 
     now = time.time()
@@ -501,8 +501,8 @@ def test_symbolic_card_rows_fit_without_truncating_times():
 def test_current_warning_is_a_status_without_a_second_eta():
     from dataclasses import replace
 
-    from rota.forecast import Estimate
-    from rota.models import Account, Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Account, Window
     from rota.ui import CardData, card_lines
 
     now = time.time()
@@ -528,8 +528,8 @@ def test_cached_forecasts_expire_between_polls(monkeypatch, reset_first, elapsed
     from types import SimpleNamespace
 
     from rota import ui
-    from rota.forecast import Estimate
-    from rota.models import Account, Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Account, Window
 
     now = time.time()
     window = Window("fiveHour", "5 hour", 97, now + reset_in)
@@ -549,8 +549,8 @@ def test_cached_forecasts_expire_between_polls(monkeypatch, reset_first, elapsed
 
 
 def test_fully_used_quota_needs_no_forecast_even_without_a_reset_clock():
-    from rota.forecast import Estimate
-    from rota.models import Account, Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Account, Window
     from rota.ui import CardData, window_line
 
     now = time.time()
@@ -577,8 +577,8 @@ def test_fully_used_quota_needs_no_forecast_even_without_a_reset_clock():
 def test_quota_columns_stay_aligned_across_accounts_and_statuses(density, width):
     from rich.cells import cell_len
 
-    from rota.forecast import Estimate
-    from rota.models import Account, Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Account, Window
     from rota.ui import CardData, card_lines
 
     now = time.time()
@@ -621,8 +621,8 @@ def test_quota_columns_stay_aligned_across_accounts_and_statuses(density, width)
 def test_quota_indicators_use_ascii_and_separate_marker_from_time():
     import unicodedata
 
-    from rota.forecast import Estimate
-    from rota.models import Window
+    from rota.domain.forecast import Estimate
+    from rota.domain.models import Window
     from rota.ui import forecast_text, reset_text, time_cell, trend_text
 
     now = time.time()
@@ -644,7 +644,7 @@ def test_quota_indicators_use_ascii_and_separate_marker_from_time():
 def test_micro_percentage_positions_do_not_move_when_usage_grows():
     from rich.cells import cell_len
 
-    from rota.models import Account, Window
+    from rota.domain.models import Account, Window
     from rota.ui import CardData, micro_lines
 
     now = time.time()
@@ -679,7 +679,7 @@ def test_micro_percentage_positions_do_not_move_when_usage_grows():
 def test_header_plan_and_status_columns_align(density, width):
     from rich.cells import cell_len
 
-    from rota.models import Account
+    from rota.domain.models import Account
     from rota.ui import CardData, header_line
 
     now = time.time()
@@ -702,7 +702,7 @@ def test_header_plan_and_status_columns_align(density, width):
 
 @pytest.mark.parametrize("provider_filter", ["all", "claude"])
 async def test_refresh_replaces_the_shared_column_inputs(tmp_path, provider_filter):
-    from rota.models import Window
+    from rota.domain.models import Window
     from rota.ui import quota_columns
 
     monitor = Monitor(providers(), tmp_path, ledger=False)
@@ -823,7 +823,7 @@ async def test_masonry_cursor_order_and_persisted_user_preferences(tmp_path):
 
 
 def test_stale_ok_label_sub_unit_weekly_trend_and_idle_window_note():
-    from rota.models import Account, Window
+    from rota.domain.models import Account, Window
     from rota.ui import AccountInfoDialog, CardData, header_line, idle_window_clock, window_trend_text
 
     now = time.time()
@@ -855,7 +855,7 @@ def test_stale_ok_label_sub_unit_weekly_trend_and_idle_window_note():
 async def test_remove_dialog_defaults_to_cancel_and_ultra_placeholder_details_not_duplicated(tmp_path):
     from textual.widgets import Button
 
-    from rota.models import Window
+    from rota.domain.models import Window
     from rota.ui import RemoveDialog
 
     adapters = providers()
@@ -934,9 +934,9 @@ async def test_manual_refresh_forces_once_and_throttles_rapid_repeats(tmp_path):
 async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(tmp_path):
     from textual.widgets import Button
 
-    from rota.insights import Blackout, Insights
-    from rota.ledger import Totals
-    from rota.pulse import Pulse, ValueRow
+    from rota.domain.insights import Blackout, Insights
+    from rota.domain.pulse import Pulse, ValueRow
+    from rota.records.ledger import Totals
     from rota.ui import PulsePanel
 
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
@@ -1031,10 +1031,10 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
 
 
 def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
-    from rota.insights import Binding as CapBinding
-    from rota.insights import Blackout, Insights
-    from rota.models import Account, Benefit, Window
-    from rota.pulse import Pulse
+    from rota.domain.insights import Binding as CapBinding
+    from rota.domain.insights import Blackout, Insights
+    from rota.domain.models import Account, Benefit, Window
+    from rota.domain.pulse import Pulse
     from rota.ui import WARN, AccountInfoDialog, PulsePanel
 
     now = time.time()
@@ -1083,8 +1083,8 @@ def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
 
 
 async def test_details_inspector_ultra_copy_chain_uncapped_and_status_warn(tmp_path):
-    from rota.insights import Blackout, Insights
-    from rota.pulse import Pulse
+    from rota.domain.insights import Blackout, Insights
+    from rota.domain.pulse import Pulse
     from rota.ui import WARN
 
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
@@ -1213,9 +1213,9 @@ async def test_drag_to_copy_announces_toast_and_status_without_switching_card(tm
 async def test_codex_education_card_details_and_modal_credit_sizing(tmp_path):
     import time
 
-    from rota.ledger import CodexCreditStats
-    from rota.models import Account, Benefit, ProviderState, Window
-    from rota.pulse import Pulse
+    from rota.domain.models import Account, Benefit, ProviderState, Window
+    from rota.domain.pulse import Pulse
+    from rota.records.ledger import CodexCreditStats
     from rota.ui import AccountInfoDialog, benefit_line, brief_parts, card_benefits
 
     now = time.time()
@@ -1310,10 +1310,10 @@ async def test_credit_cap_dialog_sets_and_clears_edu_7000_cap(tmp_path):
     updates the card progress bar & `#details` session capacity immediately, and clears cleanly."""
     from textual.widgets import Button, Input, Static
 
-    from rota.ledger import CodexCreditStats
-    from rota.models import Account, Benefit, ProviderState, Window
-    from rota.pulse import Pulse
-    from rota.service import Monitor
+    from rota.domain.models import Account, Benefit, ProviderState, Window
+    from rota.domain.pulse import Pulse
+    from rota.engine.monitor import Monitor
+    from rota.records.ledger import CodexCreditStats
     from rota.ui import CreditCapDialog, MonitorApp
 
     now = time.time()
@@ -1393,8 +1393,8 @@ async def test_credit_cap_custom_reset_day_offset_roundtrip_and_modal_guard(tmp_
     and renders full local cap metadata even on non-pooled Pro accounts with `Credits=none`."""
     from textual.widgets import Button, Input, Static
 
-    from rota.models import Account, Benefit, ProviderState, Window
-    from rota.service import Monitor
+    from rota.domain.models import Account, Benefit, ProviderState, Window
+    from rota.engine.monitor import Monitor
     from rota.ui import CreditCapDialog, MonitorApp
 
     now = time.time()
@@ -1482,8 +1482,8 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
     from rich.color import ColorSystem
     from rich.style import Style
 
-    from rota.models import Account, Benefit
-    from rota.pulse import Pulse
+    from rota.domain.models import Account, Benefit
+    from rota.domain.pulse import Pulse
     from rota.ui import (
         BAD,
         BADGE_AGY_HIGH,

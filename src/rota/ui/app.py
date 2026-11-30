@@ -20,12 +20,13 @@ from textual.containers import Horizontal
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Footer, Static
 
-from .. import codex_credits, codex_plans
-from .. import procs as proc_scan
-from .. import pulse as pulse_stats
-from ..models import ProviderState
-from ..rotation import Policy, decide
-from ..service import explain
+from ..domain import credits as codex_credits
+from ..domain import plans as codex_plans
+from ..domain import pulse as pulse_stats
+from ..domain.models import ProviderState
+from ..domain.rotation import Policy, decide
+from ..engine.monitor import explain
+from ..system import procs as proc_scan
 from .cards import AccountCard, CardData, build_card, shown
 from .clipboard import clean_selected_text, copy_preview_label, copy_text_everywhere
 from .dialogs import (
@@ -634,7 +635,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         codex_prov = self.monitor.providers.get("codex")
         if is_pro and not self.demo and codex_prov is not None and hasattr(codex_prov, "backend"):
             try:
-                from ..providers import codex_plan
+                from ..domain.plans import codex_plan
 
                 backend = codex_prov.backend
                 seq_row = (await asyncio.to_thread(backend._read_sequence)).get("accounts", {}).get(account.slot, {})
@@ -678,8 +679,10 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         target_tier = None if mode == "clear" else pro_tier
         tier_changed = is_pro and target_tier != current_pro_tier
         if tier_changed and not self.demo and codex_prov is not None and hasattr(codex_prov, "backend"):
+            from ..providers.codex.tiers import set_pro_tier  # TODO(layers): route through engine
+
             try:
-                await asyncio.to_thread(codex_plans.set_pro_tier, codex_prov.backend, account.slot, target_tier)
+                await asyncio.to_thread(set_pro_tier, codex_prov.backend, account.slot, target_tier)
             except Exception as exc:
                 self.status(f"Pro tier update held · {explain(exc)}")
                 return

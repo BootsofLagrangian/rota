@@ -167,7 +167,7 @@ def main(argv=None):
         p.error("--interval must be at least 60 seconds.")
     from dataclasses import asdict, replace
 
-    from .rotation import Policy
+    from .domain.rotation import Policy
 
     explicit_pool = getattr(args, "pool", None)
     try:
@@ -199,11 +199,11 @@ def main(argv=None):
     try:
         if args.command == "add":
             if args.provider == "agy":
-                from .agy.backend import AgyBackend
+                from .providers.agy.backend import AgyBackend
 
                 console.print(AgyBackend().register(args.from_dir), markup=False)
             else:
-                from .providers import registry
+                from .engine.registry import registry
 
                 provider = registry()[args.provider]
                 if args.from_dir:
@@ -212,11 +212,11 @@ def main(argv=None):
                     console.print(provider.register(), markup=False)
             return 0
         if args.command == "prices" and args.prices_command == "account":
-            from .cc.codex import CodexAccountSwitcher
-            from .codex_plans import apply_pro_tier_to_account, is_pro_plan_label, set_pro_tier
-            from .history import History
-            from .models import ProviderState
-            from .providers import codex_plan
+            from .domain.models import ProviderState
+            from .domain.plans import apply_pro_tier_to_account, codex_plan, is_pro_plan_label
+            from .providers.codex.switcher import CodexAccountSwitcher
+            from .providers.codex.tiers import set_pro_tier
+            from .records.history import History
 
             backend = CodexAccountSwitcher()
             tier_val = None if args.clear else args.usd
@@ -256,15 +256,15 @@ def main(argv=None):
             )
             console.print(f"Codex #{number}: {text}", markup=False)
             return 0
-        from .service import Monitor
+        from .engine.monitor import Monitor
 
         with tempfile.TemporaryDirectory(prefix="rota-demo-") if args.demo else nullcontext(None) as demo_dir:
             if args.demo:
-                from .demo import providers, seed_history
+                from .providers.demo import providers, seed_history
 
                 adapters = providers()
             else:
-                from .providers import registry
+                from .engine.registry import registry
 
                 adapters = registry()
             provider = getattr(args, "provider", "all")
@@ -289,7 +289,7 @@ def main(argv=None):
                 resolved_pool = saved_pool if saved_pool in {"all", "gemini", "3p"} else "gemini"
             policy = replace(policy, pool=resolved_pool)
             if args.command == "prices":
-                from . import prices as price_book
+                from .records import prices as price_book
 
                 if args.prices_command == "update":
                     count, _ = price_book.update(args.data_dir)
@@ -306,9 +306,13 @@ def main(argv=None):
                 elif args.prices_command == "cap":
                     import math
 
-                    from . import codex_credits
-                    from .cc.codex import CodexAccountSwitcher, _decode_jwt_payload, read_verified_codex_auth
-                    from .models import Account, Benefit, timestamp
+                    from .domain import credits as codex_credits
+                    from .domain.models import Account, Benefit, timestamp
+                    from .providers.codex.switcher import (
+                        CodexAccountSwitcher,
+                        _decode_jwt_payload,
+                        read_verified_codex_auth,
+                    )
 
                     backend = CodexAccountSwitcher()
                     seq = backend._read_sequence()
@@ -406,7 +410,7 @@ def main(argv=None):
                 from .ui import MonitorApp
 
                 if getattr(args, "update_prices", False) and not args.demo:
-                    from . import prices as price_book
+                    from .records import prices as price_book
 
                     stale = (monitor.prices.fetched_at or 0) < time.time() - price_book.STALE_AFTER
                     if stale:
