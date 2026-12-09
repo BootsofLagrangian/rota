@@ -93,7 +93,7 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 **Shape.** `TAG  who · what (with a number) → what to do · when`
 
 - *Who* comes first: provider and slot (`Antigravity #2`), never "an account".
-- *What* is one fact, with a number and a unit (`5h window at 99%`, `23 pt ahead of its pace`).
+- *What* is one fact, with a number and a unit (`5h window at 99%`, `23% ahead of even pace`).
 - *What to do* is an imperative verb (`pause`, `use Codex`, `sign in again`). If rota is already doing
   something about it, say what rota is doing (`backing off · retry 42m`).
 - *When* gives a clock time for events (`resets 21:00`) and a countdown for waits (`retry 42m`).
@@ -111,6 +111,10 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 | sign in again | only a new sign-in fixes this |
 | backing off | rota is waiting before it asks again, longer after each failure (75 min at most) |
 | lookup failed | the request failed for another reason (network, timeout). Retried automatically |
+| at API prices | what the tokens would have cost at public per-token API rates (Pulse); never "API-equivalent" or "billed as API" |
+| even pace | where a window's usage would be if it were spent evenly from start to reset. "23% ahead of even pace" = 23 % more of the window used than the share of its time that has passed |
+| % of a 5h window | quota used, summed over accounts (100 % = one full 5h window). Written out, not "pt" |
+| new tokens | input, output and cache writes: everything not read back from the prompt cache (`━` in bars; `╍` is cache reads) |
 
 Do not show raw codes (`relogin_required`, `http-401`) or internal jargon on the board. Put them in the details
 pane, after the plain sentence.

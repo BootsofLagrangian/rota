@@ -1010,7 +1010,7 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
         assert app.query_one("#pulse", Button).has_class("-on")
         pulse_rendered = app.query_one(PulsePanel).render().plain
         assert "today +$432" in pulse_rendered
-        assert "Tokens 1.42B" in pulse_rendered and "cache hit" in pulse_rendered
+        assert "Tokens 1.42B" in pulse_rendered and "of input from cache" in pulse_rendered
         # While PulsePanel is visible on screen, #top omits the duplicate BLACKOUT pill.
         assert "BLACKOUT" not in app.query_one("#top", Static).render().plain
 
@@ -1655,6 +1655,83 @@ def test_right_now_names_the_account_and_the_action():
         for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now, compact=True):
             console.print(line)
     text = cap.get()
-    assert "SLOW DOWN  Antigravity #2 5h window at 99%" in text and "pause or /compact" in text
-    assert "Antigravity 23 pt ahead of its pace, Claude 67 pt behind → use Claude" in text
+    assert "SLOW DOWN  Antigravity #2 5h window at 99% → pause or /compact" in text
+    assert "SHIFT WORK  Antigravity 23% ahead of even pace → use Claude · Claude is 67% behind" in text
     assert "STOP?" not in text and "ROUTE" not in text
+    assert " pt " not in text  # "pt" was shorthand only its author could read
+
+
+def test_pulse_rows_lead_with_the_action_and_use_plain_units():
+    """Every Pulse row reads at a glance: who and the number first, the action before any reason, no shorthand
+    such as "pt", "gen" or "month pace". Rows are cut to the panel width, so the action must fit in 72 cells."""
+    from rota.domain.insights import Blackout, Failover, Insights, Leverage, Prewarm, Session, StopWork
+    from rota.domain.pulse import Pulse, ValueRow
+    from rota.ui.pulse_view import PulsePanel
+
+    now = time.time()
+    ins = Insights(
+        stop=StopWork(255.0, 20, "5h window nearly spent", now + 3600, provider="agy", slot="2", used=99.0),
+        blackouts={"claude": Blackout(3600.0, 7200.0, 3600.0, 25.0)},
+        failover=Failover("agy", "claude", 23.0, -67.0, 50.0),
+        prewarms={"codex": Prewarm("3", "Personal", 7200.0)},
+        leverages={"claude": Leverage("claude", 42.0, 6.0, 7.0, 0.62, 0.91, True)},
+        sessions={"claude": Session("claude", now - 60, 182_000, 60, 240.0, 0.83)},
+    )
+    days = [("Mon", 110.0), ("Tue", 140.0), ("Wed", 220.0), ("Thu", 310.0), ("Fri", 280.0), ("Sat", 390.0)]
+    days.append(("Today", 432.0))
+    data = Pulse(
+        api_cost={"claude": 4242.0},
+        gen_cost={"claude": 1000.0},
+        cache_cost={"claude": 3242.0},
+        today_cost=432.0,
+        values=[ValueRow("claude", "1", "Personal", "Max 20x", 50.0, 200.0, 100.0)],
+        month_label="Dec 1–9",
+        month_elapsed=0.3,
+        daily_cost=days,
+        daily_split=[(d, v / 4, v * 3 / 4) for d, v in days],
+        hourly_cost=[float(h + 1) for h in range(24)],
+        insights=ins,
+    )
+    data.break_even = now - 86400
+    plain = lambda lines: [t.plain for t in lines]  # noqa: E731
+
+    alerts = plain(PulsePanel.section_now(data, 72, now))
+    assert alerts[0] == "Right now"
+    assert "Antigravity #2 5h window at 99% → pause or /compact" in alerts[1]
+    assert "Claude no account usable" in alerts[2] and "→ slow down" in alerts[2]
+    assert "Antigravity 23% ahead of even pace → use Claude for ~50m" in alerts[3]
+    assert "Codex active account out ~" in alerts[4] and "→ send one request on #3 now" in alerts[4]
+    assert "Claude last 30 min: $7.0 at API prices per 1% of quota" in alerts[5]
+    wide = "\n".join(plain(PulsePanel.section_now(data, 220, now)))
+    assert "62% of input from cache, down from 91%: context re-sent at full price" in wide
+    assert "last 30 min re-read ~255 tokens of context per token written" in wide
+
+    money = "\n".join(plain(PulsePanel.section_money(data, 90)))
+    assert "Dec 1–9 · your usage at API prices" in money
+    assert "$4,242  21× $200/mo paid" in money
+    assert "Total $4,242  21× $200/mo paid · today +$432 · ~$14.1k by month end at this pace" in money
+    assert "━ new tokens $1,000  ╍ cache reads $3,242" in money
+    assert "Plan price covered" in money and "+$4,042 since" in money
+
+    rhythm = "\n".join(plain(PulsePanel.section_rhythm(data, 40)))
+    assert "Last 7 days by hour · usage at API prices" in rhythm and "busiest hour 23–00h: $24" in rhythm
+    daily = "\n".join(plain(PulsePanel.section_days(data, 50)))
+    assert "Last 7 days · usage at API prices" in daily and "new $108" in daily
+
+    # Without a token log the unit is quota: % of one 5h window, summed over accounts.
+    quota = Pulse(hourly=[float(h % 5) for h in range(24)], daily=[("Mon", 12.0), ("Today", 42.0)])
+    quota_text = "\n".join(plain(PulsePanel.section_rhythm(quota, 40) + PulsePanel.section_days(quota, 50)))
+    assert "Last 7 days by hour · % of a 5h window" in quota_text and "total 46% · ▲ now" in quota_text
+    assert "Last 7 days · % of a 5h window used" in quota_text and "42%" in quota_text
+
+    everything = "\n".join([wide, money, rhythm, daily, quota_text])
+    for shorthand in (
+        " pt ",
+        " gen ",
+        "month pace",
+        "Break-even",
+        "billed as API",
+        "API-equivalent",
+        "in 7d",
+    ):
+        assert shorthand not in everything
