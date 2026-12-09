@@ -44,6 +44,47 @@ def diagnostic(status, error=None, retry_at=None):
     return ""
 
 
+def _countdown(seconds):
+    minutes = max(0, int(seconds // 60))
+    if minutes >= 1440:
+        return f"{minutes // 1440}d{minutes % 1440 // 60}h"
+    return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+LOGIN_STATUS = {
+    "token_expired": "login expired",
+    "relogin_required": "sign in again",
+    "dead_login": "sign in again",
+    "quarantined": "sign in again",
+    "no_credentials": "no login",
+    "no_login": "no login",
+    "keychain_unavailable": "keychain locked",
+    "foreign_credential": "wrong login",
+}
+LOGIN_ERROR = {
+    "http-401": "login expired",
+    "auth": "login expired",
+    "invalid_grant": "sign in again",
+    "no_refresh_token": "sign in again",
+}
+
+
+def status_label(a, now):
+    """Short header words for an account whose reading is not fresh: what is wrong, not the raw status."""
+    if a.status in LOGIN_STATUS:
+        return LOGIN_STATUS[a.status]
+    if a.error in LOGIN_ERROR:
+        return LOGIN_ERROR[a.error]
+    waiting = a.retry_at is not None and a.retry_at > now
+    if a.error == "http-429":
+        return f"backing off · retry {_countdown(a.retry_at - now)}" if waiting else "rate limited · retrying"
+    if a.status == "ok":
+        return "stale"
+    if waiting:
+        return f"lookup failed · retry {_countdown(a.retry_at - now)}"
+    return "lookup failed" if a.status == "unavailable" else a.status.replace("_", " ")
+
+
 def credential_time(value, *, milliseconds=False):
     from .models import number
 

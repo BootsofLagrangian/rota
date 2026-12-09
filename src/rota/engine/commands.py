@@ -219,3 +219,43 @@ def refresh_stale_prices(monitor, data_dir: Path, console) -> None:
             monitor.ledger.prices = monitor.prices
         except Exception as exc:
             console.print(f"Price update skipped ({type(exc).__name__}); using stored rates.")
+
+
+def doctor(monitor, args, console) -> int:
+    """`rota doctor`: report findings; when rota's code needs a change, hand it to an agent for a pull request."""
+    import json
+    import sys
+
+    from . import doctor as checks
+    from . import doctor_fix
+
+    report = checks.run(monitor, demo=args.demo)
+    if args.json:
+        print(json.dumps(report.as_json(), ensure_ascii=False))
+        return 0 if report.ok else 1
+    print(report.text())
+    if not report.needs_agent or args.no_fix or args.demo:
+        return 0 if report.ok else 1
+    agent = doctor_fix.pick_agent(args.agent)
+    if agent is None:
+        console.print(
+            "\nrota's code needs a change, but no coding agent (claude, codex) is installed.", markup=False
+        )
+        return 1
+    console.print(
+        f"\nrota's code needs a change. {agent} can fix it on a new branch; rota then re-runs the tests and opens "
+        "a pull request for review (it is never merged automatically). This spends agent quota and posts to "
+        "GitHub.",
+        markup=False,
+    )
+    if not args.yes:
+        if not sys.stdin.isatty():
+            console.print("Not a terminal: pass --yes to go ahead.", markup=False)
+            return 1
+        if input("Go ahead? [Y/n] ").strip().lower() not in {"", "y", "yes"}:
+            return 1
+    result = doctor_fix.fix(report, agent, progress=lambda m: console.print(m, markup=False))
+    for line in result.log:
+        console.print(line, markup=False, highlight=False)
+    console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
+    return 0 if result.ok else 1

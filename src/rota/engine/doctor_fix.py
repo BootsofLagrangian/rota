@@ -1,0 +1,224 @@
+"""Hand code-level doctor findings to a coding agent and open a pull request. Never merge.
+
+Flow: a fresh branch of rota's ``main`` in its own git worktree (the user's checkouts are never touched) → the
+agent (``claude`` or ``codex``) fixes the first cause, following AGENTS.md and docs/maintenance.md, and
+commits → rota itself re-runs the tests and lint and checks the diff for this machine's identities → push
+(to the repository when the user may write to it, else to their fork) → ``gh pr create``. A person reviews and
+merges: agent-written code must not reach a public release on its own.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .doctor import Report, sanitize
+
+REPO = "BootsofLagrangian/rota"
+AGENTS = ("claude", "codex")
+AGENT_TIMEOUT_S = 45 * 60
+
+
+@dataclass
+class FixResult:
+    ok: bool
+    message: str
+    pr_url: str | None = None
+    log: list[str] = field(default_factory=list)
+
+
+def _run(argv: list[str], cwd: Path | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def pick_agent(preferred: str | None = None, which=shutil.which) -> str | None:
+    for name in (preferred,) if preferred else AGENTS:
+        if name and which(name):
+            return name
+    return None
+
+
+def agent_argv(agent: str, prompt: str) -> list[str]:
+    if agent == "claude":
+        # Non-interactive: edits are accepted; shell use is limited to what the runbook's procedure needs.
+        tools = ["Read", "Edit", "Write", "Glob", "Grep"]
+        tools += [f"Bash({cmd} *)" for cmd in ("uv", "git", "grep", "python3", "claude --version")]
+        return ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--allowedTools", *tools]
+    if agent == "codex":
+        # Writes stay inside the worktree; rota re-runs the tests itself afterwards in any case.
+        return ["codex", "exec", "--sandbox", "workspace-write", "--approve-for-me", prompt]
+    raise ValueError(f"unknown agent {agent}")
+
+
+def build_prompt(report: Report) -> str:
+    findings = "\n".join([f.line() + "".join(f"\n    {e}" for e in f.evidence) for f in report.needs_agent])
+    return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
+on a fresh branch of rota's main. `rota doctor` on the user's machine found these problems that need a code
+change:
+
+{findings}
+
+Do this:
+1. Read AGENTS.md and docs/maintenance.md first and follow them exactly (rules in §1, the fix procedure in §4).
+2. Find the first cause. You may read local files the evidence names (for example the installed Claude Code
+   executable) to learn a new format, but never copy secret values, client ids, emails or tokens into the
+   repository, a commit or your output. Tests use the 4242 test-value convention.
+3. Make the smallest fix, add a regression test, run `uv run pytest -q`, `uv run ruff check .` and
+   `uv run ruff format --check .` until all pass.
+4. If the cause is new, add a row to the table in docs/maintenance.md §2.
+5. Commit on this branch with a message that states the cause, the fix and the evidence (versions, dates).
+   Do not push, do not open a pull request, do not change files outside this worktree.
+6. If no code change is right (the problem is on the user's side), make no commit and say why in one paragraph.
+"""
+
+
+def _identities() -> set[str]:
+    """This machine's account emails and the cached Claude client id: none may appear in the diff."""
+    from ..system.datadir import agy_root, cc_root
+
+    found: set[str] = set()
+    for root in (cc_root(), agy_root()):
+        for f in root.rglob("*.json"):
+            if "sessions" in f.relative_to(root).parts or f.stat().st_size > 2_000_000:
+                continue  # agy's per-account session directories hold agy's own data, not rota's registry
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            found.update(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text))
+            if f.name == "claude-client.json":
+                try:
+                    cid = json.loads(text).get("last_client_id")
+                except (ValueError, AttributeError):
+                    cid = None
+                if isinstance(cid, str) and cid:
+                    found.add(cid)
+    return {x for x in found if not x.endswith("@example.test")}
+
+
+def source_repo(cache: Path, runner=_run) -> Path:
+    """A clone of rota under rota's cache: fetched fresh every run. The user's own checkouts are not used."""
+    if (cache / ".git").exists():
+        runner(["git", "fetch", "--quiet", "origin"], cwd=cache)
+    else:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        done = runner(["gh", "repo", "clone", REPO, str(cache), "--", "--quiet"])
+        if done.returncode != 0:
+            done = runner(["git", "clone", "--quiet", f"https://github.com/{REPO}.git", str(cache)])
+        if done.returncode != 0:
+            raise RuntimeError("could not clone rota: " + sanitize(done.stderr.strip())[:200])
+    return cache
+
+
+def fix(
+    report: Report,
+    agent: str,
+    cache_dir: Path | None = None,
+    runner=_run,
+    identities=_identities,
+    progress=print,
+) -> FixResult:
+    if not report.needs_agent:
+        return FixResult(True, "Nothing for an agent to fix.")
+    if not shutil.which("gh") and runner is _run:
+        return FixResult(False, "GitHub CLI (gh) is not installed; it is needed to open the pull request.")
+    cache_dir = cache_dir or Path.home() / ".cache" / "rota"
+    repo = source_repo(cache_dir / "src", runner)
+    codes = re.sub(r"[^a-z0-9]+", "-", "-".join(sorted({f.code for f in report.needs_agent})).lower())
+    codes = codes.strip("-")[:40] or "fix"
+    branch = f"doctor/{time.strftime('%Y%m%d-%H%M%S')}-{codes}"
+    work = cache_dir / "worktrees" / branch.replace("/", "_")
+    done = runner(["git", "worktree", "add", "--quiet", "-b", branch, str(work), "origin/main"], cwd=repo)
+    if done.returncode != 0:
+        return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
+    try:
+        return _fix_in(work, branch, report, agent, runner, identities, progress)
+    finally:
+        runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+
+
+def _fix_in(work, branch, report, agent, runner, identities, progress) -> FixResult:
+    progress(f"{agent} is working on {branch} (this can take a while)…")
+    try:
+        done = runner(agent_argv(agent, build_prompt(report)), cwd=work, timeout=AGENT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return FixResult(
+            False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
+        )
+    said = sanitize((done.stdout or "").strip())[-1200:]
+    commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
+    if done.returncode != 0 or commits.stdout.strip() in {"", "0"}:
+        return FixResult(False, f"{agent} made no commit.", log=[said] if said else [])
+
+    progress("Checking the agent's work: tests, lint, identities…")
+    for argv in (
+        ["uv", "run", "pytest", "-q"],
+        ["uv", "run", "ruff", "check", "."],
+        ["uv", "run", "ruff", "format", "--check", "."],
+    ):
+        check = runner(argv, cwd=work)
+        if check.returncode != 0:
+            tail = sanitize((check.stdout + check.stderr).strip())[-600:]
+            return FixResult(
+                False, f"`{' '.join(argv)}` fails on the agent's branch; nothing was pushed.", log=[tail]
+            )
+    diff = runner(["git", "diff", "origin/main..HEAD"], cwd=work).stdout
+    diff += runner(
+        ["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work
+    ).stdout  # messages go public too
+    leaked = [x for x in identities() if x and x in diff]
+    if leaked:
+        return FixResult(
+            False,
+            f"The agent's diff contains {len(leaked)} local identit{'y' if len(leaked) == 1 else 'ies'}; nothing was pushed.",
+        )
+
+    progress("Opening a pull request…")
+    perm = runner(["gh", "repo", "view", REPO, "--json", "viewerPermission", "-q", ".viewerPermission"])
+    if perm.stdout.strip() in {"ADMIN", "MAINTAIN", "WRITE"}:
+        push = runner(["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"], cwd=work)
+        head = branch
+    else:
+        runner(["gh", "repo", "fork", REPO, "--clone=false"])
+        login = runner(["gh", "api", "user", "-q", ".login"]).stdout.strip()
+        push = runner(
+            ["git", "push", "--quiet", f"https://github.com/{login}/rota.git", f"HEAD:refs/heads/{branch}"],
+            cwd=work,
+        )
+        head = f"{login}:{branch}"
+    if push.returncode != 0:
+        return FixResult(False, "push failed: " + sanitize(push.stderr.strip())[:200])
+    title = runner(["git", "log", "-1", "--format=%s"], cwd=work).stdout.strip() or "rota doctor fix"
+    body = (
+        "Opened by `rota doctor`. A coding agent made this change; rota re-ran the tests and lint and checked "
+        "the diff for local identities before pushing. **Review before merging; it is never merged "
+        "automatically.**\n\nFindings:\n\n"
+        + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
+        + (f"\n\nAgent's summary:\n\n> {said[-600:]}" if said else "")
+    )
+    pr = runner(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            REPO,
+            "--base",
+            "main",
+            "--head",
+            head,
+            "--title",
+            title,
+            "--body",
+            body,
+        ]
+    )
+    if pr.returncode != 0:
+        return FixResult(False, "gh pr create failed: " + sanitize(pr.stderr.strip())[:200])
+    url = pr.stdout.strip().splitlines()[-1] if pr.stdout.strip() else None
+    return FixResult(True, "Pull request opened. Review and merge it on GitHub.", url)

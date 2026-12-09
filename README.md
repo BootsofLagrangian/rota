@@ -108,7 +108,15 @@ rota rotate --provider agy --pool 3p --apply
 rota auto --provider claude --threshold 90 --apply
 rota switch codex 2             # switch to a specific account
 rota prices                     # API rates in use and where they come from
+rota doctor                     # find what is wrong; code problems go to an agent that opens a pull request
 ```
+
+`rota doctor` checks the installation (Claude client id, rota's log, boards on an old build, agy sessions that can
+undo a switch, account status, missing Gemini quota) and prints each finding as who · what → what to do. When the
+cause is in rota's own code, it offers to let a coding agent (`claude` or `codex`) fix it on a fresh branch; rota
+then re-runs the tests and lint, checks the diff for this machine's emails and ids, and opens a pull request,
+from your fork if you cannot write to the repository. Nothing is merged automatically. `--no-fix` only reports,
+`--yes` skips the question, `--json` prints the findings for scripts.
 
 `rotate` and `auto` are dry runs without `--apply`. `auto` runs in the foreground; stop it with Ctrl+C.
 `--demo`, `--no-aftercare` and `--data-dir` work either before or after the subcommand (`rota list --demo`,

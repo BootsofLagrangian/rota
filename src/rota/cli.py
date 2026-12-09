@@ -86,6 +86,15 @@ def parser():
     add = sub.add_parser("add", parents=[common], help="register the current provider login")
     add.add_argument("provider", choices=["claude", "codex", "agy"])
     add.add_argument("--from-dir", type=Path, help="read a login from an isolated profile directory")
+    doctor = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="check this installation; hand code problems to an agent that opens a pull request",
+    )
+    doctor.add_argument("--json", action="store_true", help="print the findings as JSON and do nothing else")
+    doctor.add_argument("--no-fix", action="store_true", help="report only; never start an agent")
+    doctor.add_argument("--yes", action="store_true", help="start the agent without asking")
+    doctor.add_argument("--agent", choices=["claude", "codex"], help="which coding agent fixes code problems")
     switch = sub.add_parser("switch", parents=[common], help="switch to the given account")
     switch.add_argument("provider")
     switch.add_argument("slot")
@@ -274,6 +283,8 @@ def main(argv=None):
                     policy=policy,
                     auto=getattr(args, "auto", False),
                 ).run()
+            elif args.command == "doctor":
+                return commands.doctor(monitor, args, console)
             elif args.command == "list":
                 states = monitor.refresh()
                 if args.json:

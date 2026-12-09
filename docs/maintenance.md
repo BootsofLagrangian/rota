@@ -4,6 +4,13 @@ Use this when someone asks to **update rota**, or says it **looks wrong** (an ac
 switch that does not hold, a board that stopped refreshing). The goal is to find the first cause, fix that, and
 prove the fix. Do not just clear the symptom.
 
+**Start with `rota doctor`** (`--json` for the full findings). It runs the checks in section 2 and says who fixes
+each finding: `rota` (handled automatically), `user` (a person has to act) or `agent` (rota's code needs a change).
+For `agent` findings it offers to hand the work to `claude` or `codex` on a fresh branch in its own worktree
+(`~/.cache/rota`), re-runs the tests, lint and identity check itself, and opens a pull request. It never merges.
+When you add a row to section 2, add the matching check to `src/rota/engine/doctor.py` too, so the next person
+gets it automatically.
+
 ## 1. Rules that always apply
 
 1. **Secrets never leave the machine.** Do not print, log, paste or commit access tokens, refresh tokens, OAuth

@@ -1,7 +1,10 @@
 # Notes for coding agents
 
-- Asked to **update rota**, or told that something on the board **looks wrong**? Follow
-  [docs/maintenance.md](docs/maintenance.md): rules, symptom → cause table, where to look, fix procedure.
+- Asked to **update rota**, or told that something on the board **looks wrong**? Run `rota doctor --json` (or
+  `uv run rota doctor --json` from this checkout) first, then follow [docs/maintenance.md](docs/maintenance.md):
+  rules, symptom → cause table, where to look, fix procedure.
+- Started by `rota doctor` to fix findings? You are on a fresh branch in a worktree: fix, test, commit. Do not
+  push or open the pull request; rota does that after checking your work.
 - Writing or changing board text (labels, alerts, Pulse rows)? Follow section 6 of the same file.
 - The extension contract for providers is in [docs/providers.md](docs/providers.md); visual design in
   [docs/design.md](docs/design.md).

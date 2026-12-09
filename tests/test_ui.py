@@ -1620,8 +1620,8 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
 
 
 def test_status_label_says_what_is_wrong():
+    from rota.domain.diagnostics import status_label
     from rota.domain.models import Account
-    from rota.ui.text import status_label
 
     now = 1_000_000.0
     base = Account("claude", "1", "one@example.test", "one@example.test||False", status="unavailable")
