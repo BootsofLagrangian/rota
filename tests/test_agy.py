@@ -250,22 +250,21 @@ def _switched_to_two(backend, monkeypatch):
     return provider
 
 
-def test_pre_switch_session_writing_its_login_back_is_undone(backend, monkeypatch):
+def test_pre_switch_session_writing_its_login_back_is_followed(backend, monkeypatch):
     provider = _switched_to_two(backend, monkeypatch)
-    two = backend.manager.current_login()
     # A session of account 1 started before the switch renews its access token and writes it back.
     renewed = credential(expiry="2099-06-01T00:00:00Z", token="renewed-by-old-session")
     backend.manager.backend.write(renewed)
     state = provider.collect()
-    assert backend.manager.current_login().raw == two.raw
-    assert [a.slot for a in state.accounts if a.active] == ["2"]
-    assert load_cred(1).raw == renewed.raw  # the renewed token is kept for account 1
-    assert "#2 kept as the default login" in state.notice and "#1" in state.notice
-    assert state.switched_at is None
-    assert provider.collect().notice is None  # nothing left to undo
+    assert backend.manager.current_login().raw == renewed.raw  # rota never writes the store back
+    assert [a.slot for a in state.accounts if a.active] == ["1"]
+    assert load_cred(1).raw == renewed.raw
+    assert json.loads(paths.state_file().read_text())["switches"][-1]["slot"] == 1
+    assert "(was #2)" in state.notice and "wrote its login back" in state.notice and state.switched_at
+    assert provider.collect().notice is None  # reported once
 
 
-def test_sign_in_elsewhere_is_adopted_as_the_active_account(backend, monkeypatch):
+def test_sign_in_elsewhere_is_followed(backend, monkeypatch):
     provider = _switched_to_two(backend, monkeypatch)
     fresh = credential(expiry="2099-06-01T00:00:00Z", token="new-sign-in", refresh="new-refresh")
     backend.manager.backend.write(fresh)
@@ -273,19 +272,17 @@ def test_sign_in_elsewhere_is_adopted_as_the_active_account(backend, monkeypatch
     assert backend.manager.current_login().raw == fresh.raw
     assert [a.slot for a in state.accounts if a.active] == ["1"]
     assert load_cred(1).raw == fresh.raw
-    assert json.loads(paths.state_file().read_text())["switches"][-1]["slot"] == 1
     assert "signed in outside rota" in state.notice and state.switched_at
-    # From now on account 1's own renewals are not "write-backs" to undo.
     backend.manager.backend.write(credential(expiry="2099-07-01T00:00:00Z", refresh="new-refresh"))
     assert provider.collect().notice is None
-    assert backend.manager.current_login().identity().email == "one@example.test"
 
 
-def test_switching_to_a_written_back_login_pins_it(backend, monkeypatch):
+def test_switch_to_the_live_login_records_it(backend, monkeypatch):
     provider = _switched_to_two(backend, monkeypatch)
     back = credential(expiry="2099-06-01T00:00:00Z", token="renewed-by-old-session")
     backend.manager.backend.write(back)
     assert backend.switch("1")["reason"] == "already active"
+    assert json.loads(paths.state_file().read_text())["switches"][-1]["slot"] == 1
     state = provider.collect()
     assert state.notice is None and backend.manager.current_login().raw == back.raw
 

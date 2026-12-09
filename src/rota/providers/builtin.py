@@ -679,16 +679,14 @@ class AgyProvider:
         notice, switched_at = None, None
         outcome = getattr(self.backend, "last_reconcile", None)
         if outcome:
-            kind, acct, other, when = outcome
-            if kind == "restored":
-                who = f"#{other.slot}" if other is not None else "an older login"
-                notice = (
-                    f"#{acct.slot} kept as the default login · an agy session started before the switch "
-                    f"wrote {who} back (restart it to stop this)"
-                )
-            else:
-                notice = f"#{acct.slot} {acct.label} signed in outside rota · now tracked as active"
-                switched_at = when
+            kind, acct, prev, switched_at = outcome
+            was = f" (was #{prev.slot})" if prev is not None else ""
+            how = (
+                "an agy session started before the last switch wrote its login back"
+                if kind == "written_back"
+                else "signed in outside rota"
+            )
+            notice = f"#{acct.slot} {acct.label} is now the default login{was} · {how}"
         return ProviderState(self.id, self.title, accounts, notice=notice, switched_at=switched_at)
 
     def remove(self, slot: str, expected_key: str) -> str:

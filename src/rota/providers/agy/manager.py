@@ -94,15 +94,15 @@ class Manager:
         return acct
 
     def reconcile(self, reg: Registry) -> tuple[str, Account, Account | None] | None:
-        """Keep the default login on the account rota last switched to.
+        """Follow a default-login change made outside rota: the live login is what agy uses next.
 
-        agy sessions started before a switch keep their own login in memory and write it back to
-        the default store each time they renew their access token (about hourly), which silently
-        undoes the switch for every later agy launch. Such a write-back carries the same refresh
-        token rota already holds for that account; a deliberate sign-in elsewhere carries a new one.
-        A write-back is undone (``("restored", account put back, account that wrote)``); a new sign-in
-        becomes the account rota tracks (``("adopted", live account, previous account)``). Call before
-        :meth:`capture_active`, which would store the write-back and hide the difference.
+        Two things change it: a sign-in elsewhere, or an agy session started before the last switch,
+        which keeps its own login in memory and writes it back each time it renews its token (about
+        hourly). rota never writes the store back; it records the change as a switch so the active
+        mark, cooldown and stale-process checks follow it. Returns ``(kind, live account, previous
+        account)`` with kind ``"written_back"`` (same refresh token as the stored login) or
+        ``"signed_in"``. Call before :meth:`capture_active`, which would store the change and hide which
+        kind it was.
         """
         live = self.current_login()
         if live is None:
@@ -114,21 +114,11 @@ class Manager:
         if last is None or last[0] == acct.slot:
             return None
         stored = load_cred(acct.slot)
-        target = reg.get(last[0])
-        write_back = (
+        written_back = (
             stored is not None and bool(live.refresh_token) and live.refresh_token == stored.refresh_token
         )
-        if write_back and target is not None and not target.disabled and not target.quarantined:
-            try:
-                cred = self._freshest(target)
-            except CredentialError:
-                cred = None
-            if cred is not None and cred.identity().matches(target.email, target.sub):
-                capture(acct.slot, live)
-                self.backend.write(cred)
-                return "restored", target, acct
         record_switch(acct.slot)
-        return "adopted", acct, target
+        return ("written_back" if written_back else "signed_in"), acct, reg.get(last[0])
 
     # -- add --------------------------------------------------------------------------
 
@@ -206,7 +196,7 @@ class Manager:
         if prev and prev.slot == target.slot and not force:
             last = last_switch()
             if last is None or last[0] != target.slot:
-                record_switch(target.slot)  # pin it, or a later reconcile would undo the user's choice
+                record_switch(target.slot)
             return SwitchResult(False, prev, target, "already active")
         cred = self._freshest(target)
         if cred is None:
