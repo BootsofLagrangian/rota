@@ -227,16 +227,22 @@ class PriceBook:
         )
         if self.fetched_at:
             age = now - self.fetched_at
-            when = f"{int(age // 86400)}d ago" if age >= 86400 else f"{int(age // 3600)}h ago"
-            label = f"prices: {self.source or 'snapshot'} {when}"
+            when = (
+                f"{int(age // 86400)} days ago"
+                if age >= 172800
+                else "1 day ago"
+                if age >= 86400
+                else f"{int(age // 3600)}h ago"
+            )
+            label = f"API rates from {self.source or 'saved prices'} · fetched {when}"
             if age > STALE_AFTER:
-                label += " · stale, run `rota prices update`"
+                label += " → run rota prices update"
         else:
-            label = "prices: built-in table · `rota prices update` fetches current rates"
+            label = "Built-in API rates → run rota prices update"
         if "local" in origins:
-            label += " · local overrides"
+            label += " · includes custom rates"
         if models and "built-in" in origins and self.fetched_at:
-            label += " · some models on built-in rates"
+            label += " · some models use built-in rates"
         return label
 
 

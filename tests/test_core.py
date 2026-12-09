@@ -551,7 +551,7 @@ def test_price_book_layers_and_litellm_conversion(tmp_path):
     assert book.plan_price("claude", "Max 20x") == 180 and book.plan_price("codex", "Pro") == 200
     assert round(book.cost("claude-opus-5-5", 1_000_000, 0), 2) == 4.0
     note = book.describe(["claude-opus-5-5", "gpt-7-test"], NOW)
-    assert "LiteLLM 1d ago" in note and "local overrides" in note
+    assert "API rates from LiteLLM · fetched 1 day ago" in note and "includes custom rates" in note
 
 
 def test_ledger_requests_and_cost_split(tmp_path):

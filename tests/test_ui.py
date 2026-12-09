@@ -165,7 +165,7 @@ def test_pulse_panel_compact_mode_keeps_only_numbers_and_alerts():
     )
     full = PulsePanel.section_money(data, 80)
     small = PulsePanel.section_money(data, 50, compact=True)
-    assert len(small) == 4  # title + two provider rows + total
+    assert len(small) == 5  # title + two provider rows + total + today
     assert len(full) > len(small)  # cost split, break-even, models, price note only on a roomy panel
     assert not hasattr(PulsePanel, "section_resets")  # countdowns live on the cards
 
@@ -1009,8 +1009,8 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
         assert not app.query_one("#details").display
         assert app.query_one("#pulse", Button).has_class("-on")
         pulse_rendered = app.query_one(PulsePanel).render().plain
-        assert "today +$432" in pulse_rendered
-        assert "Tokens 1.42B" in pulse_rendered and "cache hit" in pulse_rendered
+        assert "Today · $432" in pulse_rendered
+        assert "Tokens 1.42B" in pulse_rendered and "of input from cache" in pulse_rendered
         # While PulsePanel is visible on screen, #top omits the duplicate BLACKOUT pill.
         assert "BLACKOUT" not in app.query_one("#top", Static).render().plain
 
@@ -1058,7 +1058,7 @@ def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
         ],
     )
     compact_money = "\n".join(t.plain for t in PulsePanel.section_money(data, 44, compact=True))
-    assert "today +$35" in compact_money
+    assert "Today · $35" in compact_money
     partial_days = PulsePanel.section_days(data, 50, max_rows=4)
     assert len(partial_days) == 4  # header + last 3 days ending in Today
     assert "Today" in partial_days[-1].plain and "Fri" in partial_days[1].plain
@@ -1565,7 +1565,7 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
     )
     money_txt = "\n".join(t.plain for t in PulsePanel.section_money(p_sample, 72))
     rhythm_txt = "\n".join(t.plain for t in PulsePanel.section_rhythm(p_sample, 40))
-    assert "● opus-5-5 $200  ·  ● gpt-6-astra $100" in money_txt
+    assert "Top models · ● claude-opus-5-5 $200  ·  ● gpt-6-astra $100" in money_txt
     assert "▲" in rhythm_txt and "▲ now" in rhythm_txt
 
     # Zero-balance `Credits: 0` is suppressed in compact `brief_parts`, and `Included credits` omits "left".
@@ -1637,24 +1637,137 @@ def test_status_label_says_what_is_wrong():
     assert status_label(replace(base, status="ok"), now) == "stale"
 
 
-def test_right_now_names_the_account_and_the_action():
-    from types import SimpleNamespace
+def test_pulse_alerts_name_accounts_and_actions_even_when_narrow():
+    from rota.domain.insights import Blackout, Failover, Insights, Prewarm, StopWork
+    from rota.domain.pulse import Pulse
+    from rota.ui.pulse_view import PulsePanel
+    from rota.ui.theme import ALERT_BAD, ALERT_OK, ALERT_ROUTE, ALERT_WARN
 
-    from rich.console import Console
+    now = 4242424242.0
+    data = Pulse(
+        insights=Insights(
+            stop=StopWork(
+                4242.0, 42, "5h window nearly spent", now + 3600, provider="agy", slot="2", used=99
+            ),
+            blackouts={"codex": Blackout(3600.0, 7200.0, 3600.0, 42.0)},
+            failover=Failover("agy", "claude", 42.0, -42.0, 42),
+            prewarms={"codex": Prewarm("4", "Standby", 4200.0)},
+        ),
+    )
+    for width in (38, 160):
+        lines = PulsePanel.section_now(data, width, now)
+        assert all(line.cell_len <= width for line in lines)
+        joined = " ".join(line.plain.strip() for line in lines)
+        assert "SLOW DOWN  Antigravity #2 · 5h quota 99% used → pause or run /compact" in joined
+        assert "first 5h reset" in joined
+        assert "All providers · ~4,242 tokens read per output token in 30 min" in joined
+        assert "BLACKOUT  Codex · 5h quota may run out in 1h00m even with account switches → pause" in joined
+        assert (
+            "SHIFT WORK  Antigravity · quota use 42 percentage points above an even pace → use Claude"
+            in joined
+        )
+        assert "for about 42m" in joined and "Claude · 42 percentage points below an even pace" in joined
+        assert "PRE-WARM  Codex #4 · 5h window hasn't started → send one request now" in joined
+        for tag, style in (
+            ("SLOW DOWN", ALERT_BAD),
+            ("BLACKOUT", ALERT_WARN),
+            ("SHIFT WORK", ALERT_ROUTE),
+            ("PRE-WARM", ALERT_OK),
+        ):
+            assert any(
+                span.style == style for span in next(line for line in lines if tag in line.plain).spans
+            )
+    data.insights.stop = StopWork(float("inf"), 42, "late-night loop", None)
+    joined = "\n".join(line.plain for line in PulsePanel.section_now(data, 100, now))
+    assert "All providers · little output overnight" in joined
+    assert "tokens read with no output in 30 min" in joined
+    assert PulsePanel.section_now(Pulse(insights=Insights()), 100, now) == []
 
-    from rota.domain.insights import Failover, Insights, StopWork
+
+def test_pulse_history_explains_quota_and_api_cost_units():
+    from rota.domain.pulse import Pulse, ValueRow
     from rota.ui.pulse_view import PulsePanel
 
-    now = time.time()
-    ins = Insights(
-        stop=StopWork(255.0, 20, "5h window nearly spent", now + 3600, provider="agy", slot="2", used=99.0),
-        failover=Failover("agy", "claude", 23.0, -67.0, None),
+    data = Pulse(
+        hourly=[4242.0] + [0.0] * 23,
+        daily=[("Tue", 4200.0), ("Today", 42.0)],
+        values=[ValueRow("agy", "4", "Standby", "Pro", 42, 100, 42)],
     )
-    console = Console(width=200, color_system=None)
-    with console.capture() as cap:
-        for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now, compact=True):
-            console.print(line)
-    text = cap.get()
-    assert "SLOW DOWN  Antigravity #2 5h window at 99%" in text and "pause or /compact" in text
-    assert "Antigravity 23 pt ahead of its pace, Claude 67 pt behind → use Claude" in text
-    assert "STOP?" not in text and "ROUTE" not in text
+    money = PulsePanel.section_money(data, 38, compact=True)
+    assert money[0].plain == "Plan cost scaled by quota used"
+    assert "Antigravity · $42 of $100/mo" in money[1].plain
+    assert "API cost needs local token records" in money[-1].plain
+    rhythm = PulsePanel.section_rhythm(data, 38)
+    assert "5h quotas used by local hour · 7 days" in rhythm[0].plain
+    assert any("42.42 full 5h quotas in 7 days" in line.plain for line in rhythm)
+    daily = PulsePanel.section_days(data, 38)
+    assert "5h quotas used per day" in daily[0].plain
+    assert daily[-1].plain.startswith("Today · 0.42")
+    data.daily_cost = [("Today", 4242.0)]
+    data.daily_split = [("Today", 4200.0, 42.0)]
+    data.hourly_cost = [4242.0] + [0.0] * 23
+    assert "API cost by local hour" in PulsePanel.section_rhythm(data, 38)[0].plain
+    daily = PulsePanel.section_days(data, 48)
+    assert "API cost per day" in daily[0].plain
+    assert daily[-1].plain.startswith("Today · $4,242 · $4,200 other tokens")
+
+
+def test_pulse_recent_usage_explains_cache_and_quota_cost():
+    from rota.domain.insights import Insights, Leverage, Session
+    from rota.domain.pulse import Pulse
+    from rota.ui.pulse_view import PulsePanel
+
+    data = Pulse(
+        insights=Insights(
+            leverages={
+                "claude": Leverage("claude", 42.0, 10.0, 4.2, 0.42, 0.84, True),
+                "codex": Leverage("codex", 42.0, None, None, None, None, False),
+            },
+            sessions={
+                "claude": Session("claude", "claude-opus-5-5", 42000, 120, 2520, 0.42),
+                "codex": Session("codex", "gpt-6-astra", 4242, 420, 0, 0),
+            },
+        ),
+    )
+    text = "\n".join(line.plain for line in PulsePanel.section_recent(data, 140))
+    assert "Recent usage" in text
+    assert "Claude · $4.2 at API rates per 1% of quota used · last 30 min" in text
+    assert "Codex · $42 at API rates · last 30 min" in text
+    assert "42% of input from cache in last 30 min · down from 84% in prior 30 min" in text
+    assert "last reply 2m ago · cache likely expires in 42m · /compact may cut input ~42%" in text
+    assert "cache likely expired, next reply may cost more" in text
+
+
+def test_pulse_keeps_complete_alerts_and_equal_bar_scales_when_space_is_short():
+    from rota.domain.insights import Blackout, Failover, Insights, Prewarm, StopWork
+    from rota.domain.pulse import Pulse
+    from rota.ui.pulse_view import PulsePanel, _stack_pulse_blocks
+
+    now = 4242424242.0
+    data = Pulse(
+        api_cost={"claude": 4242.0, "codex": 4242.0, "agy": 4242.0},
+        daily_cost=[("Tue", 4242.0), ("Today", 4242.0)],
+        insights=Insights(
+            stop=StopWork(4242.0, 42, "late-night loop", None),
+            blackouts={"codex": Blackout(3600.0, 7200.0, 3600.0, 42.0)},
+            failover=Failover("agy", "claude", 42.0, -42.0, 42),
+            prewarms={"codex": Prewarm("4", "Standby", 4200.0)},
+        ),
+    )
+    alerts = PulsePanel.section_now(data, 48, now, max_rows=9)
+    joined = " ".join(line.plain.strip() for line in alerts)
+    assert "→ pause or run /compact" in joined
+    assert "→ use Claude" in joined
+    assert "PRE-WARM" not in joined or "→ send one request now" in joined
+    assert "tokens read per output token" not in joined
+    providers = PulsePanel.section_money(data, 34, compact=True)[1:4]
+    days = PulsePanel.section_days(data, 34)[1:]
+    for rows in (providers, days):
+        counts = {row.plain.count("━") + row.plain.count("╍") for row in rows}
+        assert len(counts) == 1 and counts != {0}
+    data.insights = Insights(failover=data.insights.failover)
+    blocks = [("alerts", None), ("money", PulsePanel.section_money(data, 34, compact=True))]
+    lines = _stack_pulse_blocks(blocks, data, 34, 13, now)
+    joined = " ".join(line.plain.strip() for line in lines)
+    assert "→ use Claude" in joined and "Today · $0.0" in joined
+    assert "below an even pace" not in joined

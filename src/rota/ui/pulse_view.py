@@ -1,29 +1,30 @@
-"""The Pulse panel: spend, plan value, live rate, weekly rhythm and daily history."""
+"""The Pulse panel: estimated API cost, quota use, alerts and recent activity."""
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 
+from rich import get_console
 from rich.text import Text
 from textual.widget import Widget
 
 from .cards import join_lines
-from .text import ago, bar, countdown, fit, model_provider, money, provider_color, split_bar, tok_count
+from .text import ago, countdown, fit, model_provider, money, provider_color, split_bar, tok_count
 from .theme import (
     ALERT_BAD,
     ALERT_OK,
     ALERT_ROUTE,
     ALERT_WARN,
-    BAD,
     BLOCKS,
     FAMILY_DIM,
     FG,
     LINE,
     MUTED,
-    OK,
     OK_BAR,
     PANEL,
+    PROVIDER_TITLES,
     PULSE_GOLD,
     SOFT,
     TRACK,
@@ -31,14 +32,23 @@ from .theme import (
 )
 
 
-def _stack_pulse_blocks(blocks, data, width: int, height: int) -> list[Text]:
+def _stack_pulse_blocks(blocks, data, width: int, height: int, now: float) -> list[Text]:
     lines: list[Text] = []
     for kind, block in blocks:
         room = height - len(lines) - (1 if lines else 0)
         if room <= 0:
             break
+        if kind == "alerts":
+            compact_money_rows = len(PulsePanel.section_money(data, width, compact=True))
+            block = PulsePanel.section_now(
+                data, width, now, max_rows=room, reserve_rows=compact_money_rows + 1
+            )
         if kind == "days":
             block = PulsePanel.section_days(data, width, max_rows=room)
+        if kind == "money" and len(block) > room:
+            block = PulsePanel.section_money(data, width, compact=True)
+        if kind == "recent":
+            block = block[:room] if room >= 2 else []
         if not block or len(block) > room:
             continue
         if lines:
@@ -50,8 +60,7 @@ def _stack_pulse_blocks(blocks, data, width: int, height: int) -> list[Text]:
 class PulsePanel(Widget):
     """What the month would have cost at API rates, alerts that need a decision now, burn rhythm, per-day totals.
 
-    Reset countdowns live on the cards, so they are not repeated here. A small panel (narrow or short) keeps
-    only the numbers and the alerts: no cost split, break-even, model list, leverage or session rows."""
+    A narrow or short panel leaves out the detailed cost and recent usage rows."""
 
     DEFAULT_CSS = f"""
     PulsePanel {{ height: auto; padding: 0 1; background: {PANEL}; border: round {LINE};
@@ -73,7 +82,7 @@ class PulsePanel(Widget):
         width = max(20, self.content_size.width or 40)
         height = max(3, self.content_size.height or 20)
         if data is None:
-            return Text("Collecting…", style=MUTED)
+            return Text("Loading usage…", style=MUTED)
         now = time.time()
         if full_view and width >= 88 and height >= 10:
             left_w = max(44, (width - 3) * 56 // 100)
@@ -81,12 +90,14 @@ class PulsePanel(Widget):
             compact_left = left_w < 48 or height < 14
             left_lines = _stack_pulse_blocks(
                 [
+                    ("alerts", None),
                     ("money", self.section_money(data, left_w, compact_left)),
-                    ("now", self.section_now(data, left_w, now, compact_left)),
+                    ("recent", [] if compact_left else self.section_recent(data, left_w)),
                 ],
                 data,
                 left_w,
                 height,
+                now,
             )
             right_lines = _stack_pulse_blocks(
                 [
@@ -96,6 +107,7 @@ class PulsePanel(Widget):
                 data,
                 right_w,
                 height,
+                now,
             )
             rows = max(len(left_lines), len(right_lines))
             combined = []
@@ -108,60 +120,69 @@ class PulsePanel(Widget):
         compact = width < 48 or height < 14
         lines = _stack_pulse_blocks(
             [
+                ("alerts", None),
                 ("money", self.section_money(data, width, compact)),
-                ("now", self.section_now(data, width, now, compact)),
                 ("rhythm", self.section_rhythm(data, width)),
+                ("recent", [] if compact else self.section_recent(data, width)),
                 ("days", None),
             ],
             data,
             width,
             height,
+            now,
         )
         return join_lines(lines)
 
     @staticmethod
     def section_money(data, width, compact=False):
-        titles = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
+        titles = PROVIDER_TITLES
         if not data.api_cost:
             return PulsePanel.section_plan_value(data, width, titles)
-        lines = [Text(f"{data.month_label or 'This month'} · billed as API it would be", style=f"bold {FG}")]
+        lines = [Text(f"Estimated API cost · {data.month_label or 'this month'}", style=f"bold {FG}")]
         peak = max(data.api_cost.values()) or 1
         providers = [p for p in titles if p in data.api_cost or data.paid(p)] + [
             p for p in data.api_cost if p not in titles
         ]
+        provider_rows = []
         for provider in providers:
-            label = fit(Text(f"● {titles.get(provider, provider)}", style=provider_color(provider)), 13)
+            label = Text(f"● {titles.get(provider, provider)} · ", style=provider_color(provider))
             cost = data.api_cost.get(provider)
             paid = data.paid(provider)
             if cost is None:
-                line = label + Text(" n/a · no local token log", style=MUTED)
-                lines.append(fit(line, width))
+                provider_rows.append((label + Text("no token records", style=MUTED), provider, cost))
                 continue
-            amount = Text(f"{money(cost):>6}", style=f"bold {FG}")
+            amount = Text(money(cost), style=f"bold {FG}")
             if paid:
                 ratio = cost / paid
-                amount.append(f"  vs {money(paid)}/mo", style=MUTED)
-                amount.append(f"  {ratio:.1f}×", style=f"bold {OK}" if ratio >= 1 else WARN)
-            bar_width = max(4, min(16, width - 13 - 1 - amount.cell_len - 2))
-            chart = split_bar(
-                cost,
-                data.gen_cost.get(provider, 0.0),
-                peak,
-                bar_width,
-                provider_color(provider),
-                dim_color=FAMILY_DIM.get(provider),
-            )
-            lines.append(fit(label + Text(" ") + chart + Text("  ") + amount, width))
-        total = Text("≈ ", style=MUTED)
-        total.append(money(data.api_total), style=f"bold {FG}")
+                amount.append(f" vs {money(paid)}/mo · {ratio:.1f}×", style=MUTED)
+            provider_rows.append((label + amount, provider, cost))
+        label_width = max(line.cell_len for line, _, cost in provider_rows if cost is not None)
+        bar_width = min(16, width - label_width - 2)
+        for line, provider, cost in provider_rows:
+            if cost is not None and bar_width >= 4:
+                line.append(" " * (label_width - line.cell_len + 2))
+                line.append_text(
+                    split_bar(
+                        cost,
+                        data.gen_cost.get(provider, 0.0),
+                        peak,
+                        bar_width,
+                        provider_color(provider),
+                        dim_color=FAMILY_DIM.get(provider),
+                    )
+                )
+            lines.append(fit(line, width))
+        total = Text(f"Total · {money(data.api_total)}", style=f"bold {FG}")
         if data.plan_total:
-            total.append(f" vs {money(data.plan_total)}/mo paid · ", style=MUTED)
-            total.append(f"{data.api_total / data.plan_total:.1f}×", style=f"bold {OK}")
-        total.append(" · today ", style=MUTED)
-        total.append(f"+{money(data.today_cost)}", style=f"bold {OK}" if data.today_cost > 0 else SOFT)
-        if not compact and data.month_elapsed < 0.97:
-            total.append(f" · month pace {money(data.projected)}", style=MUTED)
+            total.append(
+                f" vs {money(data.plan_total)}/mo plans · {data.api_total / data.plan_total:.1f}×",
+                style=MUTED,
+            )
         lines.append(fit(total, width))
+        today = Text(f"Today · {money(data.today_cost)}", style=MUTED)
+        if not compact and data.month_elapsed < 0.97:
+            today.append(f" · month-end estimate {money(data.projected)}")
+        lines.append(fit(today, width))
         if compact:
             return lines
         tokens_map = getattr(data, "tokens", None) or {}
@@ -178,43 +199,38 @@ class PulsePanel(Widget):
                 tline.append(tok_count(all_tok), style=f"bold {FG}")
                 if ctx_tok > 0:
                     hit = cread / ctx_tok * 100
-                    tline.append(" · cache hit ", style=MUTED)
-                    tline.append(f"{hit:.0f}%", style=OK if hit >= 70 else SOFT)
-                tline.append(" · out ", style=MUTED)
+                    tline.append(f" · {hit:.0f}% of input from cache", style=MUTED)
+                tline.append(" · output ", style=MUTED)
                 tline.append(tok_count(out_tok), style=SOFT)
                 lines.append(fit(tline, width))
         gen, cache = sum(data.gen_cost.values()), sum(data.cache_cost.values())
         if gen or cache:
-            mix = Text("━ generation ", style=SOFT)
+            mix = Text("━ other tokens ", style=SOFT)
             mix.append(money(gen), style=FG)
-            mix.append("   ╍ cache reads ", style=MUTED)
+            mix.append(" · ╍ cached input ", style=MUTED)
             mix.append(money(cache), style=SOFT)
             lines.append(fit(mix, width))
         if data.break_even is not None and data.plan_total:
-            be = Text("Break-even ", style=MUTED)
-            be.append(f"{datetime.fromtimestamp(data.break_even):%b %d %H:%M}", style=f"bold {OK}")
-            be.append(" · since then ", style=MUTED)
-            be.append(f"+{money(data.api_total - data.plan_total)}", style=f"bold {OK}")
+            when = datetime.fromtimestamp(data.break_even)
+            be = Text(f"API cost matched plans · {when:%b %d %H:%M}", style=MUTED)
+            be.append(f" · {money(data.api_total - data.plan_total)} above plans now")
             lines.append(fit(be, width))
-        elif data.plan_total and data.api_total:
+        elif data.plan_total > data.api_total > 0:
             remaining = data.plan_total - data.api_total
             pace = data.api_total / max(1e-6, data.month_elapsed) / 30.4  # USD per day
-            be = Text("Break-even ", style=MUTED)
-            be.append(f"{money(remaining)} to go", style=WARN)
-            if pace > 0:
-                be.append(f" · ≈ {remaining / pace:.1f} days at this pace", style=MUTED)
+            be = Text(f"{money(remaining)} until API cost matches plans", style=MUTED)
+            be.append(f" · about {remaining / pace:.1f} days at this rate")
             lines.append(fit(be, width))
         if data.by_model and width >= 40:
             top = sorted(data.by_model.items(), key=lambda kv: -kv[1])[:3]
-            detail = Text()
+            detail = Text("Top models · ", style=MUTED)
             for idx_m, (m, c) in enumerate(top):
                 if idx_m:
                     detail.append("  ·  ", style=MUTED)
                 mp = model_provider(m)
                 if mp:
                     detail.append("● ", style=provider_color(mp))
-                short_m = m.replace("claude-", "").replace("gemini-", "gem-")
-                detail.append(f"{short_m} ", style=SOFT)
+                detail.append(f"{m} ", style=SOFT)
                 detail.append(money(c), style=FG)
             lines.append(fit(detail, width))
         if data.price_note:
@@ -223,7 +239,7 @@ class PulsePanel(Widget):
 
     @staticmethod
     def section_plan_value(data, width, titles):
-        lines = [Text("Subscriptions this month", style=f"bold {FG}")]
+        lines = [Text("Plan cost scaled by quota used", style=f"bold {FG}")]
         per_provider = {}
         for row in data.values:
             if row.plan_value is None:
@@ -231,119 +247,145 @@ class PulsePanel(Widget):
             spent, total = per_provider.get(row.provider, (0.0, 0.0))
             per_provider[row.provider] = (spent + (row.spent or 0.0), total + row.plan_value)
         if not per_provider:
-            lines.append(Text("No plan prices known for these accounts (see pulse.PRICES)", style=MUTED))
+            lines.append(fit(Text("Plan prices unavailable", style=MUTED), width))
             return lines
+        provider_rows = []
         for provider, (spent, total) in per_provider.items():
-            label = fit(Text(f"● {titles.get(provider, provider)}", style=provider_color(provider)), 13)
-            amount = Text(f"{money(spent)} / {money(total)}", style=SOFT)
-            bar_width = max(4, min(24, width - 13 - 1 - 2 - amount.cell_len))
-            line = (
-                label + Text(" ") + bar(spent / total * 100 if total else 0, bar_width) + Text("  ") + amount
-            )
+            label = Text(f"● {titles.get(provider, provider)} · ", style=provider_color(provider))
+            amount = Text(f"{money(spent)} of {money(total)}/mo", style=MUTED)
+            provider_rows.append((label + amount, spent, total))
+        label_width = max(line.cell_len for line, _, _ in provider_rows)
+        bar_width = min(24, width - label_width - 2)
+        for line, spent, total in provider_rows:
+            if bar_width >= 4:
+                line.append(" " * (label_width - line.cell_len + 2))
+                line.append_text(split_bar(spent, spent, total or 1, bar_width, MUTED))
             lines.append(fit(line, width))
-        lines.append(fit(Text("Indexing local transcripts for API-equivalent cost…", style=MUTED), width))
+        lines.append(fit(Text("API cost needs local token records", style=MUTED), width))
         return lines
 
     @staticmethod
-    def section_now(data, width, now, compact=False):
-        """What needs a decision now, one plain sentence each: whose account, what is happening, what to do.
-
-        Absent when nothing fired. The cost and session rows (quota value, prompt cache) only appear on a
-        roomy panel."""
+    def section_now(data, width, now, *, max_rows=None, reserve_rows=0):
         ins = data.insights
         if ins is None:
             return []
-        titles = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
-        name = lambda p: titles.get(p, p)  # noqa: E731
-        clock = lambda at: f"{datetime.fromtimestamp(at):%H:%M}"  # noqa: E731
-        rows: list[Text] = []
+
+        def clock(at):
+            return f"{datetime.fromtimestamp(at):%H:%M}"
+
+        def name(provider):
+            return PROVIDER_TITLES.get(provider, provider)
+
+        alerts: list[Text] = []
+        evidence: list[Text] = []
         if ins.stop is not None:
             st = ins.stop
-            t = Text(" SLOW DOWN ", style=ALERT_BAD)
+            t = Text(" SLOW DOWN ", style=MUTED)
+            t.stylize(ALERT_BAD)
             if st.provider:
                 t.append(f" {name(st.provider)} #{st.slot}", style=provider_color(st.provider))
-                t.append(
-                    f" 5h window at {st.used:.0f}%" if st.used is not None else " 5h window nearly spent"
-                )
+                t.append(f" · 5h quota {st.used:.0f}% used" if st.used is not None else " · 5h quota low")
             else:
-                t.append(" late-night loop", style=SOFT)
-            t.append(
-                f" · last 30 min read ~{st.ratio:,.0f} context tokens per token written → pause or /compact",
-                style=SOFT,
-            )
+                t.append(" All providers · little output overnight")
+            t.append(" → pause or run /compact")
             if st.recover_at:
-                t.append(f" · 5h resets {clock(st.recover_at)}", style=MUTED)
-            rows.append(t)
+                t.append(f" · first 5h reset {clock(st.recover_at)}")
+            alerts.append(t)
+            ratio = (
+                f"~{st.ratio:,.0f} tokens read per output token"
+                if math.isfinite(st.ratio)
+                else "tokens read with no output"
+            )
+            evidence.append(Text(f"All providers · {ratio} in 30 min", style=MUTED))
         for provider, bo in ins.blackouts.items():
             if bo.gap_s > 0 and bo.first_reset_s is not None:
-                t = Text(" BLACKOUT ", style=ALERT_WARN)
+                t = Text(" BLACKOUT ", style=MUTED)
+                t.stylize(ALERT_WARN)
                 t.append(f" {name(provider)}", style=provider_color(provider))
-                t.append(f" every account runs out in {countdown(bo.runway_s)}", style=SOFT)
-                t.append(
-                    f" · nothing usable {clock(now + bo.runway_s)}–{clock(now + bo.first_reset_s)} "
-                    f"({countdown(bo.gap_s)})",
-                    style=WARN,
-                )
-                rows.append(t)
+                t.append(f" · 5h quota may run out in {countdown(bo.runway_s)}")
+                start, end = clock(now + bo.runway_s), clock(now + bo.first_reset_s)
+                t.append(f" even with account switches → pause {start}–{end} ({countdown(bo.gap_s)})")
+                alerts.append(t)
         if ins.failover is not None:
             f = ins.failover
-            t = Text(" SHIFT WORK ", style=ALERT_ROUTE)
+            t = Text(" SHIFT WORK ", style=MUTED)
+            t.stylize(ALERT_ROUTE)
             t.append(f" {name(f.hot)}", style=provider_color(f.hot))
-            t.append(f" {f.hot_dev:.0f} pt ahead of its pace, ", style=SOFT)
-            t.append(name(f.cool), style=provider_color(f.cool))
-            behind = f"{-f.cool_dev:.0f} pt behind" if f.cool_dev < 0 else f"{f.cool_dev:.0f} pt ahead"
-            t.append(f" {behind} → use {name(f.cool)}", style=SOFT)
-            if f.minutes:
-                t.append(f" for ~{countdown(f.minutes * 60)}", style=MUTED)
-            rows.append(t)
-        for provider, pw in ins.prewarms.items():
-            t = Text(" PRE-WARM ", style=ALERT_OK)
-            t.append(f" {name(provider)}", style=provider_color(provider))
             t.append(
-                f" active account runs out in {countdown(pw.active_exhaust_s)} → send one request on "
-                f"#{pw.slot} now so its 5h window is already counting down",
-                style=SOFT,
+                f" · quota use {f.hot_dev:.0f} percentage points above an even pace → use {name(f.cool)}"
             )
-            rows.append(t)
-        if not compact:
-            for provider, lev in ins.leverages.items():
-                t = Text(f"{name(provider)}", style=provider_color(provider))
-                t.append(" last 30 min: ", style=MUTED)
-                if lev.per_point is not None:
-                    t.append(f"{money(lev.per_point)} of API-equivalent work per 1% of quota", style=SOFT)
-                else:
-                    t.append(f"{money(lev.cost_30m)} of API-equivalent work", style=SOFT)
-                if lev.hit_30m is not None:
-                    t.append(
-                        f" · prompt cache hit {lev.hit_30m * 100:.0f}%", style=BAD if lev.cold else MUTED
-                    )
-                    if lev.cold and lev.hit_60m is not None:
-                        t.append(f" (was {lev.hit_60m * 100:.0f}%): the context went cold", style=BAD)
-                rows.append(t)
-            for provider, ses in ins.sessions.items():
-                if ses.last_call_s > 3600:
-                    continue
-                t = Text(f"{name(provider)}", style=provider_color(provider))
-                t.append(f" session: {ses.context_tokens / 1000:,.0f}k-token context", style=SOFT)
-                t.append(f" · last reply {ago(ses.last_call_s)}", style=MUTED)
-                if ses.ttl_left_s > 0:
-                    t.append(f" · cache warm {countdown(ses.ttl_left_s)} more", style=OK)
-                else:
-                    t.append(" · cache expired: the next reply pays for the whole context", style=WARN)
-                if ses.compact_saving > 0.3:
-                    t.append(f" · /compact cuts ~{ses.compact_saving * 100:.0f}% per reply", style=MUTED)
-                rows.append(t)
-        if not rows:
+            if f.minutes:
+                t.append(f" · for about {countdown(f.minutes * 60)}")
+            alerts.append(t)
+            t = Text(name(f.cool), style=provider_color(f.cool))
+            if f.cool_dev < 0:
+                t.append(f" · {-f.cool_dev:.0f} percentage points below an even pace", style=MUTED)
+            else:
+                t.append(" · quota use on pace", style=MUTED)
+            evidence.append(t)
+        for provider, pw in ins.prewarms.items():
+            t = Text(" PRE-WARM ", style=MUTED)
+            t.stylize(ALERT_OK)
+            t.append(f" {name(provider)} #{pw.slot}", style=provider_color(provider))
+            t.append(" · 5h window hasn't started → send one request now")
+            t.append(f" · active account runs out in about {countdown(pw.active_exhaust_s)}")
+            alerts.append(t)
+        if not alerts:
             return []
-        return [Text("Right now · needs attention", style=f"bold {FG}")] + [fit(r, width) for r in rows[:6]]
+        rows = [Text("Alerts", style=f"bold {FG}")]
+        for index, message in enumerate((*alerts, *evidence)):
+            wrapped = message.wrap(get_console(), width, overflow="fold")
+            reserve = reserve_rows if index >= len(alerts) else 0
+            if max_rows is not None and len(rows) + len(wrapped) + reserve > max_rows:
+                break
+            rows.extend(wrapped)
+        return rows if len(rows) > 1 else []
+
+    @staticmethod
+    def section_recent(data, width):
+        ins = data.insights
+        if ins is None:
+            return []
+        status: list[Text] = []
+        for provider, lev in ins.leverages.items():
+            t = Text(PROVIDER_TITLES.get(provider, provider), style=provider_color(provider))
+            if lev.per_point is not None:
+                t.append(f" · {money(lev.per_point)} at API rates per 1% of quota used", style=MUTED)
+            else:
+                t.append(f" · {money(lev.cost_30m)} at API rates", style=MUTED)
+            t.append(" · last 30 min", style=MUTED)
+            status.append(t)
+            if lev.hit_30m is not None:
+                t = Text(PROVIDER_TITLES.get(provider, provider), style=provider_color(provider))
+                t.append(f" · {lev.hit_30m:.0%} of input from cache in last 30 min", style=MUTED)
+                if lev.cold and lev.hit_60m is not None:
+                    t.append(f" · down from {lev.hit_60m:.0%} in prior 30 min", style=MUTED)
+                status.append(t)
+        for provider, ses in ins.sessions.items():
+            if ses.last_call_s > 3600:
+                continue
+            t = Text(PROVIDER_TITLES.get(provider, provider), style=provider_color(provider))
+            t.append(f" · {tok_count(ses.context_tokens)} input tokens", style=MUTED)
+            t.append(f" · last reply {ago(ses.last_call_s)}", style=MUTED)
+            if ses.ttl_left_s > 0:
+                t.append(f" · cache likely expires in {countdown(ses.ttl_left_s)}", style=MUTED)
+            else:
+                t.append(" · cache likely expired, next reply may cost more", style=MUTED)
+            if ses.compact_saving > 0.3:
+                t.append(f" · /compact may cut input ~{ses.compact_saving:.0%}", style=MUTED)
+            status.append(t)
+        if not status:
+            return []
+        return [Text("Recent usage", style=f"bold {FG}"), *(fit(row, width) for row in status)]
 
     @staticmethod
     def section_rhythm(data, width):
         use_cost = any(data.hourly_cost)
         values = data.hourly_cost if use_cost else data.hourly
-        lines = [Text("Last 7 days · when you burn it, by local hour", style=f"bold {FG}")]
+        metric = "API cost" if use_cost else "5h quotas used"
+        lines = [fit(Text(f"{metric} by local hour · 7 days", style=f"bold {FG}"), width)]
         if not any(values):
-            lines.append(Text("No usage observed yet", style=MUTED))
+            lines.append(Text("No usage recorded yet", style=MUTED))
             return lines
         cells = 24 if width >= 26 else 12
         series = values if cells == 24 else [values[2 * i] + values[2 * i + 1] for i in range(12)]
@@ -372,9 +414,9 @@ class PulsePanel(Widget):
         cur_hour = datetime.now().hour
         cur_cell = min(cells - 1, cur_hour if cells == 24 else cur_hour // 2)
         ticks = (
-            ((0, "0h"), (6, "6h"), (12, "12h"), (18, "18h"), (22, "23h"))
+            ((0, "00"), (6, "06"), (12, "12"), (18, "18"), (22, "23"))
             if cells == 24
-            else ((0, "0h"), (3, "6h"), (6, "12h"), (9, "18h"))
+            else ((0, "00"), (3, "06"), (6, "12"), (9, "18"))
         )
         axis_buf = [" "] * max(cells, 25 if cells == 24 else 12)
         for pos, lbl in ticks:
@@ -387,12 +429,21 @@ class PulsePanel(Widget):
         for ch in axis_buf:
             axis.append(ch, style=PULSE_GOLD if ch == "▲" else MUTED)
         lines.append(fit(axis, width))
-        caption = Text(f"peak {peak_hour:02d}–{(peak_hour + 1) % 24:02d}h", style=PULSE_GOLD)
+        caption = Text(f"Busiest hour {peak_hour:02d}:00", style=PULSE_GOLD)
         if use_cost:
-            caption.append(f" · {money(values[peak_hour])} in 7d · ▲ now", style=MUTED)
+            caption.append(f" · {money(values[peak_hour])} · ▲ now", style=MUTED)
         else:
-            points = f"{data.total_points:,.1f}" if data.total_points < 10 else f"{data.total_points:,.0f}"
-            caption.append(f" · {points} pt in 7d · ▲ now", style=MUTED)
+            lines.append(
+                fit(
+                    Text(
+                        f"{data.total_points / 100:,.3f}".rstrip("0").rstrip(".")
+                        + " full 5h quotas in 7 days",
+                        style=MUTED,
+                    ),
+                    width,
+                )
+            )
+            caption.append(" · ▲ now", style=MUTED)
         lines.append(fit(caption, width))
         return lines
 
@@ -410,37 +461,35 @@ class PulsePanel(Widget):
         )
         lines = [
             Text(
-                f"{span_label} · API $ per day" if use_cost else f"{span_label} · quota points per day",
+                f"API cost per day · {span_label}" if use_cost else f"5h quotas used per day · {span_label}",
                 style=f"bold {FG}",
             )
         ]
         peak = max((v for _, v in series), default=0) or 1
         splits = {label: (gen, cache) for label, gen, cache in data.daily_split} if use_cost else {}
         show_gen = use_cost and width >= 44
-        bar_width = max(4, min(24, width - 5 - 1 - 1 - 7 - (10 if show_gen else 0)))
+        day_rows = []
         for label, value in shown_series:
             is_today = label == "Today"
-            line = fit(Text(label, style=f"bold {PULSE_GOLD}" if is_today else MUTED), 5)
-            line.append(" ")
-            colour = PULSE_GOLD if is_today else "#9aa5b8"
-            dim_c = "#785c22" if is_today else "#484c54"
-            if use_cost:
-                line.append_text(
-                    split_bar(
-                        value, splits.get(label, (value, 0.0))[0], peak, bar_width, colour, dim_color=dim_c
-                    )
-                )
-            else:
-                fill = round(value / peak * bar_width)
-                line.append("━" * fill, style=colour)
-                line.append("┄" * (bar_width - fill), style=TRACK)
-            line.append(
-                f" {money(value) if use_cost else f'{value:4.0f}':>7}",
-                style=f"bold {FG}" if is_today else MUTED,
-            )
-            if show_gen:
-                line.append(
-                    f"  gen {money(splits.get(label, (0.0, 0.0))[0])}", style=SOFT if is_today else MUTED
-                )
+            line = Text(label, style=f"bold {PULSE_GOLD}" if is_today else MUTED)
+            amount = money(value) if use_cost else f"{value / 100:,.2f}"
+            line.append(f" · {amount}", style=f"bold {FG}" if is_today else MUTED)
+            gen = splits.get(label, (value, 0.0))[0]
+            if show_gen and label in splits:
+                line.append(f" · {money(gen)} other tokens", style=MUTED)
+            day_rows.append((line, value, gen, is_today))
+        label_width = max((line.cell_len for line, _, _, _ in day_rows), default=0)
+        bar_width = min(24, width - label_width - 2)
+        for line, value, gen, is_today in day_rows:
+            if bar_width >= 4:
+                line.append(" " * (label_width - line.cell_len + 2))
+                colour = PULSE_GOLD if is_today else "#9aa5b8"
+                if use_cost:
+                    dim_c = "#785c22" if is_today else "#484c54"
+                    line.append_text(split_bar(value, gen, peak, bar_width, colour, dim_color=dim_c))
+                else:
+                    fill = round(value / peak * bar_width)
+                    line.append("━" * fill, style=colour)
+                    line.append("┄" * (bar_width - fill), style=TRACK)
             lines.append(fit(line, width))
         return lines
