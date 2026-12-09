@@ -348,7 +348,9 @@ async def test_inspect_failed_account_and_remove_confirmation_on_tiny_terminal(t
         await pilot.pause()
         assert isinstance(app.screen, AccountInfoDialog)
         body = str(app.screen.query_one("#account-info-body", Static).render())
-        assert "relogin_required" in body and "Login expired" in body and "Saved access token" in body
+        assert (
+            "Usage status: sign in again" in body and "Login expired" in body and "Saved access token" in body
+        )
         assert app.screen.query_one("#account-info").region.height <= 20
         await pilot.press("escape")
         await pilot.press("d")
@@ -1615,3 +1617,44 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
     c3 = header_line(peers[2], 48, "compact", now, peers).plain
     assert " Pro+ " in c2 and "⟲ 2" in c2 and "¤ 0" not in c2
     assert " Edu " in c3 and "◈ 3,421" in c3
+
+
+def test_status_label_says_what_is_wrong():
+    from rota.domain.models import Account
+    from rota.ui.text import status_label
+
+    now = 1_000_000.0
+    base = Account("claude", "1", "one@example.test", "one@example.test||False", status="unavailable")
+    assert (
+        status_label(replace(base, error="http-429", retry_at=now + 42 * 60), now)
+        == "backing off · retry 42m"
+    )
+    assert status_label(replace(base, error="http-429", retry_at=now - 5), now) == "rate limited · retrying"
+    assert status_label(replace(base, error="http-401"), now) == "login expired"
+    assert status_label(replace(base, status="token_expired"), now) == "login expired"
+    assert status_label(replace(base, status="relogin_required"), now) == "sign in again"
+    assert status_label(replace(base, error="timeout", retry_at=now + 90), now) == "lookup failed · retry 1m"
+    assert status_label(replace(base, status="ok"), now) == "stale"
+
+
+def test_right_now_names_the_account_and_the_action():
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from rota.domain.insights import Failover, Insights, StopWork
+    from rota.ui.pulse_view import PulsePanel
+
+    now = time.time()
+    ins = Insights(
+        stop=StopWork(255.0, 20, "5h window nearly spent", now + 3600, provider="agy", slot="2", used=99.0),
+        failover=Failover("agy", "claude", 23.0, -67.0, None),
+    )
+    console = Console(width=200, color_system=None)
+    with console.capture() as cap:
+        for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now, compact=True):
+            console.print(line)
+    text = cap.get()
+    assert "SLOW DOWN  Antigravity #2 5h window at 99%" in text and "pause or /compact" in text
+    assert "Antigravity 23 pt ahead of its pace, Claude 67 pt behind → use Claude" in text
+    assert "STOP?" not in text and "ROUTE" not in text

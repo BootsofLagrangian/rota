@@ -52,4 +52,4 @@ echo "Smoke test:"
 "${BIN}" --demo list >/dev/null && echo "  --demo list            OK"
 "${BIN}" add --help >/dev/null && echo "  internal AGY entry     OK"
 # Install outside the account store (~/.local/share/rota holds saved logins; never install over it).
-echo "Install: rm -rf ~/.local/lib/rota && mkdir -p ~/.local/lib ~/.local/bin && cp -a build/dist/rota ~/.local/lib/rota && ln -sfn ../lib/rota/rota ~/.local/bin/rota"
+echo "Install: scripts/install-local.sh  (safe while a board is running)"

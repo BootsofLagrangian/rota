@@ -55,6 +55,40 @@ def stale_detail(st, now):
     return " + ".join(parts) if parts else "no process"
 
 
+LOGIN_STATUS = {
+    "token_expired": "login expired",
+    "relogin_required": "sign in again",
+    "dead_login": "sign in again",
+    "quarantined": "sign in again",
+    "no_credentials": "no login",
+    "no_login": "no login",
+    "keychain_unavailable": "keychain locked",
+    "foreign_credential": "wrong login",
+}
+LOGIN_ERROR = {
+    "http-401": "login expired",
+    "auth": "login expired",
+    "invalid_grant": "sign in again",
+    "no_refresh_token": "sign in again",
+}
+
+
+def status_label(a, now):
+    """Short header words for an account whose reading is not fresh: what is wrong, not the raw status."""
+    if a.status in LOGIN_STATUS:
+        return LOGIN_STATUS[a.status]
+    if a.error in LOGIN_ERROR:
+        return LOGIN_ERROR[a.error]
+    waiting = a.retry_at is not None and a.retry_at > now
+    if a.error == "http-429":
+        return f"backing off · retry {countdown(a.retry_at - now)}" if waiting else "rate limited · retrying"
+    if a.status == "ok":
+        return "stale"
+    if waiting:
+        return f"lookup failed · retry {countdown(a.retry_at - now)}"
+    return "lookup failed" if a.status == "unavailable" else a.status.replace("_", " ")
+
+
 def ago(seconds):
     s = max(0, int(seconds))
     if s < 60:

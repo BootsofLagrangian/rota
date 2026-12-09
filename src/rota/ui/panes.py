@@ -31,6 +31,7 @@ from .text import (
     rhythm_mark,
     sparkline,
     stale_detail,
+    status_label,
     trend_text,
     window_label,
     window_trend_text,
@@ -95,7 +96,7 @@ class BoardPanesMixin:
         ins = self.pulse.insights if self.pulse is not None else None
         if ins is not None:
             if ins.stop is not None:
-                alert = (" STOP? ", ALERT_BAD)
+                alert = (" SLOW DOWN ", ALERT_BAD)
             elif any(bo.gap_s > 0 for bo in ins.blackouts.values()):
                 alert = (" BLACKOUT ", ALERT_WARN)
             elif ins.prewarms:
@@ -183,7 +184,8 @@ class BoardPanesMixin:
             forecasts = [current_forecast(data, i, time.time()) for i in range(len(data.forecasts))]
             reasons = {f.reason for f in forecasts if f.minutes is None}
             if data.account.status not in {"ok", "api_key"}:
-                right = Text(f"#{data.account.slot} {data.account.status} · i details · d remove", style=WARN)
+                label = status_label(data.account, time.time())
+                right = Text(f"#{data.account.slot} {label} · i details · d remove", style=WARN)
             elif reasons:
                 right = Text(
                     f"#{data.account.slot} {data.account.label} · " + " · ".join(sorted(reasons)), style=MUTED
@@ -220,7 +222,7 @@ class BoardPanesMixin:
         width = max(10, details.content_size.width or self.size.width - 6)
         color = data.color
         fresh = a.fresh(now)
-        status_tag = f"{a.status} (stale)" if a.status == "ok" and not fresh else a.status
+        status_tag = "ok" if fresh and a.status == "ok" else status_label(a, now)
         age_tag = ago(now - a.observed_at) if a.observed_at else "never"
         plan_part = f" · {a.plan}" if a.plan else ""
         details.border_title = (

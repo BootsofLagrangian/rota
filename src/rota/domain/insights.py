@@ -354,6 +354,9 @@ class StopWork:
     requests_30m: int
     reason: str
     recover_at: float | None  # when the active 5h window resets if you stop now
+    provider: str = ""  # whose active 5h window is nearly spent ("" for the late-night reason)
+    slot: str = ""
+    used: float | None = None  # that window's used %
 
 
 def stop_work(
@@ -367,12 +370,17 @@ def stop_work(
     ratio = context / output if output else math.inf
     hour = datetime.fromtimestamp(now).hour
     late = hour >= 23 or hour < 6
-    hot = any(
-        (short_window(a, pool).used or 0) >= 85
-        for s in states
-        for a in s.accounts
-        if a.active and short_window(a, pool)
+    hot = max(
+        (
+            (short_window(a, pool).used or 0, s.provider, a.slot)
+            for s in states
+            for a in s.accounts
+            if a.active and short_window(a, pool)
+        ),
+        default=None,
     )
+    if hot is not None and hot[0] < 85:
+        hot = None
     if ratio < 150 or not (late or hot):
         return None
     reason = "late-night loop" if late else "5h window nearly spent"
@@ -382,7 +390,15 @@ def stop_work(
         for a in s.accounts
         if a.active and short_window(a, pool) and short_window(a, pool).resets_at
     ]
-    return StopWork(ratio, len(recent), reason, min(resets) if resets else None)
+    return StopWork(
+        ratio,
+        len(recent),
+        reason,
+        min(resets) if resets else None,
+        provider=hot[1] if hot else "",
+        slot=hot[2] if hot else "",
+        used=hot[0] if hot else None,
+    )
 
 
 # ── 7. cross-engine failover: send work to the coolest provider for a while ───────────────────────

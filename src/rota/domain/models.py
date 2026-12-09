@@ -63,6 +63,7 @@ class Account:
     account_id: str = ""  # the login's id as transcripts record it (Codex: chatgpt account id); "" if unknown
 
     diagnostic: str = ""
+    error: str = ""  # last usage-fetch failure kind ("http-429", "http-401", ...), "" when none
     access_expires_at: float | None = None
     login_expires_at: float | None = None
     retry_at: float | None = None

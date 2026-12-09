@@ -1,6 +1,7 @@
 """Account diagnostics from safe error kinds; raw endpoint errors never reach the board."""
 
 import re
+from datetime import datetime
 
 MESSAGES = {
     "token_expired": "Access token expired; renewal is deferred or failed. Refresh, or sign in again with n.",
@@ -15,7 +16,9 @@ MESSAGES = {
 ERRORS = {
     "http-401": "Authentication rejected (HTTP 401). Refresh, or sign in again with n.",
     "http-403": "Usage request denied (HTTP 403). This does not establish that the login expired. Check the account with its CLI or sign in again with n.",
-    "http-429": "Usage requests are rate limited (HTTP 429). Wait for the next retry.",
+    "http-429": "Usage requests are rate limited (HTTP 429). rota backs off: each failure waits longer "
+    "(the server's Retry-After when it sends one), at most 75 min, so retrying never extends the block. "
+    "Quota shows the last reading meanwhile.",
     "invalid_grant": "The refresh token was rejected. Sign in again with n.",
     "no_refresh_token": "No refresh token is available. Sign in again with n.",
     "timeout": "The usage request timed out. Refresh to retry.",
@@ -26,11 +29,14 @@ ERRORS = {
 }
 
 
-def diagnostic(status, error=None):
+def diagnostic(status, error=None, retry_at=None):
     if status in MESSAGES:
         return MESSAGES[status]
     if error in ERRORS:
-        return ERRORS[error]
+        text = ERRORS[error]
+        if error == "http-429" and retry_at:
+            text += f" Next try {datetime.fromtimestamp(retry_at):%H:%M}."
+        return text
     if isinstance(error, str) and re.fullmatch(r"http-\d{3}", error):
         return f"Usage request failed (HTTP {error[5:]}). Refresh to retry."
     if status not in {"ok", "api_key"}:

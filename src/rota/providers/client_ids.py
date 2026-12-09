@@ -2,8 +2,12 @@
 
 - Codex: the saved login's own tokens name their client (``client_id`` in the access token, ``aud`` in the
   id token), so every saved account refreshes as the client that issued it.
-- Claude Code: the installed ``claude`` executable carries its client id. The scan takes about a second on the
-  native binary, so the result is cached per executable (path, size, mtime) under the rota store.
+- Claude Code: the installed ``claude`` executable carries its client id. Up to 2.1.337 it reads
+  ``CLIENT_ID:"<uuid>"``; from 2.1.339 the native binary keeps it in a string table right after its
+  ``.../oauth/code/success?app=claude-code`` return URL. The scan takes about a second on the native binary, so
+  the result is cached per executable (path, size, mtime) under the rota store. When the current executable
+  reveals nothing (a new layout), the other installed versions are scanned, then the last id ever found is
+  used: the client id has not changed across releases, and refreshing must not stop on an update.
   ``ROTA_CLAUDE_CLIENT_ID`` overrides both.
 """
 
@@ -21,7 +25,13 @@ from typing import Any
 
 from rota.system.datadir import cc_root
 
-_CLAUDE_ID = re.compile(rb'[,{]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"')
+_UUID = rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_CLAUDE_ID = (
+    re.compile(rb'[,{]CLIENT_ID:"(' + _UUID + rb')"'),  # bundled cli.js and native builds up to 2.1.337
+    re.compile(rb"oauth/code/success%3Fapp%3Dclaude-code(" + _UUID + rb")"),  # native string table, 2.1.339+
+)
+# Bump when _CLAUDE_ID learns a layout: cached "nothing found" results from an older scanner are rescanned.
+SCAN_VERSION = 2
 _lock = threading.Lock()
 _memo: dict[tuple[str, int, int], str | None] = {}
 
@@ -58,7 +68,12 @@ def _claude_candidates() -> list[Path]:
     seen: list[Path] = []
     found = shutil.which("claude")
     home = Path.home()
-    for raw in (found, home / ".local" / "bin" / "claude", home / ".claude" / "local" / "claude"):
+    versions = home / ".local" / "share" / "claude" / "versions"
+    try:
+        installed = sorted(versions.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        installed = []
+    for raw in (found, home / ".local" / "bin" / "claude", home / ".claude" / "local" / "claude", *installed):
         if not raw:
             continue
         try:
@@ -71,11 +86,14 @@ def _claude_candidates() -> list[Path]:
 
 
 def scan_claude_executable(path: Path) -> str | None:
-    """The first ``CLIENT_ID:"<uuid>"`` in a Claude Code executable or bundled ``cli.js``."""
+    """The client id in a Claude Code executable or bundled ``cli.js``, in any layout rota knows."""
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            match = _CLAUDE_ID.search(data)
-            return bytes(match.group(1)).decode("ascii") if match else None
+            for pattern in _CLAUDE_ID:
+                match = pattern.search(data)
+                if match:
+                    return bytes(match.group(1)).decode("ascii")
+            return None
     except (OSError, ValueError):
         return None
 
@@ -119,13 +137,20 @@ def claude_client_id() -> str | None:
                 if _memo[key]:
                     return _memo[key]
                 continue
-            cached = _read_cache()
-            if [cached.get("path"), cached.get("size"), cached.get("mtime_ns")] == list(key):
-                cid = cached.get("client_id") or None
+            cache = _read_cache()
+            if cache.get("scan") != SCAN_VERSION or not isinstance(cache.get("entries"), dict):
+                cache = {"scan": SCAN_VERSION, "entries": {}, "last_client_id": cache.get("last_client_id")}
+            hit = cache["entries"].get(key[0])
+            if isinstance(hit, dict) and [hit.get("size"), hit.get("mtime_ns")] == [key[1], key[2]]:
+                cid = hit.get("client_id") or None
             else:
                 cid = scan_claude_executable(path)
-                _write_cache({"path": key[0], "size": key[1], "mtime_ns": key[2], "client_id": cid})
+                cache["entries"][key[0]] = {"size": key[1], "mtime_ns": key[2], "client_id": cid}
+                if cid:
+                    cache["last_client_id"] = cid
+                _write_cache(cache)
             _memo[key] = cid
             if cid:
                 return cid
-    return None
+        last = _read_cache().get("last_client_id")
+        return last if isinstance(last, str) and last else None

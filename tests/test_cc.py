@@ -691,7 +691,7 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     assert client_ids.codex_client_id({"tokens": {"id_token": jwt({"aud": ["app_y"]})}}) == "app_y"
     assert client_ids.codex_client_id({"tokens": {}}) is None
 
-    uuid = "01234567-89ab-cdef-0123-456789abcdef"
+    uuid = "42424242-4242-4242-4242-424242424242"  # 4242 test-value convention, not a real client id
     exe = tmp_path / "claude"
     exe.write_bytes(b"\x00junk" + f'{{REDIRECT:"x",CLIENT_ID:"{uuid}",OTHER_CLIENT_ID:"y"}}'.encode())
     monkeypatch.setenv("ROTA_HOME", str(tmp_path / "rota"))
@@ -699,13 +699,40 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     monkeypatch.setattr(client_ids, "_claude_candidates", lambda: [exe])
     monkeypatch.setattr(client_ids, "_memo", {})
     assert client_ids.claude_client_id() == uuid
-    assert (
-        json.loads((tmp_path / "rota" / "cc" / "cache" / "claude-client.json").read_text())["client_id"]
-        == uuid
-    )
+    cache = json.loads((tmp_path / "rota" / "cc" / "cache" / "claude-client.json").read_text())
+    assert cache["entries"][str(exe)]["client_id"] == uuid and cache["last_client_id"] == uuid
     monkeypatch.setattr(client_ids, "_memo", {})
+    real_scan = client_ids.scan_claude_executable
     monkeypatch.setattr(client_ids, "scan_claude_executable", lambda p: pytest.fail("cache ignored"))
     assert client_ids.claude_client_id() == uuid
+    monkeypatch.setattr(client_ids, "scan_claude_executable", real_scan)
+
+    # 2.1.339+: no CLIENT_ID label; the id follows the OAuth success return URL in the string table.
+    other = "42424242-4242-4242-4242-000000000002"
+    native = tmp_path / "2.1.340"
+    native.write_bytes(
+        b"\x00x/buy_credits?returnUrl=/oauth/code/success%3Fapp%3Dclaude-code"
+        + f"{other}{uuid}https://platform.claude.com/oauth/authorize".encode()
+    )
+    assert client_ids.scan_claude_executable(native) == other
+
+    # An unknown layout falls back to the last id found; it never stops refreshing on an update.
+    unknown = tmp_path / "2.1.999"
+    unknown.write_bytes(b"\x00nothing here")
+    monkeypatch.setattr(client_ids, "_claude_candidates", lambda: [unknown])
+    monkeypatch.setattr(client_ids, "_memo", {})
+    assert client_ids.claude_client_id() == uuid
+
+    # A "not found" cached by an older scanner is rescanned once the scanner learns a layout.
+    cache_file = tmp_path / "rota" / "cc" / "cache" / "claude-client.json"
+    st = native.stat()
+    cache_file.write_text(
+        json.dumps({"path": str(native), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "client_id": None})
+    )
+    monkeypatch.setattr(client_ids, "_claude_candidates", lambda: [native])
+    monkeypatch.setattr(client_ids, "_memo", {})
+    assert client_ids.claude_client_id() == other
+
     monkeypatch.setenv("ROTA_CLAUDE_CLIENT_ID", "override")
     assert client_ids.claude_client_id() == "override"
 

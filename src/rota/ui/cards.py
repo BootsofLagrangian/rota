@@ -30,6 +30,7 @@ from .text import (
     percent,
     provider_color,
     rhythm_mark,
+    status_label,
     usage_color,
     window_label,
     window_length,
@@ -274,8 +275,7 @@ def header_line(data: CardData, width, density, now, peers=None):
         flags.append(("API key", MUTED))
     elif not fresh:
         when = ago(now - a.observed_at) if a.observed_at else "never observed"
-        status_label = "stale" if a.status == "ok" else a.status
-        flags.append((f"{status_label} · {when}", WARN))
+        flags.append((f"{status_label(a, now)} · {when}", WARN))
     elif density != "dense":
         flags.append((ago(now - a.observed_at), MUTED))
 

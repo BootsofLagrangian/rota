@@ -20,7 +20,7 @@ from ..domain.models import Account
 from .benefits import INTERNAL_META_LABELS, append_codex_credit_guide
 from .cards import _inactive_ultra_five_hour, current_forecast, early_mark, idle_window_clock, reset_clock
 from .clipboard import clean_selected_text
-from .text import countdown, forecast_text, provider_color, window_trend_text
+from .text import countdown, forecast_text, provider_color, status_label, window_trend_text
 from .theme import (
     ACCENT,
     BENEFIT_LABEL,
@@ -169,7 +169,7 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
         body = Text(
             f"{a.provider.upper()}  #{a.slot} {a.label}\n", style=f"bold {provider_color(a.provider)}"
         )
-        status_text = f"{a.status} (stale)" if a.status == "ok" and not fresh else a.status
+        status_text = "ok" if fresh and a.status == "ok" else status_label(a, time.time())
         body.append(f"Usage status: {status_text}\n", style=OK if fresh else WARN)
         if a.diagnostic:
             body.append(a.diagnostic + "\n", style=WARN)

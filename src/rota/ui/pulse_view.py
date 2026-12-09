@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.widget import Widget
 
 from .cards import join_lines
-from .text import bar, countdown, fit, model_provider, money, provider_color, split_bar, tok_count
+from .text import ago, bar, countdown, fit, model_provider, money, provider_color, split_bar, tok_count
 from .theme import (
     ALERT_BAD,
     ALERT_OK,
@@ -246,8 +246,10 @@ class PulsePanel(Widget):
 
     @staticmethod
     def section_now(data, width, now, compact=False):
-        """Alerts that need a decision now, one terse row each; absent when nothing fired. The leverage and
-        session rows (quota-point value, cache state) only appear on a roomy panel."""
+        """What needs a decision now, one plain sentence each: whose account, what is happening, what to do.
+
+        Absent when nothing fired. The cost and session rows (quota value, prompt cache) only appear on a
+        roomy panel."""
         ins = data.insights
         if ins is None:
             return []
@@ -256,63 +258,84 @@ class PulsePanel(Widget):
         clock = lambda at: f"{datetime.fromtimestamp(at):%H:%M}"  # noqa: E731
         rows: list[Text] = []
         if ins.stop is not None:
-            t = Text(" STOP? ", style=ALERT_BAD)
-            t.append(f" {ins.stop.reason} · {ins.stop.ratio:,.0f} read tok per output tok", style=SOFT)
-            if ins.stop.recover_at:
-                t.append(f" · 5h back {clock(ins.stop.recover_at)}", style=MUTED)
+            st = ins.stop
+            t = Text(" SLOW DOWN ", style=ALERT_BAD)
+            if st.provider:
+                t.append(f" {name(st.provider)} #{st.slot}", style=provider_color(st.provider))
+                t.append(
+                    f" 5h window at {st.used:.0f}%" if st.used is not None else " 5h window nearly spent"
+                )
+            else:
+                t.append(" late-night loop", style=SOFT)
+            t.append(
+                f" · last 30 min read ~{st.ratio:,.0f} context tokens per token written → pause or /compact",
+                style=SOFT,
+            )
+            if st.recover_at:
+                t.append(f" · 5h resets {clock(st.recover_at)}", style=MUTED)
             rows.append(t)
         for provider, bo in ins.blackouts.items():
             if bo.gap_s > 0 and bo.first_reset_s is not None:
                 t = Text(" BLACKOUT ", style=ALERT_WARN)
-                t.append(f" {name(provider)} ", style=provider_color(provider))
+                t.append(f" {name(provider)}", style=provider_color(provider))
+                t.append(f" every account runs out in {countdown(bo.runway_s)}", style=SOFT)
                 t.append(
-                    f"{clock(now + bo.runway_s)}–{clock(now + bo.first_reset_s)} ({countdown(bo.gap_s)})",
+                    f" · nothing usable {clock(now + bo.runway_s)}–{clock(now + bo.first_reset_s)} "
+                    f"({countdown(bo.gap_s)})",
                     style=WARN,
                 )
-                t.append(f" · every account locked in {countdown(bo.runway_s)}", style=SOFT)
                 rows.append(t)
         if ins.failover is not None:
             f = ins.failover
-            t = Text(" ROUTE ", style=ALERT_ROUTE)
-            t.append(f" {name(f.hot)} +{f.hot_dev:.0f} pt, {name(f.cool)} {f.cool_dev:.0f} pt", style=SOFT)
+            t = Text(" SHIFT WORK ", style=ALERT_ROUTE)
+            t.append(f" {name(f.hot)}", style=provider_color(f.hot))
+            t.append(f" {f.hot_dev:.0f} pt ahead of its pace, ", style=SOFT)
+            t.append(name(f.cool), style=provider_color(f.cool))
+            behind = f"{-f.cool_dev:.0f} pt behind" if f.cool_dev < 0 else f"{f.cool_dev:.0f} pt ahead"
+            t.append(f" {behind} → use {name(f.cool)}", style=SOFT)
             if f.minutes:
-                t.append(f" → {name(f.cool)} for ~{countdown(f.minutes * 60)}", style=MUTED)
+                t.append(f" for ~{countdown(f.minutes * 60)}", style=MUTED)
             rows.append(t)
         for provider, pw in ins.prewarms.items():
             t = Text(" PRE-WARM ", style=ALERT_OK)
+            t.append(f" {name(provider)}", style=provider_color(provider))
             t.append(
-                f" {name(provider)} active out in {countdown(pw.active_exhaust_s)} → ping #{pw.slot} now",
+                f" active account runs out in {countdown(pw.active_exhaust_s)} → send one request on "
+                f"#{pw.slot} now so its 5h window is already counting down",
                 style=SOFT,
             )
             rows.append(t)
         if not compact:
             for provider, lev in ins.leverages.items():
-                t = Text(f"{name(provider)} ", style=provider_color(provider))
+                t = Text(f"{name(provider)}", style=provider_color(provider))
+                t.append(" last 30 min: ", style=MUTED)
                 if lev.per_point is not None:
-                    t.append(f"{money(lev.per_point)}/quota pt", style=SOFT)
+                    t.append(f"{money(lev.per_point)} of API-equivalent work per 1% of quota", style=SOFT)
                 else:
-                    t.append(f"{money(lev.cost_30m)} API in 30m", style=SOFT)
+                    t.append(f"{money(lev.cost_30m)} of API-equivalent work", style=SOFT)
                 if lev.hit_30m is not None:
-                    t.append(f" · cache {lev.hit_30m * 100:.0f}%", style=BAD if lev.cold else MUTED)
+                    t.append(
+                        f" · prompt cache hit {lev.hit_30m * 100:.0f}%", style=BAD if lev.cold else MUTED
+                    )
                     if lev.cold and lev.hit_60m is not None:
-                        t.append(f" (was {lev.hit_60m * 100:.0f}%) → cold context", style=BAD)
+                        t.append(f" (was {lev.hit_60m * 100:.0f}%): the context went cold", style=BAD)
                 rows.append(t)
             for provider, ses in ins.sessions.items():
                 if ses.last_call_s > 3600:
                     continue
-                t = Text(f"{name(provider)} ", style=provider_color(provider))
-                t.append(f"ctx {ses.context_tokens / 1000:,.0f}k", style=SOFT)
-                t.append(f" · last {countdown(ses.last_call_s)} ago", style=MUTED)
+                t = Text(f"{name(provider)}", style=provider_color(provider))
+                t.append(f" session: {ses.context_tokens / 1000:,.0f}k-token context", style=SOFT)
+                t.append(f" · last reply {ago(ses.last_call_s)}", style=MUTED)
                 if ses.ttl_left_s > 0:
-                    t.append(f" · TTL {countdown(ses.ttl_left_s)}", style=OK)
+                    t.append(f" · cache warm {countdown(ses.ttl_left_s)} more", style=OK)
                 else:
-                    t.append(" · cache expired", style=WARN)
+                    t.append(" · cache expired: the next reply pays for the whole context", style=WARN)
                 if ses.compact_saving > 0.3:
-                    t.append(f" · /compact −{ses.compact_saving * 100:.0f}%", style=MUTED)
+                    t.append(f" · /compact cuts ~{ses.compact_saving * 100:.0f}% per reply", style=MUTED)
                 rows.append(t)
         if not rows:
             return []
-        return [Text("Right now", style=f"bold {FG}")] + [fit(r, width) for r in rows[:6]]
+        return [Text("Right now · needs attention", style=f"bold {FG}")] + [fit(r, width) for r in rows[:6]]
 
     @staticmethod
     def section_rhythm(data, width):
