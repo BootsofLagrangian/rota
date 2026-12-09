@@ -260,7 +260,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
                 if force
                 else asyncio.to_thread(self.monitor.refresh)
             )
-            messages = []
+            messages = [f"{state.title}: {state.notice}" for state in self.states if state.notice]
             if self.auto:
                 any_switched = False
                 for state in self.states:

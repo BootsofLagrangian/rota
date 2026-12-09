@@ -290,6 +290,9 @@ def main(argv=None):
                     if args.demo:
                         console.print("DEMO · synthetic data", style="bold yellow")
                     console.print(render_board(states, monitor.history, pool=policy.pool))
+                    for s in states:
+                        if s.notice:
+                            console.print(f"{s.title}: {s.notice}", markup=False)
                 return int(any(s.error for s in states))
             elif args.command == "switch":
                 state = monitor._collect(adapters[args.provider])

@@ -7,7 +7,8 @@ switch: `codex app-server daemon restart` starts a daemon when none runs, which 
 `daemon_auto_start` (the next `codex` command simply reads the new file). Interactive sessions are never killed,
 they are counted and reported.
 Antigravity has no daemon and applies the new login from its next session: its pre-switch processes are only
-counted. Claude Code needs nothing: running sessions re-read the credentials file for each request (see procs).
+counted. They also write their own login back to the default store each time they renew their token (about
+hourly); the AGY backend's reconcile step on every lookup puts the switched-to login back. Claude Code needs nothing: running sessions re-read the credentials file for each request (see procs).
 """
 
 from __future__ import annotations

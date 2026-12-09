@@ -676,7 +676,20 @@ class AgyProvider:
                 key=lambda w: (w.pool != "gemini", w.key.startswith("scoped:"), not w.key.endswith("5h")),
             )
             accounts.append(replace(account, windows=tuple(windows), benefits=benefits, plan=plan))
-        return ProviderState(self.id, self.title, accounts)
+        notice, switched_at = None, None
+        outcome = getattr(self.backend, "last_reconcile", None)
+        if outcome:
+            kind, acct, other, when = outcome
+            if kind == "restored":
+                who = f"#{other.slot}" if other is not None else "an older login"
+                notice = (
+                    f"#{acct.slot} kept as the default login · an agy session started before the switch "
+                    f"wrote {who} back (restart it to stop this)"
+                )
+            else:
+                notice = f"#{acct.slot} {acct.label} signed in outside rota · now tracked as active"
+                switched_at = when
+        return ProviderState(self.id, self.title, accounts, notice=notice, switched_at=switched_at)
 
     def remove(self, slot: str, expected_key: str) -> str:
         from .removal import remove_agy

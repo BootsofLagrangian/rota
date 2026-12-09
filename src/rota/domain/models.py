@@ -115,6 +115,8 @@ class ProviderState:
     title: str
     accounts: list[Account] = field(default_factory=list)
     error: str | None = None
+    notice: str | None = None  # one status-line note from this lookup (e.g. a login changed outside rota)
+    switched_at: float | None = None  # the active login changed outside rota at this time
 
 
 def state_from_dict(data: dict) -> ProviderState:

@@ -13,12 +13,16 @@ from .store import Registry, load_cred
 class AgyBackend:
     def __init__(self, manager: Manager | None = None):
         self.manager = manager or Manager()
+        # What the last snapshot did about a login changed outside rota: (kind, account, other, when) or None.
+        self.last_reconcile = None
 
     def snapshot(self, force: bool = False) -> list[dict]:
         mgr = self.manager
         with locked():
             reg = Registry.load()
             try:
+                outcome = mgr.reconcile(reg)
+                self.last_reconcile = (*outcome, time.time()) if outcome else None
                 active = mgr.capture_active(reg)
                 for account in reg.ordered():
                     if not account.disabled:

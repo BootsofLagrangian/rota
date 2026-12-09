@@ -93,6 +93,43 @@ class Manager:
             capture(acct.slot, cred)
         return acct
 
+    def reconcile(self, reg: Registry) -> tuple[str, Account, Account | None] | None:
+        """Keep the default login on the account rota last switched to.
+
+        agy sessions started before a switch keep their own login in memory and write it back to
+        the default store each time they renew their access token (about hourly), which silently
+        undoes the switch for every later agy launch. Such a write-back carries the same refresh
+        token rota already holds for that account; a deliberate sign-in elsewhere carries a new one.
+        A write-back is undone (``("restored", account put back, account that wrote)``); a new sign-in
+        becomes the account rota tracks (``("adopted", live account, previous account)``). Call before
+        :meth:`capture_active`, which would store the write-back and hide the difference.
+        """
+        live = self.current_login()
+        if live is None:
+            return None
+        acct = reg.find_identity(live.identity())
+        if acct is None:
+            return None
+        last = last_switch()
+        if last is None or last[0] == acct.slot:
+            return None
+        stored = load_cred(acct.slot)
+        target = reg.get(last[0])
+        write_back = (
+            stored is not None and bool(live.refresh_token) and live.refresh_token == stored.refresh_token
+        )
+        if write_back and target is not None and not target.disabled and not target.quarantined:
+            try:
+                cred = self._freshest(target)
+            except CredentialError:
+                cred = None
+            if cred is not None and cred.identity().matches(target.email, target.sub):
+                capture(acct.slot, live)
+                self.backend.write(cred)
+                return "restored", target, acct
+        record_switch(acct.slot)
+        return "adopted", acct, target
+
     # -- add --------------------------------------------------------------------------
 
     def add(
@@ -114,6 +151,14 @@ class Manager:
         ident = cred.identity()
         if not ident.email and not ident.sub:
             raise StoreError("this login carries no identity; sign in again with agy")
+        acct, action = self._add(reg, cred, ident, slot, alias, force)
+        if from_dir is None:
+            last = last_switch()
+            if last is None or last[0] != acct.slot:
+                record_switch(acct.slot)  # registering the live login is choosing it
+        return acct, action
+
+    def _add(self, reg, cred, ident, slot, alias, force) -> tuple[Account, str]:
         existing = reg.find_identity(ident)
         if existing and (slot is None or slot == existing.slot):
             save_cred(existing.slot, cred)
@@ -159,6 +204,9 @@ class Manager:
             )
         prev = self.capture_active(reg)
         if prev and prev.slot == target.slot and not force:
+            last = last_switch()
+            if last is None or last[0] != target.slot:
+                record_switch(target.slot)  # pin it, or a later reconcile would undo the user's choice
             return SwitchResult(False, prev, target, "already active")
         cred = self._freshest(target)
         if cred is None:
@@ -425,6 +473,16 @@ def record_switch(slot: int, when: float | None = None) -> None:
     log.append({"ts": when or time.time(), "slot": slot})
     st["switches"] = log[-SWITCH_LOG_LEN:]
     write_json(paths.state_file(), st)
+
+
+def last_switch() -> tuple[int, float] | None:
+    """(slot, time) of the last recorded change of the default login, or None."""
+    st = read_json(paths.state_file(), default={}) or {}
+    log = st.get("switches") or []
+    entry = log[-1] if log and isinstance(log[-1], dict) else None
+    if entry is None or type(entry.get("slot")) is not int:
+        return None
+    return entry["slot"], float(entry.get("ts") or 0)
 
 
 def with_registry(fn):

@@ -22,11 +22,11 @@ from rota.providers.agy.store import Account, Registry, StoreError, load_cred, s
 from rota.providers.builtin import AgyProvider
 
 
-def credential(email="one@example.test", *, expiry=None, token="access", claims=None):
+def credential(email="one@example.test", *, expiry=None, token="access", claims=None, refresh="refresh"):
     data = {
         "token": {
             "access_token": token,
-            "refresh_token": "refresh",
+            "refresh_token": refresh,
             "expiry": expiry or "2099-01-01T00:00:00Z",
         },
         "id_token_email": email,
@@ -234,6 +234,82 @@ def test_successful_switch_records_history_and_captures_refresh(backend, monkeyp
     assert load_cred(2).raw == renewed.raw
     assert json.loads(paths.state_file().read_text())["switches"][-1]["slot"] == 2
     assert not backend.switch("2")["switched"]
+
+
+def _switched_to_two(backend, monkeypatch):
+    """Account 1 was active; rota switched to 2. Lookups stay offline on fresh cached readings."""
+    seed(backend)
+    for slot in (1, 2):
+        write_json(usage_path(slot), {"status": "ok", "reading": reading()})
+    backend.manager.settings = Settings({"switch.verify": False})
+    assert backend.switch("2")["switched"]
+    provider = AgyProvider()
+    provider._backend = backend
+    monkeypatch.setattr(provider, "insight", lambda *a: ())
+    monkeypatch.setattr(provider, "model_quota", lambda *a: ([], []))
+    return provider
+
+
+def test_pre_switch_session_writing_its_login_back_is_undone(backend, monkeypatch):
+    provider = _switched_to_two(backend, monkeypatch)
+    two = backend.manager.current_login()
+    # A session of account 1 started before the switch renews its access token and writes it back.
+    renewed = credential(expiry="2099-06-01T00:00:00Z", token="renewed-by-old-session")
+    backend.manager.backend.write(renewed)
+    state = provider.collect()
+    assert backend.manager.current_login().raw == two.raw
+    assert [a.slot for a in state.accounts if a.active] == ["2"]
+    assert load_cred(1).raw == renewed.raw  # the renewed token is kept for account 1
+    assert "#2 kept as the default login" in state.notice and "#1" in state.notice
+    assert state.switched_at is None
+    assert provider.collect().notice is None  # nothing left to undo
+
+
+def test_sign_in_elsewhere_is_adopted_as_the_active_account(backend, monkeypatch):
+    provider = _switched_to_two(backend, monkeypatch)
+    fresh = credential(expiry="2099-06-01T00:00:00Z", token="new-sign-in", refresh="new-refresh")
+    backend.manager.backend.write(fresh)
+    state = provider.collect()
+    assert backend.manager.current_login().raw == fresh.raw
+    assert [a.slot for a in state.accounts if a.active] == ["1"]
+    assert load_cred(1).raw == fresh.raw
+    assert json.loads(paths.state_file().read_text())["switches"][-1]["slot"] == 1
+    assert "signed in outside rota" in state.notice and state.switched_at
+    # From now on account 1's own renewals are not "write-backs" to undo.
+    backend.manager.backend.write(credential(expiry="2099-07-01T00:00:00Z", refresh="new-refresh"))
+    assert provider.collect().notice is None
+    assert backend.manager.current_login().identity().email == "one@example.test"
+
+
+def test_switching_to_a_written_back_login_pins_it(backend, monkeypatch):
+    provider = _switched_to_two(backend, monkeypatch)
+    back = credential(expiry="2099-06-01T00:00:00Z", token="renewed-by-old-session")
+    backend.manager.backend.write(back)
+    assert backend.switch("1")["reason"] == "already active"
+    state = provider.collect()
+    assert state.notice is None and backend.manager.current_login().raw == back.raw
+
+
+def test_registering_the_live_login_is_not_undone(backend, monkeypatch):
+    provider = _switched_to_two(backend, monkeypatch)
+    three = credential("three@example.test", refresh="three-refresh")
+    backend.manager.backend.write(three)
+    backend.register()
+    write_json(usage_path(3), {"status": "ok", "reading": reading()})
+    state = provider.collect()
+    assert state.notice is None and backend.manager.current_login().raw == three.raw
+    assert [a.slot for a in state.accounts if a.active] == ["3"]
+
+
+def test_external_login_change_marks_the_switch_for_cooldown(backend, monkeypatch, tmp_path):
+    from rota.engine.monitor import Monitor
+
+    provider = _switched_to_two(backend, monkeypatch)
+    backend.manager.backend.write(credential(token="x", refresh="new-refresh"))
+    monitor = Monitor({"agy": provider}, tmp_path / "data", ledger=False)
+    before = time.time()
+    monitor.refresh()
+    assert monitor.history.last_switch("agy") >= before
 
 
 def test_session_refresh_and_slot_identity_are_checked(backend):

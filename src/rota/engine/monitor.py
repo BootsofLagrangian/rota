@@ -54,6 +54,10 @@ class Monitor:
             else:
                 state = provider.collect()
             now = time.time()
+            if (
+                state.switched_at
+            ):  # the login changed outside rota: cooldown and stale-process checks follow it
+                self.history.mark_switch(state.provider, state.switched_at)
             self.history.record(state.accounts, now)
             if state.provider == "codex":
                 from ..records.credits import enrich_codex_state, observe_codex_reset_state
