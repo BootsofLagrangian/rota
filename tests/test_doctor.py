@@ -226,10 +226,33 @@ def test_agent_commands_stay_non_interactive_and_scoped():
     claude = doctor_fix.agent_argv("claude", "fix it")
     assert claude[:3] == ["claude", "-p", "fix it"] and "acceptEdits" in claude
     assert "Bash(git *)" in claude and not any("bypass" in a or "dangerously" in a for a in claude)
-    codex = doctor_fix.agent_argv("codex", "fix it", (Path("/r/.git"),))
+    codex = doctor_fix.agent_argv("codex", "fix it", (Path("/cache/uv"),))
     assert codex[-1] == "fix it" and "workspace-write" in codex and not any("dangerously" in a for a in codex)
     assert "--approve-for-me" not in codex  # codex exec rejects it together with --sandbox
-    assert codex[codex.index("--add-dir") + 1] == "/r/.git"  # a worktree commits into the clone's .git
+    assert codex[codex.index("--add-dir") + 1] == "/cache/uv"
+
+
+def test_rota_commits_what_a_sandboxed_agent_left(tmp_path):
+    """Codex's sandbox keeps .git read-only: the agent edits and writes its message, rota commits."""
+
+    class Sandboxed(FakeRunner):
+        def __call__(self, argv, cwd=None, timeout=600):
+            if argv[0] == "codex":
+                (cwd / doctor_fix.MESSAGE_FILE).write_text("Fix the scanner\n\nCause: new layout.\n")
+            if argv[:2] == ["git", "status"]:
+                return subprocess.CompletedProcess(argv, 0, " M src/rota/providers/client_ids.py\n", "")
+            if argv[:3] == ["git", "worktree", "add"]:
+                Path(argv[-2]).mkdir(parents=True, exist_ok=True)
+            return super().__call__(argv, cwd, timeout)
+
+    run = Sandboxed()
+    result = doctor_fix.fix(
+        _report(), "codex", tmp_path, run, identities=lambda: set(), progress=lambda m: None
+    )
+    assert result.ok
+    commit = next(c for c in run.calls if c[:2] == ["git", "commit"])
+    assert commit[-1].startswith("Fix the scanner\n\nCause: new layout.") and "rota doctor" in commit[-1]
+    assert ["git", "add", "-A"] in run.calls
 
 
 def test_fix_branch_names_are_valid_and_timeouts_and_messages_are_checked(tmp_path):

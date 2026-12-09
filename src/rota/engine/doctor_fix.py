@@ -22,6 +22,7 @@ from .doctor import Report, sanitize
 REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
+MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
 
 
 @dataclass
@@ -44,8 +45,8 @@ def pick_agent(preferred: str | None = None, which=shutil.which) -> str | None:
 
 
 def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list[str]:
-    """The non-interactive agent command. ``writable``: directories outside the worktree it must write (the
-    clone's ``.git``, where a worktree's commits land, and uv's cache)."""
+    """The non-interactive agent command. ``writable``: directories outside the worktree it must write (uv's
+    cache). The agent never needs .git: rota commits its changes."""
     if agent == "claude":
         # Non-interactive: edits are accepted; shell use is limited to what the runbook's procedure needs.
         tools = ["Read", "Edit", "Write", "Glob", "Grep"]
@@ -77,9 +78,11 @@ Do this:
 3. Make the smallest fix, add a regression test, run `uv run pytest -q`, `uv run ruff check .` and
    `uv run ruff format --check .` until all pass.
 4. If the cause is new, add a row to the table in docs/maintenance.md §2.
-5. Commit on this branch with a message that states the cause, the fix and the evidence (versions, dates).
-   Do not push, do not open a pull request, do not change files outside this worktree.
-6. If no code change is right (the problem is on the user's side), make no commit and say why in one paragraph.
+5. Do not commit: rota commits your changes after checking them (some sandboxes keep .git read-only). Write the
+   commit message to {MESSAGE_FILE} at the top of the worktree: a subject line, a blank line, then the cause,
+   the fix and the evidence (versions, dates). Do not push, do not open a pull request, do not change files
+   outside this worktree.
+6. If no code change is right (the problem is on the user's side), change nothing and say why in one paragraph.
 """
 
 
@@ -143,10 +146,25 @@ def fix(
     if done.returncode != 0:
         return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
     try:
-        writable = (repo / ".git", Path.home() / ".cache" / "uv")
+        writable = (Path.home() / ".cache" / "uv",)  # .git stays read-only in codex's sandbox; rota commits
         return _fix_in(work, branch, report, agent, runner, identities, progress, writable)
     finally:
         runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+
+
+def _commit_agent_changes(work: Path, runner) -> None:
+    """Commit what the agent left in the worktree, with the message it wrote (or a plain one)."""
+    msg_file = work / MESSAGE_FILE
+    try:
+        message = msg_file.read_text(encoding="utf-8").strip()
+        msg_file.unlink()
+    except OSError:
+        message = ""
+    if not runner(["git", "status", "--porcelain"], cwd=work).stdout.strip():
+        return  # nothing left uncommitted (the agent committed itself, or changed nothing)
+    runner(["git", "add", "-A"], cwd=work)
+    trailer = "\n\nPrepared by a coding agent via rota doctor."
+    runner(["git", "commit", "--quiet", "-m", (message or "rota doctor fix") + trailer], cwd=work)
 
 
 def _fix_in(work, branch, report, agent, runner, identities, progress, writable=()) -> FixResult:
@@ -158,6 +176,8 @@ def _fix_in(work, branch, report, agent, runner, identities, progress, writable=
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
         )
     said = sanitize((done.stdout or "").strip())[-1200:]
+    if done.returncode == 0:
+        _commit_agent_changes(work, runner)
     commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
     if done.returncode != 0 or commits.stdout.strip() in {"", "0"}:
         return FixResult(False, f"{agent} made no commit.", log=[said] if said else [])
