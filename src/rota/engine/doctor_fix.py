@@ -43,7 +43,9 @@ def pick_agent(preferred: str | None = None, which=shutil.which) -> str | None:
     return None
 
 
-def agent_argv(agent: str, prompt: str) -> list[str]:
+def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list[str]:
+    """The non-interactive agent command. ``writable``: directories outside the worktree it must write (the
+    clone's ``.git``, where a worktree's commits land, and uv's cache)."""
     if agent == "claude":
         # Non-interactive: edits are accepted; shell use is limited to what the runbook's procedure needs.
         tools = ["Read", "Edit", "Write", "Glob", "Grep"]
@@ -51,7 +53,11 @@ def agent_argv(agent: str, prompt: str) -> list[str]:
         return ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--allowedTools", *tools]
     if agent == "codex":
         # Writes stay inside the worktree; rota re-runs the tests itself afterwards in any case.
-        return ["codex", "exec", "--sandbox", "workspace-write", "--approve-for-me", prompt]
+        # `codex exec` (0.175) rejects --approve-for-me together with --sandbox: never ask, stay in the sandbox.
+        argv = ["codex", "exec", "--sandbox", "workspace-write", "-c", "approval_policy=never"]
+        for d in writable:
+            argv += ["--add-dir", str(d)]
+        return [*argv, prompt]
     raise ValueError(f"unknown agent {agent}")
 
 
@@ -137,15 +143,16 @@ def fix(
     if done.returncode != 0:
         return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
     try:
-        return _fix_in(work, branch, report, agent, runner, identities, progress)
+        writable = (repo / ".git", Path.home() / ".cache" / "uv")
+        return _fix_in(work, branch, report, agent, runner, identities, progress, writable)
     finally:
         runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
 
 
-def _fix_in(work, branch, report, agent, runner, identities, progress) -> FixResult:
+def _fix_in(work, branch, report, agent, runner, identities, progress, writable=()) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
-        done = runner(agent_argv(agent, build_prompt(report)), cwd=work, timeout=AGENT_TIMEOUT_S)
+        done = runner(agent_argv(agent, build_prompt(report), writable), cwd=work, timeout=AGENT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return FixResult(
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."

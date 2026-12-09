@@ -226,8 +226,10 @@ def test_agent_commands_stay_non_interactive_and_scoped():
     claude = doctor_fix.agent_argv("claude", "fix it")
     assert claude[:3] == ["claude", "-p", "fix it"] and "acceptEdits" in claude
     assert "Bash(git *)" in claude and not any("bypass" in a or "dangerously" in a for a in claude)
-    codex = doctor_fix.agent_argv("codex", "fix it")
+    codex = doctor_fix.agent_argv("codex", "fix it", (Path("/r/.git"),))
     assert codex[-1] == "fix it" and "workspace-write" in codex and not any("dangerously" in a for a in codex)
+    assert "--approve-for-me" not in codex  # codex exec rejects it together with --sandbox
+    assert codex[codex.index("--add-dir") + 1] == "/r/.git"  # a worktree commits into the clone's .git
 
 
 def test_fix_branch_names_are_valid_and_timeouts_and_messages_are_checked(tmp_path):
