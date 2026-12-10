@@ -303,3 +303,19 @@ def test_prices_check_names_an_old_or_missing_table():
     ]
     assert old[0].fix == "user" and old[0].code == "prices-stale"
     assert "built-in table" in check_prices(None, NOW, week)[0].what
+
+
+def test_log_reports_refused_claude_renewals_as_a_warning(tmp_path):
+    now = time.time()
+    stamp = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))  # noqa: E731
+    log = tmp_path / "rota-cc.log"
+    log.write_text(
+        f"{stamp(now - 900)},000 - WARNING - Claude login refresh refused: HTTP 400 invalid_request\n"
+        f"{stamp(now - 600)},000 - WARNING - Usage fetch failed for account 1: http-401\n"
+        f"{stamp(now - 300)},000 - WARNING - Usage fetch failed for account 1: http-429, retry-after 3600s\n"
+    )
+    (f,) = doctor.check_log(log, now, since_install=now - 3600)
+    assert (f.code, f.level, f.fix) == ("claude-refresh-refused", "warning", "agent")
+    assert "HTTP 400 invalid_request" in f.evidence[-1]
+    # Refusals from before the current install were the old build's; the new one gets a clean slate.
+    assert doctor.check_log(log, now, since_install=now - 60)[0].code == "usage-rate-limited"

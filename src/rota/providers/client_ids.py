@@ -28,10 +28,25 @@ from rota.system.datadir import cc_root
 _UUID = rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _CLAUDE_ID = (
     re.compile(rb'[,{]CLIENT_ID:"(' + _UUID + rb')"'),  # bundled cli.js and native builds up to 2.1.337
-    re.compile(rb"oauth/code/success%3Fapp%3Dclaude-code(" + _UUID + rb")"),  # native string table, 2.1.339+
+    # Native string table, 2.1.339+: strings sit back to back, so the marker can be followed by several UUIDs.
+    # The first is often a placeholder (00000000-0000-4000-8000-...); the client id comes after it.
+    re.compile(rb"oauth/code/success%3Fapp%3Dclaude-code((?:" + _UUID + rb"){1,4})"),
 )
-# Bump when _CLAUDE_ID learns a layout: cached "nothing found" results from an older scanner are rescanned.
-SCAN_VERSION = 2
+# Bump when _CLAUDE_ID changes: every cached result of an older scanner, found or not, is rescanned.
+# 3: version 2 took the placeholder UUID that precedes the real id in the 2.1.339+ string table.
+SCAN_VERSION = 3
+_UUID_RUN = re.compile(_UUID)
+
+
+def _real_id(run: bytes) -> str | None:
+    """The first UUID in a back-to-back run that is not a zero placeholder."""
+    for match in _UUID_RUN.finditer(run):
+        uuid = match.group(0).decode("ascii")
+        if not uuid.startswith("00000000-"):
+            return uuid
+    return None
+
+
 _lock = threading.Lock()
 _memo: dict[tuple[str, int, int], str | None] = {}
 
@@ -90,9 +105,10 @@ def scan_claude_executable(path: Path) -> str | None:
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for pattern in _CLAUDE_ID:
-                match = pattern.search(data)
-                if match:
-                    return bytes(match.group(1)).decode("ascii")
+                for match in pattern.finditer(data):
+                    cid = _real_id(bytes(match.group(1)))
+                    if cid:
+                        return cid
             return None
     except (OSError, ValueError):
         return None
@@ -139,7 +155,7 @@ def claude_client_id() -> str | None:
                 continue
             cache = _read_cache()
             if cache.get("scan") != SCAN_VERSION or not isinstance(cache.get("entries"), dict):
-                cache = {"scan": SCAN_VERSION, "entries": {}, "last_client_id": cache.get("last_client_id")}
+                cache = {"scan": SCAN_VERSION, "entries": {}, "last_client_id": None}
             hit = cache["entries"].get(key[0])
             if isinstance(hit, dict) and [hit.get("size"), hit.get("mtime_ns")] == [key[1], key[2]]:
                 cid = hit.get("client_id") or None
@@ -152,5 +168,6 @@ def claude_client_id() -> str | None:
             _memo[key] = cid
             if cid:
                 return cid
-        last = _read_cache().get("last_client_id")
+        cache = _read_cache()
+        last = cache.get("last_client_id") if cache.get("scan") == SCAN_VERSION else None
         return last if isinstance(last, str) and last else None

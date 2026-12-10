@@ -707,14 +707,22 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     assert client_ids.claude_client_id() == uuid
     monkeypatch.setattr(client_ids, "scan_claude_executable", real_scan)
 
-    # 2.1.339+: no CLIENT_ID label; the id follows the OAuth success return URL in the string table.
+    # 2.1.339+: no CLIENT_ID label; the id follows the OAuth success return URL in the string table, often
+    # after a zero placeholder UUID that sits between them (taking the placeholder broke every refresh).
+    placeholder = "00000000-0000-4000-8000-000000004242"
     other = "42424242-4242-4242-4242-000000000002"
     native = tmp_path / "2.1.340"
     native.write_bytes(
         b"\x00x/buy_credits?returnUrl=/oauth/code/success%3Fapp%3Dclaude-code"
-        + f"{other}{uuid}https://platform.claude.com/oauth/authorize".encode()
+        + f"{placeholder}{other}https://platform.claude.com/oauth/authorize".encode()
     )
     assert client_ids.scan_claude_executable(native) == other
+    only_placeholder = tmp_path / "2.1.341"
+    only_placeholder.write_bytes(
+        b"/oauth/code/success%3Fapp%3Dclaude-code" + placeholder.encode() + b"\x00"
+        b"returnUrl=/oauth/code/success%3Fapp%3Dclaude-code" + placeholder.encode() + other.encode()
+    )
+    assert client_ids.scan_claude_executable(only_placeholder) == other
 
     # An unknown layout falls back to the last id found; it never stops refreshing on an update.
     unknown = tmp_path / "2.1.999"
@@ -732,6 +740,22 @@ def test_client_ids_come_from_local_installs(tmp_path, monkeypatch):
     monkeypatch.setattr(client_ids, "_claude_candidates", lambda: [native])
     monkeypatch.setattr(client_ids, "_memo", {})
     assert client_ids.claude_client_id() == other
+
+    # A placeholder cached by scanner version 2 is neither reused nor kept as the fallback id.
+    cache_file.write_text(
+        json.dumps(
+            {
+                "scan": 2,
+                "entries": {
+                    str(native): {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "client_id": placeholder}
+                },
+                "last_client_id": placeholder,
+            }
+        )
+    )
+    monkeypatch.setattr(client_ids, "_memo", {})
+    assert client_ids.claude_client_id() == other
+    assert json.loads(cache_file.read_text())["last_client_id"] == other
 
     monkeypatch.setenv("ROTA_CLAUDE_CLIENT_ID", "override")
     assert client_ids.claude_client_id() == "override"

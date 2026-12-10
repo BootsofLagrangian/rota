@@ -183,12 +183,30 @@ def check_log(log: Path, now: float, since_install: float | None = None) -> list
         "http-401": sum("failed for account" in x and "http-401" in x for x in lines),
         "http-429": sum("failed for account" in x and "http-429" in x for x in lines),
         "no client id": sum("reveals its OAuth client id" in x for x in lines),
+        "refresh refused": sum("Claude login refresh refused" in x for x in lines),
     }
     first = next((x for x in lines if "WARNING" in x), None)
     evidence = tuple(f"log, last 24h: {k} × {n}" for k, n in kinds.items() if n)
     if first:
         evidence += (sanitize("first warning: " + first[:200]),)
-    if kinds["http-429"] and not kinds["no client id"]:
+    # Refusals logged by an older build do not count: a new install may be the fix.
+    refused = [
+        line for ts, line in entries if "Claude login refresh refused" in line and ts >= (since_install or 0)
+    ]
+    if refused:
+        last = refused[-1]
+        findings.append(
+            Finding(
+                "warning",
+                "claude-refresh-refused",
+                "Claude Code",
+                f"the login server refused to renew saved Claude logins {len(refused)} times in the last day",
+                "check the client id rota reads from Claude Code (providers/client_ids.py, runbook row 1)",
+                "agent",
+                evidence + (sanitize("last refusal: " + last[:200]),),
+            )
+        )
+    if kinds["http-429"] and not kinds["no client id"] and not refused:
         findings.append(
             Finding(
                 "advisory",
