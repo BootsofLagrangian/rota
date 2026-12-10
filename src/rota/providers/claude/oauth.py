@@ -230,6 +230,13 @@ def try_refresh_oauth_credentials(credentials: str, timeout_s: float = 10.0) -> 
             # keeps its own kind and lands no strike.
             if err in ("invalid_grant", "invalid_client"):
                 return RefreshOutcome(None, err)
+            # A 4xx the server did not call a dead grant still never heals by itself (a wrong client id
+            # answered 400 for a whole day here): say so at warning level, with the server's error code only.
+            _logger.warning(
+                "Claude login refresh refused: HTTP %s %s",
+                e.code,
+                err if isinstance(err, str) else "(no code)",
+            )
         return RefreshOutcome(None, "transient")
     except Exception as e:
         _logger.debug("OAuth refresh failed: %r", e)
