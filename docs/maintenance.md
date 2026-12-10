@@ -87,13 +87,14 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 |---|---|---|---|
 | Warning | Act now, or work stops soon | `ALERT_BAD` (red) | `SLOW DOWN`, `sign in again` |
 | Caution | Act soon | `ALERT_WARN` / `WARN` (amber) | `BLACKOUT`, `login expired`, `backing off` |
-| Advisory | Useful now, act when convenient | `ALERT_ROUTE` / `ALERT_OK` | `SHIFT WORK`, `PRE-WARM` |
-| Status | No action | muted | `stale · 3m ago`, cost and cache rows |
+| Advisory | Useful now, act when convenient | `ALERT_ROUTE` / `ALERT_OK` | `SHIFT WORK`, `PRE-WARM`, `CACHE COLD` |
+| Status | No action | muted | `stale · 3m ago`, cost rows. Status never goes under an alert heading |
 
 **Shape.** `TAG  who · what (with a number) → what to do · when`
 
 - *Who* comes first: provider and slot (`Antigravity #2`), never "an account".
-- *What* is one fact, with a number and a unit (`5h window at 99%`, `23 pt ahead of its pace`).
+- *What* is one fact, with a number and a unit (`5h window at 99%`). Do not repeat a number the
+  cards already show (pace, reset countdown); name the state instead (`ahead of pace`).
 - *What to do* is an imperative verb (`pause`, `use Codex`, `sign in again`). If rota is already doing
   something about it, say what rota is doing (`backing off · retry 42m`).
 - *When* gives a clock time for events (`resets 21:00`) and a countdown for waits (`retry 42m`).
@@ -111,6 +112,8 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 | sign in again | only a new sign-in fixes this |
 | backing off | rota is waiting before it asks again, longer after each failure (75 min at most) |
 | lookup failed | the request failed for another reason (network, timeout). Retried automatically |
+| ahead of pace | a window is being used faster than an even spread to its reset |
+| new tokens | input, output and cache writes: everything except cache reads |
 
 Do not show raw codes (`relogin_required`, `http-401`) or internal jargon on the board. Put them in the details
 pane, after the plain sentence.
