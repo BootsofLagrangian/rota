@@ -1009,8 +1009,8 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
         assert not app.query_one("#details").display
         assert app.query_one("#pulse", Button).has_class("-on")
         pulse_rendered = app.query_one(PulsePanel).render().plain
-        assert "today +$432" in pulse_rendered
-        assert "Tokens 1.42B" in pulse_rendered and "cache hit" in pulse_rendered
+        assert "today $432" in pulse_rendered
+        assert "Tokens " not in pulse_rendered and "prices:" not in pulse_rendered
         # While PulsePanel is visible on screen, #top omits the duplicate BLACKOUT pill.
         assert "BLACKOUT" not in app.query_one("#top", Static).render().plain
 
@@ -1058,7 +1058,7 @@ def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
         ],
     )
     compact_money = "\n".join(t.plain for t in PulsePanel.section_money(data, 44, compact=True))
-    assert "today +$35" in compact_money
+    assert "Total $240 · today $35" in compact_money
     partial_days = PulsePanel.section_days(data, 50, max_rows=4)
     assert len(partial_days) == 4  # header + last 3 days ending in Today
     assert "Today" in partial_days[-1].plain and "Fri" in partial_days[1].plain
@@ -1565,7 +1565,7 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
     )
     money_txt = "\n".join(t.plain for t in PulsePanel.section_money(p_sample, 72))
     rhythm_txt = "\n".join(t.plain for t in PulsePanel.section_rhythm(p_sample, 40))
-    assert "● opus-5-5 $200  ·  ● gpt-6-astra $100" in money_txt
+    assert "Top models  ● opus-5-5 $200 · ● gpt-6-astra $100" in money_txt
     assert "▲" in rhythm_txt and "▲ now" in rhythm_txt
 
     # Zero-balance `Credits: 0` is suppressed in compact `brief_parts`, and `Included credits` omits "left".
@@ -1652,9 +1652,62 @@ def test_right_now_names_the_account_and_the_action():
     )
     console = Console(width=200, color_system=None)
     with console.capture() as cap:
-        for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now, compact=True):
+        for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now):
             console.print(line)
     text = cap.get()
-    assert "SLOW DOWN  Antigravity #2 5h window at 99%" in text and "pause or /compact" in text
-    assert "Antigravity 23 pt ahead of its pace, Claude 67 pt behind → use Claude" in text
-    assert "STOP?" not in text and "ROUTE" not in text
+    assert "SLOW DOWN  Antigravity #2 5h window at 99% → pause or /compact" in text
+    # Pace numbers live on the cards; the alert only names who is ahead and what to do.
+    assert "SHIFT WORK  Antigravity is ahead of pace → use Claude" in text
+    assert " pt " not in text and "STOP?" not in text and "ROUTE" not in text
+
+
+def _plain(lines):
+    return [line.plain.rstrip() for line in lines]
+
+
+def test_needs_attention_wraps_before_the_action_and_hides_info_rows():
+    from types import SimpleNamespace
+
+    from rota.domain.insights import Failover, Insights, Leverage, Prewarm, Session
+    from rota.ui.pulse_view import PulsePanel
+
+    now = time.time()
+    ins = Insights(
+        failover=Failover("agy", "claude", 23.0, -67.0, 50.0),
+        prewarms={"codex": Prewarm("3", "c3@example.test", 2400.0)},
+        leverages={"claude": Leverage("claude", 2.9, 7.0, 0.41, 0.62, 0.91, True)},
+        sessions={
+            "claude": Session("claude", "opus", 203_000, 30.0, 270.0, 0.85),  # cache still warm: no row
+            "agy": Session("agy", "gemini", 363_000, 1800.0, 0.0, 0.85),  # cache expired: CACHE COLD
+        },
+    )
+    data = SimpleNamespace(insights=ins)
+    wrapped = _plain(PulsePanel.section_now(data, 57, now))
+    assert wrapped[0] == "Needs attention"
+    assert "    → use Claude for ~50m" in wrapped
+    assert "    → send one request on #3 now to start its 5h clock" in wrapped
+    assert any("CACHE COLD  Antigravity session · last reply 30m ago" in line for line in wrapped)
+    assert "    → /compact before the next reply" in wrapped
+    assert not any("per 1% of quota" in line or "Claude session" in line for line in wrapped)
+    flat = PulsePanel.section_now(data, 57, now, wrap=False)
+    assert len(flat) == 4 and all(line.cell_len <= 57 for line in flat)
+    assert PulsePanel.section_now(SimpleNamespace(insights=Insights()), 57, now) == []
+
+
+def test_payoff_line_never_shows_a_negative_amount():
+    from types import SimpleNamespace
+
+    from rota.ui.pulse_view import PulsePanel
+
+    def line(api, plan, be=None, elapsed=0.3):
+        data = SimpleNamespace(api_total=api, plan_total=plan, break_even=be, month_elapsed=elapsed)
+        out = PulsePanel.payoff_line(data)
+        return out.plain if out is not None else None
+
+    # Passed the plan price but no break-even time recorded: the old code showed "$-32,600.0 to go".
+    assert line(33_700.0, 1_100.0) == "Plans paid off · +$32.6k beyond the plan price"
+    assert line(4_469.0, 1_600.0, be=time.mktime((2026, 12, 5, 21, 45, 0, 0, 0, -1))).startswith(
+        "Plans paid off Dec 05 21:45 · +$2,869 since"
+    )
+    assert line(500.0, 1_100.0) == "Plans pay off after $600 more · ~10.9 days at this pace"
+    assert line(0.0, 1_100.0) is None and line(500.0, 0.0) is None
