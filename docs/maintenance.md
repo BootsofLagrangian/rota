@@ -39,6 +39,7 @@ Start from the first failure in the log, not the latest. A 429 is often only the
 | The board stopped refreshing; `zlib.error ... incorrect header check` in the log | rota was reinstalled by copying over the folder of a running board | Traceback through `pyimod01_archive.py` | Restart the board. Install with `scripts/install-local.sh` from now on |
 | The AGY card lost its `Gemini 5h` / `Gemini weekly` rows after an agy update | The quota API returns the Gemini group only for agy's own `antigravity/cli/<version>` User-Agent | Compare `agy -p /usage` with the board; check `agy --version` | Update how `agy_rpc` builds its User-Agent; keep the fallback version current |
 | Codex still uses the old account after a switch | The `codex app-server` daemon keeps the login it started with | Details pane: "processes started before the switch" | Aftercare restarts only the daemon registered in `daemon.pid`. Never start a daemon that is not running |
+| Pulse dollar amounts look off for a new model | The API price table is old or was never fetched; Pulse no longer shows its age | `rota doctor` (`prices-stale`), `rota prices` | `rota prices update` (the only network fetch, so rota never runs it by itself) |
 
 If none of these match, collect the facts in section 3 and write a new row here once you find the cause.
 
@@ -78,8 +79,10 @@ releases are kept.
 Board text follows the conventions of aircraft crew alerting (FAA AC 25.1322-1: warning, caution, advisory) and
 of controlled maintenance language (ASD-STE100). A message is read in a glance by someone busy with other work.
 
-**Dark board.** When everything is normal, show nothing. Things rota handles by itself get at most one status
-line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
+**Dark board.** When everything is normal, show nothing. An alert must say something the cards do not
+already show: a spent window or a provider ahead of pace is visible on its card, so it is not an alert. Things
+rota handles by itself get at most one status line, in the past tense ("Codex app-server daemon restarted").
+Never a popup.
 
 **Levels.** Each level has one meaning and one color, and only that color.
 
@@ -87,7 +90,7 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 |---|---|---|---|
 | Warning | Act now, or work stops soon | `ALERT_BAD` (red) | `SLOW DOWN`, `sign in again` |
 | Caution | Act soon | `ALERT_WARN` / `WARN` (amber) | `BLACKOUT`, `login expired`, `backing off` |
-| Advisory | Useful now, act when convenient | `ALERT_ROUTE` / `ALERT_OK` | `SHIFT WORK`, `PRE-WARM`, `CACHE COLD` |
+| Advisory | Useful now, act when convenient | `ALERT_ROUTE` / `ALERT_OK` | `PRE-WARM`, `CACHE COLD` |
 | Status | No action | muted | `stale · 3m ago`, cost rows. Status never goes under an alert heading |
 
 **Shape.** `TAG  who · what (with a number) → what to do · when`
@@ -95,7 +98,7 @@ line, in the past tense ("Codex app-server daemon restarted"). Never a popup.
 - *Who* comes first: provider and slot (`Antigravity #2`), never "an account".
 - *What* is one fact, with a number and a unit (`5h window at 99%`). Do not repeat a number the
   cards already show (pace, reset countdown); name the state instead (`ahead of pace`).
-- *What to do* is an imperative verb (`pause`, `use Codex`, `sign in again`). If rota is already doing
+- *What to do* is an imperative verb (`pause`, `send one request on #3`, `sign in again`). If rota is already doing
   something about it, say what rota is doing (`backing off · retry 42m`).
 - *When* gives a clock time for events (`resets 21:00`) and a countdown for waits (`retry 42m`).
 - Report the cause, not each consequence. One login failure is one message, not a 401 line plus a 429 line.

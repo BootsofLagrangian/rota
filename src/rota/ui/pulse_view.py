@@ -279,8 +279,9 @@ class PulsePanel(Widget):
     def section_now(data, width, now, wrap=True):
         """What needs a decision now, one plain sentence each: whose account, what is happening, what to do.
 
-        Absent when nothing fired (dark board). Rows that would only inform are not shown here. With `wrap`, a
-        row too long for the panel takes two lines so its action is never cut off."""
+        Absent when nothing fired (dark board). Only what the cards cannot show: a spent window or a provider
+        ahead of pace is already on its card. With `wrap`, a row too long for the panel takes two lines so its
+        action is never cut off."""
         ins = data.insights
         if ins is None:
             return []
@@ -289,19 +290,12 @@ class PulsePanel(Widget):
         clock = lambda at: f"{datetime.fromtimestamp(at):%H:%M}"  # noqa: E731
         rows: list[Text] = []
         if ins.stop is not None:
-            st = ins.stop
             t = Text(" SLOW DOWN ", style=ALERT_BAD)
-            if st.provider:
-                t.append(f" {name(st.provider)} #{st.slot}", style=provider_color(st.provider))
-                t.append(
-                    f" 5h window at {st.used:.0f}%" if st.used is not None else " 5h window nearly spent"
-                )
-            else:
-                t.append(" late-night loop", style=SOFT)
+            t.append(" late-night loop", style=SOFT)
             t.append(" → pause or /compact", style=SOFT)
-            if st.recover_at:
-                t.append(f" · 5h resets {clock(st.recover_at)}", style=MUTED)
-            t.append(f" · last 30 min read ~{st.ratio:,.0f} context tokens per token written", style=MUTED)
+            t.append(
+                f" · last 30 min read ~{ins.stop.ratio:,.0f} context tokens per token written", style=MUTED
+            )
             rows.append(t)
         for provider, bo in ins.blackouts.items():
             if bo.gap_s > 0 and bo.first_reset_s is not None:
@@ -314,15 +308,6 @@ class PulsePanel(Widget):
                     style=WARN,
                 )
                 rows.append(t)
-        if ins.failover is not None:
-            f = ins.failover
-            t = Text(" SHIFT WORK ", style=ALERT_ROUTE)
-            t.append(f" {name(f.hot)}", style=provider_color(f.hot))
-            t.append(" is ahead of pace", style=SOFT)
-            t.append(f" → use {name(f.cool)}", style=SOFT)
-            if f.minutes:
-                t.append(f" for ~{countdown(f.minutes * 60)}", style=MUTED)
-            rows.append(t)
         for provider, pw in ins.prewarms.items():
             t = Text(" PRE-WARM ", style=ALERT_OK)
             t.append(f" {name(provider)}", style=provider_color(provider))

@@ -292,34 +292,6 @@ def prewarm(state: ProviderState, rate: float | None, now: float, pool: str = "g
 
 
 # ── 4. leverage: dollars of API work per quota point, cache hit health ──────────────────────────────
-@dataclass(frozen=True)
-class Leverage:
-    provider: str
-    cost_30m: float
-    quota_delta_30m: float | None
-    per_point: float | None  # USD of API-equivalent per quota percentage point
-    hit_30m: float | None  # cache-read share of context, last 30 min
-    hit_60m: float | None  # same, previous 30–60 min
-    cold: bool  # hit rate collapsed vs the baseline
-
-
-def leverage(provider: str, requests, prices, quota_delta_30m: float | None, now: float) -> Leverage | None:
-    recent = [r for r in requests if r[0] == provider and r[2] >= now - 1800]
-    older = [r for r in requests if r[0] == provider and now - 3600 <= r[2] < now - 1800]
-    if len(recent) < 3:
-        return None
-
-    def hit(rows):
-        context = sum(r[3] + r[4] + r[5] for r in rows)
-        return (sum(r[4] for r in rows) / context) if context else None
-
-    cost = sum(prices.cost(r[1], r[3], r[6], r[4], r[5], 0.0) for r in recent)
-    h30, h60 = hit(recent), hit(older) if len(older) >= 3 else None
-    per_point = cost / quota_delta_30m if quota_delta_30m and quota_delta_30m > 0.5 else None
-    cold = h30 is not None and h60 is not None and h60 - h30 >= 0.25
-    return Leverage(provider, cost, quota_delta_30m, per_point, h30, h60, cold)
-
-
 # ── 5. active session: context size, cache TTL countdown, what /compact would save ─────────────────
 @dataclass(frozen=True)
 class Session:
@@ -350,77 +322,24 @@ def session(
 # ── 6. stop-work: an agent spinning its wheels late in the window / late at night ─────────────────
 @dataclass(frozen=True)
 class StopWork:
+    """A late-night loop: the last 30 minutes mostly re-read context instead of writing anything. A spent 5h
+    window is not reported here; its card already shows it and rota rotates away from it."""
+
     ratio: float  # context tokens read per output token, last 30 min
     requests_30m: int
-    reason: str
-    recover_at: float | None  # when the active 5h window resets if you stop now
-    provider: str = ""  # whose active 5h window is nearly spent ("" for the late-night reason)
-    slot: str = ""
-    used: float | None = None  # that window's used %
 
 
-def stop_work(
-    requests, states: list[ProviderState], today_cost: float, now: float, pool: str = "gemini"
-) -> StopWork | None:
+def stop_work(requests, now: float) -> StopWork | None:
+    hour = datetime.fromtimestamp(now).hour
+    if not (hour >= 23 or hour < 6):
+        return None
     recent = [r for r in requests if r[2] >= now - 1800]
     if len(recent) < 12:
         return None
     output = sum(r[6] for r in recent)
     context = sum(r[3] + r[4] for r in recent)
     ratio = context / output if output else math.inf
-    hour = datetime.fromtimestamp(now).hour
-    late = hour >= 23 or hour < 6
-    hot = max(
-        (
-            (short_window(a, pool).used or 0, s.provider, a.slot)
-            for s in states
-            for a in s.accounts
-            if a.active and short_window(a, pool)
-        ),
-        default=None,
-    )
-    if hot is not None and hot[0] < 85:
-        hot = None
-    if ratio < 150 or not (late or hot):
-        return None
-    reason = "late-night loop" if late else "5h window nearly spent"
-    resets = [
-        short_window(a, pool).resets_at
-        for s in states
-        for a in s.accounts
-        if a.active and short_window(a, pool) and short_window(a, pool).resets_at
-    ]
-    return StopWork(
-        ratio,
-        len(recent),
-        reason,
-        min(resets) if resets else None,
-        provider=hot[1] if hot else "",
-        slot=hot[2] if hot else "",
-        used=hot[0] if hot else None,
-    )
-
-
-# ── 7. cross-engine failover: send work to the coolest provider for a while ───────────────────────
-@dataclass(frozen=True)
-class Failover:
-    hot: str
-    cool: str
-    hot_dev: float  # points above pace
-    cool_dev: float
-    minutes: float | None  # how long the hot provider needs to fall back to pace at its current rate
-
-
-def failover(deviations: dict[str, float], rates: dict[str, float | None]) -> Failover | None:
-    """`deviations`: provider → (used − pace) of its binding window in points; positive = ahead of pace."""
-    if len(deviations) < 2:
-        return None
-    hot, cool = max(deviations, key=deviations.get), min(deviations, key=deviations.get)
-    if deviations[hot] < 10 or deviations[cool] > 0 or hot == cool:
-        return None
-    rate = rates.get(hot)
-    minutes = deviations[hot] / rate * 60 if rate and rate > 0 else None
-    return Failover(hot, cool, deviations[hot], deviations[cool], minutes)
+    return StopWork(ratio, len(recent)) if ratio >= 150 else None
 
 
 # ── 8. rhythm-adjusted pace: where usage would sit given *your* weekly rhythm ──────────────────────
@@ -478,8 +397,6 @@ def compute(
     states: list[ProviderState],
     history,
     ledger,
-    prices,
-    pulse_today_cost: float,
     now: float,
     pool: str = "gemini",
 ) -> Insights:
@@ -487,9 +404,6 @@ def compute(
     out = Insights()
     week_rows = history.recent(now - 7 * 86400)
     growth_map = growth(week_rows, now - 7 * 86400)
-    rates: dict[str, float | None] = {}
-    deviations: dict[str, float] = {}
-    quota_30m: dict[str, float | None] = {}
     for state in states:
         for a in state.accounts:
             b = binding(a, growth_map, now, pool)
@@ -497,9 +411,7 @@ def compute(
                 out.bindings[a.key] = b
         active = next((a for a in state.accounts if a.active), None)
         short = short_window(active, pool) if active else None
-        week = weekly_window(active, pool) if active else None
         short_rate = None
-        rate = None
         if active and short:
             samples = (
                 []
@@ -508,35 +420,7 @@ def compute(
                     history.samples(active.key, short.key, now), short.resets_at, short.used, now
                 )
             )
-            short_rate = rate = ewma_rate(samples, now, idle_s=1800.0) if active.fresh(now) else None
-            earlier = [used for at, used in samples if at <= now - 1800]
-            quota_30m[state.provider] = (
-                max(0.0, short.used - earlier[-1]) if earlier and short.used is not None else None
-            )
-            frac = pace(active, short, now)
-            wfrac = pace(active, week, now) if week else None
-            devs = [
-                u - f * 100
-                for u, f in ((short.used, frac), (week.used if week else None, wfrac))
-                if u is not None and f is not None
-            ]
-            if devs:
-                deviations[state.provider] = max(devs)
-        elif active and week:
-            samples = (
-                []
-                if week.used is None
-                else cycle_samples(history.samples(active.key, week.key, now), week.resets_at, week.used, now)
-            )
-            rate = ewma_rate(samples, now, idle_s=3600.0) if active.fresh(now) else None
-            earlier = [used for at, used in samples if at <= now - 1800]
-            quota_30m[state.provider] = (
-                max(0.0, week.used - earlier[-1]) if earlier and week.used is not None else None
-            )
-            wfrac = pace(active, week, now)
-            if week.used is not None and wfrac is not None:
-                deviations[state.provider] = week.used - wfrac * 100
-        rates[state.provider] = rate
+            short_rate = ewma_rate(samples, now, idle_s=1800.0) if active.fresh(now) else None
         bo = blackout(state, short_rate, now, pool)
         if bo is not None:
             out.blackouts[state.provider] = bo
@@ -550,9 +434,6 @@ def compute(
         except Exception:
             requests = []
         for state in states:
-            lev = leverage(state.provider, requests, prices, quota_30m.get(state.provider), now)
-            if lev is not None:
-                out.leverages[state.provider] = lev
             ttl_s = (
                 3600.0
                 if state.provider == "claude"
@@ -563,7 +444,7 @@ def compute(
             ses = session(state.provider, requests, now, ttl_s=ttl_s)
             if ses is not None:
                 out.sessions[state.provider] = ses
-        out.stop = stop_work(requests, states, pulse_today_cost, now, pool=pool)
+        out.stop = stop_work(requests, now)
         for state in states:
             switched = history.last_switch(state.provider)
             since_switch = bool(switched) and switched >= now - 6 * 3600
@@ -577,7 +458,6 @@ def compute(
             mb = misbilled(state, rows, since, since_switch)
             if mb is not None:
                 out.misbilled[state.provider] = mb
-    out.failover = failover(deviations, rates)
     return out
 
 
@@ -586,9 +466,7 @@ class Insights:
     bindings: dict[str, Binding] = field(default_factory=dict)  # account key → Binding
     blackouts: dict[str, Blackout] = field(default_factory=dict)  # provider → Blackout
     prewarms: dict[str, Prewarm] = field(default_factory=dict)
-    leverages: dict[str, Leverage] = field(default_factory=dict)
     sessions: dict[str, Session] = field(default_factory=dict)
     stop: StopWork | None = None
-    failover: Failover | None = None
     misbilled: dict[str, Misbilled] = field(default_factory=dict)  # provider → requests billed elsewhere
     rhythm: list[float] = field(default_factory=list)  # 168 hour-of-week weights (USD)

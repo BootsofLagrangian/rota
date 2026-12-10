@@ -287,3 +287,19 @@ def test_fix_branch_names_are_valid_and_timeouts_and_messages_are_checked(tmp_pa
         _report(), "claude", tmp_path, leaky, identities=lambda: {"real@example.org"}, progress=lambda m: None
     )
     assert not result.ok and not any(c[:2] == ["git", "push"] for c in leaky.calls)
+
+
+NOW = 1_790_000_000.0
+
+
+def test_prices_check_names_an_old_or_missing_table():
+    from rota.engine.doctor import check_prices
+
+    week = 7 * 86400
+    assert check_prices(NOW - 86400, NOW, week) == []
+    old = check_prices(NOW - 52 * 86400, NOW, week)
+    assert [f.line() for f in old] == [
+        "ADVISORY  Pulse · the API price table is 52 days old → run rota prices update"
+    ]
+    assert old[0].fix == "user" and old[0].code == "prices-stale"
+    assert "built-in table" in check_prices(None, NOW, week)[0].what

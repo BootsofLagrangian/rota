@@ -232,9 +232,7 @@ def compute(
         except Exception:
             pass
     try:
-        pulse.insights = insight_rules.compute(
-            states, history, ledger, prices, pulse.today_cost, now, pool=pool
-        )
+        pulse.insights = insight_rules.compute(states, history, ledger, now, pool=pool)
     except Exception:
         pulse.insights = None
     rows = history.recent(now - days * 86400)

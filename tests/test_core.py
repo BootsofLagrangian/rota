@@ -631,10 +631,6 @@ def test_insights_rules():
     assert pw is not None and pw.slot == "2" and round(pw.active_exhaust_s / 3600, 1) == 2.0
     assert insights.prewarm(state, 5.0, NOW) is None  # 16 h of headroom: nothing to pre-warm yet
 
-    fo = insights.failover({"claude": 24.0, "codex": -38.0, "agy": -51.0}, {"claude": 18.0})
-    assert fo is not None and (fo.hot, fo.cool) == ("claude", "agy") and round(fo.minutes) == 80
-    assert insights.failover({"claude": 5.0, "codex": -3.0}, {}) is None
-
     weights = [0.0] * 168
     for hour in range(9, 18):  # work only 09–18 every day
         for day in range(7):
@@ -647,12 +643,15 @@ def test_insights_rules():
     mine = insights.rhythm_pace(weights, start, start + 86400, noon)
     assert round(linear, 2) == 0.5 and round(mine, 2) == round(3 / 9, 2)  # 3 of 9 working hours done by noon
 
-    reqs = [("claude", "claude-opus-5-5", NOW - 60 * i, 1000, 200_000, 0, 50) for i in range(20)]
-    stop = insights.stop_work(reqs, [state], 100.0, NOW)
-    hot_state = ProviderState("claude", "Claude Code", [replace(a, windows=(replace(five, used=90), week))])
-    stop_hot = insights.stop_work(reqs, [hot_state], 100.0, NOW)
-    assert stop_hot is not None and stop_hot.ratio > 150 and stop_hot.requests_30m == 20
-    assert stop is None or stop.reason == "late-night loop"  # depends on the local hour of NOW
+    # SLOW DOWN only for a late-night loop; a spent 5h window shows on its card and rota rotates away.
+    midnight = datetime.fromtimestamp(NOW).replace(hour=0, minute=30).timestamp()
+    afternoon = midnight + 14 * 3600
+    loop = [("claude", "claude-opus-5-5", midnight - 60 * i, 1000, 200_000, 0, 50) for i in range(20)]
+    stop = insights.stop_work(loop, midnight)
+    assert stop is not None and stop.ratio > 150 and stop.requests_30m == 20
+    assert insights.stop_work([(*r[:2], r[2] + 14 * 3600, *r[3:]) for r in loop], afternoon) is None
+    writing = [(*r[:6], 5_000) for r in loop]  # enough output per context read: not a loop
+    assert insights.stop_work(writing, midnight) is None
 
 
 def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
@@ -683,7 +682,6 @@ def test_pulse_carries_insights_from_history_and_ledger(tmp_path):
     assert b.binding == "5h" and 5.0 < b.weekly_per_burst < 5.5 and 7 < b.bursts_left < 8
     assert "claude" in ins.blackouts and ins.blackouts["claude"].rate > 0
     assert ins.sessions["claude"].context_tokens == 151_000 and ins.sessions["claude"].ttl_left_s > 0
-    assert ins.leverages["claude"].hit_30m is not None and ins.leverages["claude"].hit_30m > 0.9
 
 
 def test_growth_tolerates_reset_stamp_jitter():
@@ -1249,18 +1247,16 @@ def test_weekly_only_insights_cache_ttl_and_external_switch_misbilling(tmp_path)
         ProviderState("claude", "Claude Code", [u1]),
         ProviderState("codex", "OpenAI Codex", [c1, c2]),
     ]
-    ins = insights.compute(states, h, ledger, book, 50.0, NOW)
+    ins = insights.compute(states, h, ledger, NOW)
     assert insights.short_window(u1) is None
     assert "claude" not in ins.prewarms
-    assert ins.leverages["claude"].per_point is not None
-    assert ins.failover is not None and ins.failover.hot == "claude" and ins.failover.cool == "codex"
     assert ins.sessions["claude"].ttl_left_s == 0.0
     assert "codex" not in ins.misbilled
 
     # Recording a 1h cache write upgrades Claude session TTL to 1h; a recent wrong-account request flags misbilled.
     ledger.seed([("claude", "claude-opus-5-5", int(NOW // 3600), 1000, 0, 0, 5000, 100)])
     ledger.seed_requests([("codex", "gpt-6-astra", NOW - 300, 1_000, 10_000, 0, 100, "acct-old")])
-    ins2 = insights.compute(states, h, ledger, book, 50.0, NOW)
+    ins2 = insights.compute(states, h, ledger, NOW)
     assert ins2.sessions["claude"].ttl_left_s > 3000
     assert "codex" in ins2.misbilled
 

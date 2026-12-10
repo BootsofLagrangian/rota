@@ -387,6 +387,17 @@ def check_agy_gemini(states: list[ProviderState]) -> list[Finding]:
     return out
 
 
+def check_prices(fetched_at: float | None, now: float, stale_after: float) -> list[Finding]:
+    """API-equivalent cost on Pulse uses the fetched price table; say when it is old or was never fetched."""
+    if fetched_at is None:
+        what = "API prices come from the built-in table"
+    elif now - fetched_at > stale_after:
+        what = f"the API price table is {int((now - fetched_at) // 86400)} days old"
+    else:
+        return []
+    return [Finding("advisory", "prices-stale", "Pulse", what, "run rota prices update", "user")]
+
+
 # ── run ───────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -450,4 +461,8 @@ def run(monitor, now: float | None = None, demo: bool = False) -> Report:
     causes = {f.code for f in report.findings}
     add(_guard("accounts", check_accounts, states, now, causes))
     add(_guard("agy gemini", check_agy_gemini, states))
+    if getattr(monitor, "prices", None) is not None:
+        from ..records.prices import STALE_AFTER
+
+        add(_guard("prices", check_prices, monitor.prices.fetched_at, now, STALE_AFTER))
     return report
