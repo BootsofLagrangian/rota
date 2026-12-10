@@ -254,8 +254,8 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
             if b_ins is not None:
                 body.append("Binding: ", style=MUTED)
                 body.append(
-                    f"{b_ins.binding} window · one full 5h burst costs {b_ins.weekly_per_burst:.0f} weekly pt"
-                    f" · {b_ins.bursts_left:.1f} full bursts left",
+                    f"{b_ins.binding} window · one full 5h window uses {b_ins.weekly_per_burst:.0f}% of the weekly window"
+                    f" · {b_ins.bursts_left:.1f} full 5h windows left",
                     style=SOFT,
                 )
                 if b_ins.per_day is not None:

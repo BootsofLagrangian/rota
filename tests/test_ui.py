@@ -1090,7 +1090,7 @@ def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
     assert "Benefits & coverage" in info
     assert "2 available" in info and "4.20 / 30 USD" in info and "Argon, Flash" in info
     assert "Operational insights" in info
-    assert "4.2 full bursts left" in info
+    assert "4.2 full 5h windows left" in info and "18% of the weekly window" in info
     assert "no 5-hour cap on #1, #2 · weekly headroom governs" in info
     assert "lasts 0m" not in info
     assert WARN  # sanity check palette import
@@ -1637,28 +1637,26 @@ def test_status_label_says_what_is_wrong():
     assert status_label(replace(base, status="ok"), now) == "stale"
 
 
-def test_right_now_names_the_account_and_the_action():
+def test_needs_attention_only_says_what_the_cards_cannot():
     from types import SimpleNamespace
 
     from rich.console import Console
 
-    from rota.domain.insights import Failover, Insights, StopWork
+    from rota.domain.insights import Insights, StopWork
     from rota.ui.pulse_view import PulsePanel
 
     now = time.time()
-    ins = Insights(
-        stop=StopWork(255.0, 20, "5h window nearly spent", now + 3600, provider="agy", slot="2", used=99.0),
-        failover=Failover("agy", "claude", 23.0, -67.0, None),
-    )
     console = Console(width=200, color_system=None)
     with console.capture() as cap:
-        for line in PulsePanel.section_now(SimpleNamespace(insights=ins), 190, now):
+        for line in PulsePanel.section_now(
+            SimpleNamespace(insights=Insights(stop=StopWork(255.0, 20))), 190, now
+        ):
             console.print(line)
     text = cap.get()
-    assert "SLOW DOWN  Antigravity #2 5h window at 99% → pause or /compact" in text
-    # Pace numbers live on the cards; the alert only names who is ahead and what to do.
-    assert "SHIFT WORK  Antigravity is ahead of pace → use Claude" in text
-    assert " pt " not in text and "STOP?" not in text and "ROUTE" not in text
+    assert "SLOW DOWN  late-night loop → pause or /compact" in text
+    assert "SHIFT WORK" not in text and " pt " not in text
+    # Nothing fired: no heading at all.
+    assert PulsePanel.section_now(SimpleNamespace(insights=Insights()), 190, now) == []
 
 
 def _plain(lines):
@@ -1668,14 +1666,13 @@ def _plain(lines):
 def test_needs_attention_wraps_before_the_action_and_hides_info_rows():
     from types import SimpleNamespace
 
-    from rota.domain.insights import Failover, Insights, Leverage, Prewarm, Session
+    from rota.domain.insights import Blackout, Insights, Prewarm, Session
     from rota.ui.pulse_view import PulsePanel
 
     now = time.time()
     ins = Insights(
-        failover=Failover("agy", "claude", 23.0, -67.0, 50.0),
+        blackouts={"claude": Blackout(3600.0, 7200.0, 3600.0, 25.0)},
         prewarms={"codex": Prewarm("3", "c3@example.test", 2400.0)},
-        leverages={"claude": Leverage("claude", 2.9, 7.0, 0.41, 0.62, 0.91, True)},
         sessions={
             "claude": Session("claude", "opus", 203_000, 30.0, 270.0, 0.85),  # cache still warm: no row
             "agy": Session("agy", "gemini", 363_000, 1800.0, 0.0, 0.85),  # cache expired: CACHE COLD
@@ -1684,11 +1681,11 @@ def test_needs_attention_wraps_before_the_action_and_hides_info_rows():
     data = SimpleNamespace(insights=ins)
     wrapped = _plain(PulsePanel.section_now(data, 57, now))
     assert wrapped[0] == "Needs attention"
-    assert "    → use Claude for ~50m" in wrapped
+    assert any(line.startswith(" BLACKOUT  Claude every account runs out in 1h00m") for line in wrapped)
     assert "    → send one request on #3 now to start its 5h clock" in wrapped
     assert any("CACHE COLD  Antigravity session · last reply 30m ago" in line for line in wrapped)
     assert "    → /compact before the next reply" in wrapped
-    assert not any("per 1% of quota" in line or "Claude session" in line for line in wrapped)
+    assert not any("Claude session" in line or "CACHE COLD  Claude" in line for line in wrapped)
     flat = PulsePanel.section_now(data, 57, now, wrap=False)
     assert len(flat) == 4 and all(line.cell_len <= 57 for line in flat)
     assert PulsePanel.section_now(SimpleNamespace(insights=Insights()), 57, now) == []

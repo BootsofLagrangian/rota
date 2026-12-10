@@ -289,11 +289,11 @@ class BoardPanesMixin:
                 line.append(f"  pace {frac * 100:.0f}%", style=MUTED)
                 mine = rhythm_mark(a, w, now, data.rhythm)
                 if mine is not None and abs(mine - frac) >= 0.03:
-                    line.append(f" ({sign} pt", style=WARN if gap > 10 else MUTED)
+                    line.append(f" ({sign} points", style=WARN if gap > 10 else MUTED)
                     line.append(f" · rhythm {mine * 100:.0f}%", style=ACCENT)
                     line.append(")", style=WARN if gap > 10 else MUTED)
                 else:
-                    line.append(f" ({sign} pt)", style=WARN if gap > 10 else MUTED)
+                    line.append(f" ({sign} points)", style=WARN if gap > 10 else MUTED)
             if fresh:
                 step = window_trend_text(w, samples, now, None, idle=True)
                 if step.plain:
@@ -339,8 +339,8 @@ class BoardPanesMixin:
                 line = fit(Text("Binding", style=MUTED), key_width) + Text("  ")
                 line.append(f"{b.binding} window", style=f"bold {WARN if b.binding == 'weekly' else OK}")
                 line.append(
-                    f" · one full 5h burst costs {b.weekly_per_burst:.0f} weekly pt"
-                    f" · {b.bursts_left:.1f} full bursts left",
+                    f" · one full 5h window uses {b.weekly_per_burst:.0f}% of the weekly window"
+                    f" · {b.bursts_left:.1f} full 5h windows left",
                     style=SOFT,
                 )
                 if b.per_day is not None:
