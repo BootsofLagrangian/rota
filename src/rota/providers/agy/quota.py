@@ -35,7 +35,7 @@ class UsageError(Exception):
         self.kind = kind  # "auth", "http-<code>", "network", "empty"
 
 
-def fetch(token: str, project: str | None = None) -> dict:
+def fetch(token: str, project: str | None = None, track: str | None = None) -> dict:
     """Fetch and normalize one account's quota. Raises UsageError."""
     last: UsageError | None = None
     for host in HOSTS:
@@ -43,11 +43,13 @@ def fetch(token: str, project: str | None = None) -> dict:
         for attempt in range(2):
             try:
                 if not proj:
-                    proj = _call(host, "/v1internal:loadCodeAssist", {}, token).get("cloudaicompanionProject")
+                    proj = _call(host, "/v1internal:loadCodeAssist", {}, token, track).get(
+                        "cloudaicompanionProject"
+                    )
                 if not proj:
                     last = UsageError("empty", f"{host}: no project in loadCodeAssist")
                     break
-                resp = _call(host, "/v1internal:retrieveUserQuotaSummary", {"project": proj}, token)
+                resp = _call(host, "/v1internal:retrieveUserQuotaSummary", {"project": proj}, token, track)
                 return {"ts": time.time(), "project": proj, "host": host, "groups": normalize(resp)}
             except urllib.error.HTTPError as e:
                 if e.code == 401:

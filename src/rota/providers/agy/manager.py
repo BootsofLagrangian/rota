@@ -302,7 +302,11 @@ class Manager:
             try:
                 reading = _stabilize_reading(
                     rec.get("reading"),
-                    fetch(cred.access_token or "", (rec.get("reading") or {}).get("project")),
+                    fetch(
+                        cred.access_token or "",
+                        (rec.get("reading") or {}).get("project"),
+                        cred.account_track,
+                    ),
                 )
                 status, err = "ok", None
                 break

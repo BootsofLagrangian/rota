@@ -171,7 +171,7 @@ def test_expired_inactive_login_renews_in_session_dir(backend, monkeypatch):
         return agy.Check(True, "ok")
 
     monkeypatch.setattr(agy, "check_login", check)
-    monkeypatch.setattr("rota.providers.agy.manager.fetch", lambda token, project: reading())
+    monkeypatch.setattr("rota.providers.agy.manager.fetch", lambda token, project, track=None: reading())
     rows = backend.snapshot()
     assert rows[1]["usageStatus"] == "ok"
     assert load_cred(2).access_token == "renewed"
@@ -182,7 +182,7 @@ def test_http_401_renews_once_then_retries(backend, monkeypatch):
     seed(backend)
     calls = []
 
-    def fetch(token, project):
+    def fetch(token, project, track=None):
         calls.append(token)
         if token != "renewed":
             raise usage.UsageError("auth", "rejected")
@@ -365,7 +365,7 @@ def test_provider_uses_internal_backend_and_cli_add(backend, monkeypatch, tmp_pa
 def test_rpc_falls_back_and_reloads_stale_project(monkeypatch):
     calls = []
 
-    def rpc(host, path, body, token):
+    def rpc(host, path, body, token, track=None):
         calls.append((host, path, body))
         if host == usage.HOSTS[0]:
             raise urllib.error.URLError("offline")
@@ -487,7 +487,7 @@ def test_agy_force_refresh_bypasses_insight_cache_for_tier_upgrade(backend, monk
     tier = {"id": "g1-ultra-lite-tier", "name": "Google AI Ultra"}
     calls = 0
 
-    def fake_rpc(host, path, body, token):
+    def fake_rpc(host, path, body, token, track=None):
         nonlocal calls
         calls += 1
         if tier["id"] == "ERROR":
@@ -555,3 +555,63 @@ def test_unified_sign_in_is_seen_registered_and_switched(backend):
     assert Credential(paths.unified_token_file(gdir).read_text()).identity().email == "one@example.test"
     assert not paths.token_file(gdir).exists()
     assert manager.active(reg).slot == 1
+
+
+def test_rpc_sends_the_login_account_track(monkeypatch):
+    """2026-12-19: a login from agy's unified sign-in got no project (so no quota) without this header."""
+    from rota.providers.agy import rpc
+
+    sent = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def urlopen(req, timeout):
+        sent.append({k.lower(): v for k, v in req.header_items()})
+        return Answer()
+
+    monkeypatch.setattr(rpc, "agy_version", lambda: "1.6.1")
+    monkeypatch.setattr(rpc.urllib.request, "urlopen", urlopen)
+    rpc.agy_rpc("host.example.test", "/v1internal:loadCodeAssist", {}, "fake-token", "consumer")
+    rpc.agy_rpc("host.example.test", "/v1internal:loadCodeAssist", {}, "fake-token")
+    assert sent[0]["x-aicode-account-track"] == "consumer"
+    assert "x-aicode-account-track" not in sent[1]
+
+
+@pytest.mark.parametrize(("method", "track"), [("consumer", "consumer"), ("Weird Value", None), (None, None)])
+def test_account_track_comes_from_auth_method(method, track):
+    data = credential().data
+    data["auth_method"] = method
+    assert Credential(json.dumps(data)).account_track == track
+
+
+def test_quota_and_plan_lookups_carry_the_track(backend, monkeypatch):
+    from rota.providers import builtin as providers
+
+    one, _ = seed(backend)
+    data = one.data | {"auth_method": "consumer", "unified": True}
+    save_cred(1, Credential(json.dumps(data)))
+    tracks = []
+
+    def rpc(host, path, body, token, track=None):
+        tracks.append((path.rsplit(":", 1)[-1], track))
+        if "loadCodeAssist" in path:
+            return {"cloudaicompanionProject": "aicode-consumers"}
+        return {"groups": []} if "Quota" in path else {"models": {}}
+
+    monkeypatch.setattr(usage, "_call", rpc)
+    monkeypatch.setattr(providers, "agy_rpc", rpc)
+    usage.fetch("fake-token", None, Credential(json.dumps(data)).account_track)
+    provider = AgyProvider()
+    provider._backend = backend
+    provider.model_quota("1", time.time(), force=True)
+    provider.insight("1", time.time(), force=True)
+    assert tracks and all(t == "consumer" for _, t in tracks)
+    assert {"loadCodeAssist", "retrieveUserQuotaSummary", "fetchAvailableModels"} <= {p for p, _ in tracks}

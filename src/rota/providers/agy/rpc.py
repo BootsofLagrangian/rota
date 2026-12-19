@@ -33,20 +33,29 @@ def agy_version(now: float | None = None) -> str:
     return _agy_version[1]
 
 
-def agy_rpc(host: str, path: str, body: dict, token: str) -> dict:
+def agy_rpc(host: str, path: str, body: dict, token: str, track: str | None = None) -> dict:
     """The call aswap makes, identified as the agy CLI. `daily-cloudcode-pa` (the host agy itself uses) lists
     the Gemini quota group only to a `antigravity/cli/<version>` User-Agent; any other client gets just the
     Claude/GPT group. Verified 2026-10-19 by capturing agy's own `/usage` requests: the UA was the sole
-    difference."""
+    difference.
+
+    ``track`` is the login's ``auth_method`` (:attr:`Credential.account_track`), sent as agy 1.6.1 sends it,
+    in ``X-Aicode-Account-Track``. A login from agy's unified sign-in (a different OAuth client) gets no
+    Code Assist project from ``loadCodeAssist`` without it, so no quota. Captured 2026-12-19 with
+    `agy -p /quota` through a local proxy; the header alone made the difference, and older logins answer
+    the same with or without it."""
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": f"antigravity/cli/{agy_version()}",
+    }
+    if track:
+        headers["X-Aicode-Account-Track"] = track
     req = urllib.request.Request(
         f"https://{host}{path}",
         data=json.dumps(body).encode(),
         method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": f"antigravity/cli/{agy_version()}",
-        },
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode("utf-8"))
