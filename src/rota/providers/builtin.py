@@ -491,23 +491,25 @@ class AgyProvider:
 
         cred = load_cred(int(slot))
         if cred is None or cred.expired(now) or not cred.access_token:
-            return None
-        return cred.access_token
+            return None, None
+        return cred.access_token, cred.account_track
 
-    def _call(self, slot: str, token: str, path: str, body: dict | None = None) -> dict:
+    def _call(
+        self, slot: str, token: str, path: str, body: dict | None = None, track: str | None = None
+    ) -> dict:
         """One RPC on the hosts agy uses, with the account's Code Assist project cached per slot."""
         last: Exception | None = None
         for host in HOSTS:
             try:
                 project = self._project.get(slot)
                 if not project:
-                    project = agy_rpc(host, "/v1internal:loadCodeAssist", {}, token).get(
+                    project = agy_rpc(host, "/v1internal:loadCodeAssist", {}, token, track).get(
                         "cloudaicompanionProject"
                     )
                     if not project:
                         continue
                     self._project[slot] = project
-                return agy_rpc(host, path, {"project": project, **(body or {})}, token)
+                return agy_rpc(host, path, {"project": project, **(body or {})}, token, track)
             except Exception as exc:  # try the next host; never surface upstream payloads
                 last = exc
                 self._project.pop(slot, None)
@@ -551,9 +553,12 @@ class AgyProvider:
         windows: list[Window] = []
         families: list[str] = []
         try:
-            token = self._token(slot, now)
+            token, track = self._token(slot, now)
             if token:
-                models = self._call(slot, token, "/v1internal:fetchAvailableModels").get("models") or {}
+                models = (
+                    self._call(slot, token, "/v1internal:fetchAvailableModels", track=track).get("models")
+                    or {}
+                )
                 windows = gemini_pools(models, now)
                 if cached:
                     windows = self._stabilize_model_windows(
@@ -596,12 +601,12 @@ class AgyProvider:
             return cached[1]
         benefits: tuple[Benefit, ...] = ()
         try:
-            token = self._token(slot, now)
+            token, track = self._token(slot, now)
             if token:
                 info = {}
                 for host in HOSTS:
                     try:
-                        info = agy_rpc(host, "/v1internal:loadCodeAssist", {}, token)
+                        info = agy_rpc(host, "/v1internal:loadCodeAssist", {}, token, track)
                         break
                     except Exception:
                         continue

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -95,6 +96,12 @@ class Credential:
     @property
     def expiry(self) -> float | None:
         return parse_rfc3339(self.token.get("expiry"))
+
+    @property
+    def account_track(self) -> str | None:
+        """``auth_method`` ("consumer" so far), which agy sends as ``X-Aicode-Account-Track`` (see agy_rpc)."""
+        value = self.data.get("auth_method")
+        return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]*", value) else None
 
     def expired(self, now: float | None = None, margin: float = 60) -> bool:
         exp = self.expiry
