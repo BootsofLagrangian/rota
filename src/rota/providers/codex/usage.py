@@ -23,9 +23,12 @@ DEFAULT_REFRESH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 class CodexUsageError(Exception):
     """Codex usage could not be fetched or decoded."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(self, message: str, *, status_code: int | None = None, kind: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # A diagnostics error code (rota.domain.diagnostics) when the cause is the login itself, so the board
+        # says "login expired" / "sign in again" instead of "lookup failed".
+        self.kind = kind
 
 
 def usage_url(base_url: str) -> str:
@@ -346,6 +349,7 @@ def fetch_codex_usage(
                 "Codex OAuth token is expired or unauthorized; run 'codex login', "
                 "then refresh it with 'rota add codex'",
                 status_code=exc.code,
+                kind=f"http-{exc.code}",
             ) from exc
         raise CodexUsageError(f"Codex usage request failed ({exc.code})", status_code=exc.code) from exc
     except (urllib.error.URLError, OSError) as exc:
@@ -425,6 +429,7 @@ def refresh_codex_auth(
                 "Codex refresh token is expired, revoked, or already used; "
                 "run 'codex login', then refresh it with 'rota add codex'",
                 status_code=exc.code,
+                kind="invalid_grant",
             ) from exc
         raise CodexUsageError(f"Codex token refresh failed ({exc.code})", status_code=exc.code) from exc
     except (urllib.error.URLError, OSError) as exc:

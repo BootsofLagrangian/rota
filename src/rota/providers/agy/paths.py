@@ -33,7 +33,29 @@ def cli_dir(gdir: Path) -> Path:
 
 
 def token_file(gdir: Path) -> Path:
+    """The login file agy has always used (agy's own name for it is the "legacy" one since 1.6.1)."""
     return cli_dir(gdir) / "antigravity-oauth-token"
+
+
+def unified_token_file(gdir: Path) -> Path:
+    return cli_dir(gdir) / "antigravity-oauth-token-unified"
+
+
+def unified_marker(gdir: Path) -> Path:
+    return cli_dir(gdir) / "antigravity-oauth-token-unified-session"
+
+
+def live_token_file(gdir: Path) -> Path:
+    """The login file agy reads in ``gdir``.
+
+    agy 1.6.1 added a "unified" Google sign-in. ``/logout`` followed by that sign-in deletes
+    ``antigravity-oauth-token`` and writes ``antigravity-oauth-token-unified`` plus an empty
+    ``antigravity-oauth-token-unified-session`` marker. agy then reads only the unified file while the
+    marker exists, and only the old file while it does not; the other file is ignored either way.
+    Both files hold the same JSON blob, and either kind of blob works in either file. Checked
+    2026-12-19 with ``agy models`` on test directories holding each combination.
+    """
+    return unified_token_file(gdir) if unified_marker(gdir).exists() else token_file(gdir)
 
 
 def accounts_file() -> Path:

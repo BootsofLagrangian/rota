@@ -619,7 +619,7 @@ class CodexAccountSwitcher:
         return UsageEntry(
             last_good=previous.last_good if previous else None,
             fetched_at=previous.fetched_at if previous else None,
-            last_error=str(exc),
+            last_error=getattr(exc, "kind", None) or str(exc),
             consecutive_failures=(previous.consecutive_failures + 1) if previous else 1,
         )
 
