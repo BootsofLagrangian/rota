@@ -3,6 +3,7 @@
 import base64
 import json
 import time
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from rota.providers.builtin import CodingProvider
 from rota.providers.claude import oauth
 from rota.providers.claude.snapshot import Platform
 from rota.providers.codex import switcher as codex
+from rota.providers.codex import usage as codex_usage
 from rota.providers.codex.usage import CodexUsageError
 from rota.providers.errors import ConfigError, SwitchError
 from rota.system.profiles import profile_directory
@@ -260,6 +262,52 @@ def test_codex_active_401_does_not_consume_refresh_token(homes, monkeypatch):
     state = provider.backend.accounts_snapshot(fetch={"1"})
     assert state.accounts[0].usage.last_error
     assert json.loads((homes[1] / "auth.json").read_text()) == codex_auth("one")
+
+
+def test_codex_login_failures_read_as_login_trouble_not_lookup_failed(homes, monkeypatch):
+    """2026-12-19: a dead Codex login showed "lookup failed · rota retries", so nobody signed in again."""
+    from rota.domain.diagnostics import status_label
+
+    provider = seed_codex(homes)
+    monkeypatch.setattr(
+        codex,
+        "fetch_codex_usage",
+        lambda *a, **kw: (_ for _ in ()).throw(CodexUsageError("expired", status_code=401, kind="http-401")),
+    )
+    monkeypatch.setattr(
+        codex,
+        "refresh_codex_auth",
+        lambda *a: (_ for _ in ()).throw(CodexUsageError("used", status_code=400, kind="invalid_grant")),
+    )
+    now = time.time()
+    active, inactive = provider.collect().accounts
+    assert status_label(active, now) == "login expired" and "HTTP 401" in active.diagnostic
+    assert status_label(inactive, now) == "sign in again"
+
+
+def test_codex_http_errors_carry_login_kinds(monkeypatch):
+    def reject(code):
+        def urlopen(*a, **kw):
+            raise urllib.error.HTTPError("https://example.test", code, "x", {}, None)
+
+        return urlopen
+
+    auth = codex_auth("one")
+    monkeypatch.setattr(codex_usage.urllib.request, "urlopen", reject(401))
+    with pytest.raises(CodexUsageError) as usage_err:
+        codex_usage.fetch_codex_usage(auth)
+    monkeypatch.setattr(codex_usage, "codex_client_id", lambda a: "client-4242")
+    monkeypatch.setattr(codex_usage.urllib.request, "urlopen", reject(400))
+    with pytest.raises(CodexUsageError) as refresh_err:
+        codex_usage.refresh_codex_auth(auth)
+    monkeypatch.setattr(codex_usage.urllib.request, "urlopen", reject(500))
+    with pytest.raises(CodexUsageError) as other_err:
+        codex_usage.fetch_codex_usage(auth)
+    assert (usage_err.value.kind, refresh_err.value.kind, other_err.value.kind) == (
+        "http-401",
+        "invalid_grant",
+        None,
+    )
 
 
 def test_codex_failed_usage_retains_timestamp_and_blocks_rotation(homes, monkeypatch):

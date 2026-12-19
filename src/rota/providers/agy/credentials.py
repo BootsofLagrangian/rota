@@ -10,7 +10,9 @@ agy keeps one JSON blob per login::
 
 Where the blob lives depends on the platform:
 
-* Linux without a desktop keyring: a 0600 file, ``<gemini_dir>/antigravity-cli/antigravity-oauth-token``.
+* Linux without a desktop keyring: a 0600 file, ``<gemini_dir>/antigravity-cli/antigravity-oauth-token``,
+  or ``antigravity-oauth-token-unified`` after a unified sign-in (agy 1.6.1+, see
+  :func:`rota.providers.agy.paths.live_token_file`).
   ``agy --gemini_dir=<dir>`` reads the file in that directory, so several accounts can run
   side by side. This is the only backend that isolates sessions.
 * Windows: Credential Manager, generic credential ``gemini:antigravity``. It is global:
@@ -31,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rota.providers.agy.files import write_atomic
-from rota.providers.agy.paths import IS_MACOS, IS_WINDOWS, token_file
+from rota.providers.agy.paths import IS_MACOS, IS_WINDOWS, live_token_file
 
 KEYRING_SERVICE = "gemini"
 KEYRING_USER = "antigravity"
@@ -171,7 +173,11 @@ class FileBackend(Backend):
 
     def __init__(self, gdir: Path):
         self.gdir = gdir
-        self.path = token_file(gdir)
+
+    @property
+    def path(self) -> Path:
+        """The file agy reads now. Looked up on each use: a sign-in in agy can change it."""
+        return live_token_file(self.gdir)
 
     def read(self) -> Credential | None:
         try:

@@ -520,3 +520,38 @@ def test_agy_force_refresh_bypasses_insight_cache_for_tier_upgrade(backend, monk
     tier["id"] = "ERROR"
     fallback = provider.collect(force=True)
     assert fallback.accounts[0].plan == "Ultra"
+
+
+def test_file_backend_follows_agy_unified_sign_in(tmp_path):
+    """agy 1.6.1 reads antigravity-oauth-token-unified while the -unified-session marker exists, else the old file."""
+    gdir = tmp_path / "gemini"
+    old, new = credential("old@example.test"), credential("new@example.test")
+    fb = FileBackend(gdir)
+    fb.write(old)
+    assert fb.path == paths.token_file(gdir) and fb.read().raw == old.raw
+    paths.unified_token_file(gdir).write_text(new.raw)
+    assert fb.read().raw == old.raw  # no marker: agy ignores the unified file
+    paths.unified_marker(gdir).touch()
+    assert fb.path == paths.unified_token_file(gdir) and fb.read().raw == new.raw
+    fb.write(credential("third@example.test"))
+    assert fb.read().identity().email == "third@example.test"
+    assert paths.token_file(gdir).read_text() == old.raw
+    fb.delete()
+    assert not paths.unified_token_file(gdir).exists() and fb.read() is None
+
+
+def test_unified_sign_in_is_seen_registered_and_switched(backend):
+    """2026-12-19 on a server: after /logout and the unified sign-in, the old token file was gone and rota saw
+    no agy login at all, so the account could not be added back."""
+    gdir = paths.gemini_dir()
+    one, two = seed(backend, active=False)
+    paths.cli_dir(gdir).mkdir(parents=True, exist_ok=True)
+    paths.unified_marker(gdir).touch()
+    paths.unified_token_file(gdir).write_text(two.raw)
+    manager = Manager(backend=FileBackend(gdir))
+    reg = Registry.load()
+    assert manager.active(reg).slot == 2
+    manager.switch(reg, reg.get(1), verify=False)
+    assert Credential(paths.unified_token_file(gdir).read_text()).identity().email == "one@example.test"
+    assert not paths.token_file(gdir).exists()
+    assert manager.active(reg).slot == 1
