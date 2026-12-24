@@ -38,10 +38,12 @@ class Event:
 
 
 def _coupons(account, now: float) -> int:
+    """Reset coupons still held. The reading names only the first expiry, so one is taken off once it passes."""
     for b in account.benefits:
-        if b.label == "Reset coupons" and (b.expires_at is None or b.expires_at > now):
+        if b.label == "Reset coupons":
             count = b.value.split(" ")[0]
-            return int(count) if count.isdigit() else 0
+            gone = b.expires_at is not None and b.expires_at <= now
+            return max(0, int(count) - gone) if count.isdigit() else 0
     return 0
 
 

@@ -160,6 +160,7 @@ def test_a_full_window_says_when_the_account_holds_a_coupon():
 
     assert whats(Benefit("Reset coupons", "1 available")) == ["Weekly at 100% ⟲1", "Weekly resets"]
     assert whats(Benefit("Reset coupons", "1 available"), 100.0, None) == ["Weekly resets ⟲1"]
+    assert whats(Benefit("Reset coupons", "3 available", expires_at=NOW - 1))[0] == "Weekly at 100% ⟲2"
     gone = Benefit("Reset coupons", "1 available", expires_at=NOW - 1)
     assert (
         whats(gone) == whats(Benefit("Reset coupons", "0 available")) == ["Weekly at 100%", "Weekly resets"]
