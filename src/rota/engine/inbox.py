@@ -84,6 +84,7 @@ class Note:
     body: str = ""
     kind: str = "suspect"
     key: str = ""  # stable id of the symptom; the same key is filed once
+    quote: str = ""  # an agent's proof, copied character by character from what it was looking at
 
 
 @dataclass(frozen=True)
@@ -249,8 +250,9 @@ class Inbox:
     def question(self, number: int, claim: str, text: str) -> None:
         self._mark(number, text, f"question {claim}")
 
-    def pull_request(self, number: int, claim: str, url: str) -> None:
-        self._mark(number, f"Pull request waiting for review: {url}", f"pr {claim} {url}")
+    def pull_request(self, number: int, claim: str, url: str, proof: str = "") -> None:
+        text = f"Pull request waiting for review: {url}" + (f"\n\n{proof}" if proof else "")
+        self._mark(number, text, f"pr {claim} {url}")
 
     def answer(self, number: int, text: str) -> None:
         self.get(number)
@@ -287,10 +289,24 @@ def parse_notes(text: str, limit: int = 3) -> list[Note]:
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict) or not str(r.get("title") or "").strip():
             continue
+        quote = str(r.get("quote") or "").strip("\n")
         body = f"**Seen:** {r.get('seen') or '-'}\n\n**Not known:** {r.get('unknown') or '-'}"
-        out.append(Note(str(r["title"]), body, str(r.get("kind") or "suspect"), str(r.get("key") or "")))
+        body += f"\n\n**Copied from the source:**\n```\n{quote.replace('```', '')}\n```" if quote else ""
+        kind, key = str(r.get("kind") or "suspect"), str(r.get("key") or "")
+        out.append(Note(str(r["title"]), body, kind, key, quote))
     return out[:limit]
 
 
+def quoted_lines(note: Note) -> list[str]:
+    return [line.strip() for line in note.quote.splitlines() if line.strip()]
+
+
+def grounded(note: Note, source: str) -> bool:
+    """The note's proof really is in what the agent was shown. A claim nobody can point at is not a note."""
+    lines = quoted_lines(note)
+    return any(len(line) >= 4 for line in lines) and all(line in source for line in lines)
+
+
 NOTE_FORMAT = """[{"kind": "suspect" or "feature", "key": "short-stable-id-of-the-symptom",
-  "title": "one line: where, and what looks odd", "seen": "the facts", "unknown": "what you could not tell"}]"""
+  "title": "one line: where, and what looks odd", "seen": "the facts", "unknown": "what you could not tell",
+  "quote": "the line or lines that prove it, copied exactly"}]"""

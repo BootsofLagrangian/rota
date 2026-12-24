@@ -124,10 +124,12 @@ from your fork if you cannot write to the repository. Nothing is merged automati
 
 **Notes inbox (optional).** `rota notes setup OWNER/REPO` keeps notes as issues in a private GitHub repository of
 yours, shared by all your machines (run it on each). From then on `rota doctor` also lets the agent look over the
-board for anything odd, with account names replaced, and leaves its suspicions as notes instead of fixing them. The
-same happens to code problems you decline to fix now, and to things a repairing agent notices on the side.
-`rota notes work [N]` lets an agent take one note: it reproduces the problem first, then opens a pull request, or
-asks a question on the note. `rota notes answer N TEXT` answers it; `rota notes close N WHY` says it is not a
+board for anything odd, with account names replaced, and leaves its suspicions as notes instead of fixing them. A
+suspicion counts only with proof: it must quote the real board exactly (rota checks), and a second look must fail to
+refute it. Notes are about rota's own code, never about your accounts or usage. The same happens to code problems you decline to fix now, and to things a repairing agent notices on the side.
+`rota notes work [N]` lets an agent take one note: it gets a masked copy of your real board, finds the problem on it
+first, then opens a pull request, or asks a question on the note. rota draws the board before and after the change
+and puts the difference on the note. `rota list --replay FILE` draws such a copy. `rota notes answer N TEXT` answers it; `rota notes close N WHY` says it is not a
 problem, and it is not raised again. Nothing starts by itself: the agent runs only when you run a command.
 
 `rotate` and `auto` are dry runs without `--apply`. `auto` runs in the foreground; stop it with Ctrl+C.

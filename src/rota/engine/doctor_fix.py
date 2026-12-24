@@ -9,20 +9,24 @@ merges: agent-written code must not reach a public release on its own.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .doctor import Report, sanitize
-from .inbox import NOTE_FORMAT, Note, parse_notes
+from .inbox import NOTE_FORMAT, Note, parse_notes, quoted_lines
 
 REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
+EVIDENCE_FILE = "ROTA_EVIDENCE.json"  # the user's real board with masked accounts; never committed
+DRAW_WIDTHS = (80, 120)
 NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
 _TOKEN = re.compile(r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}")
 # OAuth client ids: Google's by name, the others are uuids. Test values use the 4242 convention.
@@ -40,6 +44,7 @@ class FixResult:
     pr_url: str | None = None
     log: list[str] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)  # for the inbox: seen by the agent, not fixed
+    proof: str = ""  # the real board before and after the change; for the private note only
     no_change: bool = False  # the agent finished and decided against a code change; `log` says why
 
 
@@ -72,7 +77,7 @@ def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list
     raise ValueError(f"unknown agent {agent}")
 
 
-def build_prompt(report: Report, brief: str | None = None) -> str:
+def build_prompt(report: Report, brief: str | None = None, evidence: bool = False) -> str:
     findings = "\n".join([f.line() + "".join(f"\n    {e}" for e in f.evidence) for f in report.needs_agent])
     problem = (
         f"`rota doctor` on the user's machine found these problems that need a code\nchange:\n\n{findings}"
@@ -83,9 +88,22 @@ confirmed fault: reproduce it from the code or the evidence first, and change no
 private and the repository is public: describe the code in your commit, never the user's accounts.
 
 {brief}"""
+    real = (
+        f"""
+{EVIDENCE_FILE} at the top of the worktree is the user's real board as it is right now, with made-up account
+names. Draw it with the code in this worktree, at any width:
+    uv run rota list --replay {EVIDENCE_FILE} --width 80
+Work from what you see there, not from what the description says. If the problem is one the board should show,
+find it there before you change anything; if it is not there, change nothing and say so, quoting the line. After
+the change, draw it again and look. rota draws it before and after your change too. (Usage history is not in the
+file, so trends and forecasts can be missing.)
+"""
+        if evidence
+        else ""
+    )
     return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
 on a fresh branch of rota's main. {problem[0].upper() + problem[1:]}
-
+{real}
 Do this:
 1. Read AGENTS.md and docs/maintenance.md first and follow them exactly (rules in §1, the fix procedure in §4).
 2. Find the first cause. You may read local files the evidence names (for example the installed Claude Code
@@ -104,6 +122,8 @@ Do this:
    should not be fixed right away (you are not sure it is a fault, or it touches account switching, logins or
    token storage beyond this problem), leave it and write it to {NOTES_FILE} at the top of the worktree:
    {NOTE_FORMAT}
+   "quote" must be copied exactly from a file in this worktree or from the drawn board; a note without it is
+   thrown away. Only things a change to rota's code would improve, never remarks about the user's accounts.
 """
 
 
@@ -153,16 +173,19 @@ def fix(
     identities=_identities,
     progress=print,
     brief: str | None = None,
+    evidence: str = "",
 ) -> FixResult:
-    """Never raises for a failed step: the caller still has to record what was not fixed."""
+    """``evidence``: the masked real board from :func:`rota.engine.replay.pack`.
+
+    Never raises for a failed step: the caller still has to record what was not fixed."""
     try:
-        return _fix(report, agent, cache_dir, runner, identities, progress, brief)
+        return _fix(report, agent, cache_dir, runner, identities, progress, brief, evidence)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         why = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
         return FixResult(False, f"The repair stopped: {sanitize(why)[:200]}")
 
 
-def _fix(report, agent, cache_dir, runner, identities, progress, brief) -> FixResult:
+def _fix(report, agent, cache_dir, runner, identities, progress, brief, evidence) -> FixResult:
     """Fix the report's findings, or with ``brief`` one private note (its text stays out of the pull request)."""
     if not report.needs_agent and brief is None:
         return FixResult(True, "Nothing for an agent to fix.")
@@ -179,7 +202,7 @@ def _fix(report, agent, cache_dir, runner, identities, progress, brief) -> FixRe
         return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
     try:
         writable = (Path.home() / ".cache" / "uv",)  # .git stays read-only in codex's sandbox; rota commits
-        return _fix_in(work, branch, report, agent, runner, identities, progress, writable, brief)
+        return _fix_in(work, branch, report, agent, runner, identities, progress, writable, brief, evidence)
     finally:
         try:
             runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
@@ -193,6 +216,47 @@ def _take_notes(work: Path, notes: list[Note]) -> None:
     if path.exists():
         notes += parse_notes(path.read_text(encoding="utf-8", errors="replace"))
         path.unlink()
+    (work / EVIDENCE_FILE).unlink(missing_ok=True)
+
+
+def _real(work: Path, note: Note, boards: str, runner) -> bool:
+    """The note's proof is on the drawn board or in a file of the repository."""
+    lines = quoted_lines(note)
+    return any(len(x) >= 4 for x in lines) and all(
+        x in boards or runner(["git", "grep", "-qF", "-e", x, "origin/main"], cwd=work).returncode == 0
+        for x in lines
+    )
+
+
+def draw(work: Path, evidence: str, runner) -> dict[int, str]:
+    """The real board as the code in ``work`` draws it, per width; widths that fail are left out."""
+    if not evidence:
+        return {}
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="rota-replay-") as folder:
+        file = Path(folder) / EVIDENCE_FILE
+        file.write_text(evidence, encoding="utf-8")
+        for width in DRAW_WIDTHS:
+            argv = ["uv", "run", "rota", "list", "--replay", str(file), "--width", str(width)]
+            done = runner(argv, cwd=work)
+            if done.returncode == 0 and done.stdout.strip():
+                out[width] = done.stdout
+    return out
+
+
+def compare(before: dict[int, str], after: dict[int, str]) -> str:
+    """What the change did to the real board, for the private note."""
+    if not before or not after:
+        return "The real board could not be drawn before and after the change; look at it yourself."
+    parts = []
+    for width in before.keys() & after.keys():
+        lines = difflib.unified_diff(before[width].splitlines(), after[width].splitlines(), lineterm="", n=1)
+        changed = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
+        if changed:
+            parts.append(
+                f"Real board at {width} columns (- before, + after):\n```\n" + "\n".join(changed) + "\n```"
+            )
+    return "\n\n".join(sorted(parts)) or "The real board looks the same before and after this change."
 
 
 def _commit_agent_changes(work: Path, runner) -> None:
@@ -216,22 +280,34 @@ def _commit_agent_changes(work: Path, runner) -> None:
     runner(["git", "commit", "--quiet", "-m", (message or "rota doctor fix") + trailer], cwd=work)
 
 
-def _fix_in(work, branch, report, agent, runner, identities, progress, writable=(), brief=None) -> FixResult:
+def _fix_in(
+    work, branch, report, agent, runner, identities, progress, writable=(), brief=None, evidence=""
+) -> FixResult:
     notes: list[Note] = []
+    before: dict[int, str] = {}
     try:
-        result = _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes)
+        before = draw(work, evidence, runner)
+        if evidence:
+            (work / EVIDENCE_FILE).write_text(evidence, encoding="utf-8")
+        prompt = build_prompt(report, brief, bool(evidence))
+        result = _attempt(
+            work, branch, report, agent, runner, identities, progress, writable, brief, notes, prompt
+        )
+        if result.pr_url and evidence:
+            result.proof = compare(before, draw(work, evidence, runner))
     except (OSError, subprocess.SubprocessError) as exc:
         result = FixResult(False, f"The repair stopped ({type(exc).__name__}); nothing was opened.")
-    result.notes = notes
+    boards = "\n".join(before.values())
+    result.notes = [n for n in notes if _real(work, n, boards, runner)]
     return result
 
 
-def _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes) -> FixResult:
+def _attempt(
+    work, branch, report, agent, runner, identities, progress, writable, brief, notes, prompt
+) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
-        done = runner(
-            agent_argv(agent, build_prompt(report, brief), writable), cwd=work, timeout=AGENT_TIMEOUT_S
-        )
+        done = runner(agent_argv(agent, prompt, writable), cwd=work, timeout=AGENT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         _take_notes(work, notes)
         return FixResult(
