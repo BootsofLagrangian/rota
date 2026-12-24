@@ -62,7 +62,9 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess:
 
 
 def slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60]
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[
+        :39
+    ]  # shorter than what sanitize() takes for a secret
 
 
 def scrub(text: str, identities=()) -> str:
@@ -135,7 +137,6 @@ def _state(comments: list[dict], now: float) -> tuple[str, str, str]:
 class Inbox:
     def __init__(self, repo: str, runner: Callable = _run, identities: Callable = tuple, clock=time.time):
         self.repo, self.runner, self.identities, self.clock = repo, runner, identities, clock
-        self._private = False
         self._masked: tuple | None = None
 
     def _gh(self, *args: str) -> str:
@@ -150,15 +151,12 @@ class Inbox:
         return scrub(text, self._masked)
 
     def _require_private(self) -> None:
-        """Notes describe the user's accounts. Asked again on every run: a repository can be made public later."""
-        if self._private:
-            return
+        """Notes describe the user's accounts. Asked before every write: a repair takes long enough for that to change."""
         info = json.loads(self._gh("repo", "view", self.repo, "--json", "visibility,hasIssuesEnabled"))
         if info.get("visibility") != "PRIVATE":
             raise InboxError(f"{self.repo} is not private; notes can describe your accounts")
         if not info.get("hasIssuesEnabled"):
             raise InboxError(f"issues are turned off in {self.repo}")
-        self._private = True
 
     def setup(self) -> None:
         self._require_private()
@@ -193,7 +191,7 @@ class Inbox:
             out.append(
                 Item(
                     raw["number"], self._scrub(raw["title"]), self._scrub(raw.get("body") or ""), raw["url"],
-                    key.group(1) if key else "", state, said, pr, claim,
+                    self._scrub(key.group(1)) if key else "", state, said, pr, claim,
                 )
             )  # fmt: skip
         return out
