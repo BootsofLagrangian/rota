@@ -78,7 +78,7 @@ def _mask(text: str, identities) -> str:
 def known_text(items: list[Item]) -> str:
     lines = []
     for i in items:
-        lines.append(f"- [{i.state}] key={i.key} · {i.title}")
+        lines.append(f"- [{i.state}] {i.title}")
         if i.state == "not a problem":
             why = [re.sub(r"\s+", " ", c) for c in i.comments if "<!-- rota:" not in c]
             lines += [f"    because: {why[-1][:300]}"] if why else []

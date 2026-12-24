@@ -9,7 +9,7 @@ from rich.console import Console
 from rota.domain.models import Account, ProviderState, Window
 from rota.engine import commands, doctor_fix, doctor_look
 from rota.engine.doctor import Finding, Report
-from rota.engine.inbox import CLAIM_TTL_S, Inbox, InboxError, Note, parse_notes
+from rota.engine.inbox import CLAIM_TTL_S, Inbox, InboxError, Note, key_of, parse_notes
 
 REPO = "someone4242/private-notes"
 T0 = 1_800_000_000.0
@@ -97,11 +97,11 @@ def test_long_reports_with_the_same_start_stay_apart(box):
     assert box.file([Note(start.upper() + " wide"), Note("\u4244")]) == []
 
 
-def test_a_key_written_before_keys_were_shortened_still_matches(box, hub):
-    old = "codex-coupon-expires-before-weekly-reset"  # 40 characters: sanitize() takes it for a secret
+def test_a_readable_key_from_before_digests_still_matches(box, hub):
+    old = "codex-coupon-expires-before-weekly-reset"
     box.file([Note("coupon", key="x")])
     hub.issues[0]["body"] = f"seen\n\n<!-- rota-key:{old} -->"
-    assert box.file([Note("coupon", key=old)]) == []
+    assert box.file([Note("coupon", key=old)]) == box.file([Note("coupon", key=old.title())]) == []
     assert len(box.file([Note("other", key="codex-coupon-expires-before-the-monthly-reset")])) == 1
 
 
@@ -374,7 +374,7 @@ def test_work_ends_in_a_pull_request_or_a_question_and_files_side_findings(box, 
     box.file([Note("odd")])
     assert _work(box, monkeypatch, tmp_path, AgentRun()) == 0
     assert state(box) == "pr" and box.get(1).pr.endswith("/4242")
-    assert box.get(2).key == "race"
+    assert box.get(2).key == key_of("race")
 
 
 def test_work_asks_when_no_code_change_is_right(box, monkeypatch, tmp_path):
@@ -394,7 +394,7 @@ def test_doctor_leaves_a_note_instead_of_fixing_when_nobody_says_go(box, monkeyp
     monitor = Namespace(history=None)
     args = Namespace(demo=False, json=False, no_fix=False, yes=False, agent=None)
     assert commands.doctor(monitor, args, Console(quiet=True)) == 1
-    assert box.get(1).key == "claude-client-id"
+    assert box.get(1).key == key_of("claude-client-id")
     args.no_fix = True
     commands.doctor(monitor, args, Console(quiet=True))
     assert len(box.items()) == 1
