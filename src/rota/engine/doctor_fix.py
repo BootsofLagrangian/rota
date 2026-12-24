@@ -18,10 +18,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .doctor import Report, sanitize
+from .inbox import NOTE_FORMAT, Note, parse_notes
 
 REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
+NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
+_TOKEN = re.compile(r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}")
+# OAuth client ids: Google's by name, the others are uuids. Test values use the 4242 convention.
+_CLIENT_ID = re.compile(
+    r"[\w-]{8,}\.apps\.googleusercontent\.com|\b(?!42424242-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+    re.I,
+)
 MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
 
 
@@ -31,6 +39,8 @@ class FixResult:
     message: str
     pr_url: str | None = None
     log: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)  # for the inbox: seen by the agent, not fixed
+    no_change: bool = False  # the agent finished and decided against a code change; `log` says why
 
 
 def _run(argv: list[str], cwd: Path | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
@@ -62,13 +72,19 @@ def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list
     raise ValueError(f"unknown agent {agent}")
 
 
-def build_prompt(report: Report) -> str:
+def build_prompt(report: Report, brief: str | None = None) -> str:
     findings = "\n".join([f.line() + "".join(f"\n    {e}" for e in f.evidence) for f in report.needs_agent])
-    return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
-on a fresh branch of rota's main. `rota doctor` on the user's machine found these problems that need a code
-change:
+    problem = (
+        f"`rota doctor` on the user's machine found these problems that need a code\nchange:\n\n{findings}"
+    )
+    if brief is not None:
+        problem = f"""you took this note from the user's private inbox. It may be a suspicion, not a
+confirmed fault: reproduce it from the code or the evidence first, and change nothing if you cannot. The note is
+private and the repository is public: describe the code in your commit, never the user's accounts.
 
-{findings}
+{brief}"""
+    return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
+on a fresh branch of rota's main. {problem[0].upper() + problem[1:]}
 
 Do this:
 1. Read AGENTS.md and docs/maintenance.md first and follow them exactly (rules in §1, the fix procedure in §4).
@@ -83,6 +99,11 @@ Do this:
    the fix and the evidence (versions, dates). Do not push, do not open a pull request, do not change files
    outside this worktree.
 6. If no code change is right (the problem is on the user's side), change nothing and say why in one paragraph.
+   Do the same when only the user can tell whether what you see is intended: end with that one question.
+7. Do not repair on the side what is not part of this. If you notice something else that looks wrong, or that
+   should not be fixed right away (you are not sure it is a fault, or it touches account switching, logins or
+   token storage beyond this problem), leave it and write it to {NOTES_FILE} at the top of the worktree:
+   {NOTE_FORMAT}
 """
 
 
@@ -131,15 +152,26 @@ def fix(
     runner=_run,
     identities=_identities,
     progress=print,
+    brief: str | None = None,
 ) -> FixResult:
-    if not report.needs_agent:
+    """Never raises for a failed step: the caller still has to record what was not fixed."""
+    try:
+        return _fix(report, agent, cache_dir, runner, identities, progress, brief)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        why = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        return FixResult(False, f"The repair stopped: {sanitize(why)[:200]}")
+
+
+def _fix(report, agent, cache_dir, runner, identities, progress, brief) -> FixResult:
+    """Fix the report's findings, or with ``brief`` one private note (its text stays out of the pull request)."""
+    if not report.needs_agent and brief is None:
         return FixResult(True, "Nothing for an agent to fix.")
     if not shutil.which("gh") and runner is _run:
         return FixResult(False, "GitHub CLI (gh) is not installed; it is needed to open the pull request.")
     cache_dir = cache_dir or Path.home() / ".cache" / "rota"
     repo = source_repo(cache_dir / "src", runner)
     codes = re.sub(r"[^a-z0-9]+", "-", "-".join(sorted({f.code for f in report.needs_agent})).lower())
-    codes = codes.strip("-")[:40] or "fix"
+    codes = codes.strip("-")[:40] or ("note" if brief is not None else "fix")
     branch = f"doctor/{time.strftime('%Y%m%d-%H%M%S')}-{codes}"
     work = cache_dir / "worktrees" / branch.replace("/", "_")
     done = runner(["git", "worktree", "add", "--quiet", "-b", branch, str(work), "origin/main"], cwd=repo)
@@ -147,9 +179,20 @@ def fix(
         return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
     try:
         writable = (Path.home() / ".cache" / "uv",)  # .git stays read-only in codex's sandbox; rota commits
-        return _fix_in(work, branch, report, agent, runner, identities, progress, writable)
+        return _fix_in(work, branch, report, agent, runner, identities, progress, writable, brief)
     finally:
-        runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+        try:
+            runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+        except (OSError, subprocess.SubprocessError):
+            pass  # a worktree left behind must not cost the result
+
+
+def _take_notes(work: Path, notes: list[Note]) -> None:
+    """Move the agent's notes into ``notes``. A file that cannot be removed stops the repair (OSError)."""
+    path = work / NOTES_FILE
+    if path.exists():
+        notes += parse_notes(path.read_text(encoding="utf-8", errors="replace"))
+        path.unlink()
 
 
 def _commit_agent_changes(work: Path, runner) -> None:
@@ -160,27 +203,52 @@ def _commit_agent_changes(work: Path, runner) -> None:
         msg_file.unlink()
     except OSError:
         message = ""
+    # An agent may commit by itself. Fold that into one commit of the final files: whatever it committed and
+    # removed again (its notes, say) must not travel along in the history.
+    if runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work).stdout.strip() not in {"", "0"}:
+        message = message or runner(["git", "log", "-1", "--format=%B"], cwd=work).stdout.strip()
+        if runner(["git", "reset", "--soft", "origin/main"], cwd=work).returncode != 0:
+            raise OSError("could not fold the agent's commits")
     if not runner(["git", "status", "--porcelain"], cwd=work).stdout.strip():
-        return  # nothing left uncommitted (the agent committed itself, or changed nothing)
+        return  # the agent changed nothing
     runner(["git", "add", "-A"], cwd=work)
     trailer = "\n\nPrepared by a coding agent via rota doctor."
     runner(["git", "commit", "--quiet", "-m", (message or "rota doctor fix") + trailer], cwd=work)
 
 
-def _fix_in(work, branch, report, agent, runner, identities, progress, writable=()) -> FixResult:
+def _fix_in(work, branch, report, agent, runner, identities, progress, writable=(), brief=None) -> FixResult:
+    notes: list[Note] = []
+    try:
+        result = _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes)
+    except (OSError, subprocess.SubprocessError) as exc:
+        result = FixResult(False, f"The repair stopped ({type(exc).__name__}); nothing was opened.")
+    result.notes = notes
+    return result
+
+
+def _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
-        done = runner(agent_argv(agent, build_prompt(report), writable), cwd=work, timeout=AGENT_TIMEOUT_S)
+        done = runner(
+            agent_argv(agent, build_prompt(report, brief), writable), cwd=work, timeout=AGENT_TIMEOUT_S
+        )
     except subprocess.TimeoutExpired:
+        _take_notes(work, notes)
         return FixResult(
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
         )
-    said = sanitize((done.stdout or "").strip())[-1200:]
+    said = sanitize((done.stdout or "").strip())[-4000:]
+    _take_notes(work, notes)
     if done.returncode == 0:
         _commit_agent_changes(work, runner)
     commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
     if done.returncode != 0 or commits.stdout.strip() in {"", "0"}:
-        return FixResult(False, f"{agent} made no commit.", log=[said] if said else [])
+        return FixResult(
+            False,
+            f"{agent} made no commit.",
+            log=[said] if said else [],
+            no_change=done.returncode == 0 and bool(said),
+        )
 
     progress("Checking the agent's work: tests, lint, identities…")
     for argv in (
@@ -195,14 +263,20 @@ def _fix_in(work, branch, report, agent, runner, identities, progress, writable=
                 False, f"`{' '.join(argv)}` fails on the agent's branch; nothing was pushed.", log=[tail]
             )
     diff = runner(["git", "diff", "origin/main..HEAD"], cwd=work).stdout
-    diff += runner(
-        ["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work
-    ).stdout  # messages go public too
+    messages = runner(["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work).stdout  # public too
+    # Shapes are looked for in what this change adds, not in lines that were there before.
+    added = "\n".join(x for x in diff.splitlines() if not x.startswith(("-", " "))) + "\n" + messages
+    diff += messages
     leaked = [x for x in identities() if x and x in diff]
     if leaked:
         return FixResult(
             False,
             f"The agent's diff contains {len(leaked)} local identit{'y' if len(leaked) == 1 else 'ies'}; nothing was pushed.",
+        )
+
+    if _TOKEN.search(added) or _CLIENT_ID.search(added):
+        return FixResult(
+            False, "The agent's diff contains something shaped like a token or client id; nothing was pushed."
         )
 
     progress("Opening a pull request…")
@@ -222,12 +296,13 @@ def _fix_in(work, branch, report, agent, runner, identities, progress, writable=
         return FixResult(False, "push failed: " + sanitize(push.stderr.strip())[:200])
     title = runner(["git", "log", "-1", "--format=%s"], cwd=work).stdout.strip() or "rota doctor fix"
     body = (
-        "Opened by `rota doctor`. A coding agent made this change; rota re-ran the tests and lint and checked "
+        ("Opened by `rota doctor`." if brief is None else "Opened by `rota notes work`.")
+        + " A coding agent made this change; rota re-ran the tests and lint and checked "
         "the diff for local identities before pushing. **Review before merging; it is never merged "
-        "automatically.**\n\nFindings:\n\n"
-        + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
-        + (f"\n\nAgent's summary:\n\n> {said[-600:]}" if said else "")
+        "automatically.**"
     )
+    if brief is None:
+        body += "\n\nFindings:\n\n" + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
     pr = runner(
         [
             "gh",

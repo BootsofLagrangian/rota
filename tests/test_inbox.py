@@ -1,0 +1,405 @@
+import json
+import subprocess
+from argparse import Namespace
+from datetime import UTC, datetime
+
+import pytest
+from rich.console import Console
+
+from rota.domain.models import Account, ProviderState, Window
+from rota.engine import commands, doctor_fix, doctor_look
+from rota.engine.doctor import Finding, Report
+from rota.engine.inbox import CLAIM_TTL_S, Inbox, InboxError, Note, key_of, parse_notes
+
+REPO = "someone4242/private-notes"
+T0 = 1_800_000_000.0
+
+
+class FakeGitHub:
+    """Just enough of `gh` to keep issues and comments in memory."""
+
+    def __init__(self, visibility="PRIVATE"):
+        self.visibility, self.issues, self.now, self.pr_state = visibility, [], T0, "OPEN"
+        self.before_comment = None
+
+    def add_comment(self, number, body):
+        stamp = datetime.fromtimestamp(self.now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.issues[number - 1]["comments"].append({"body": body, "createdAt": stamp})
+
+    def __call__(self, argv):
+        opt = lambda name: argv[argv.index(name) + 1]  # noqa: E731
+        out, what = "", argv[1:3]
+        if what == ["repo", "view"]:
+            out = json.dumps({"visibility": self.visibility, "hasIssuesEnabled": True})
+        elif what == ["api", "graphql"]:
+            start = next((int(a[7:]) for a in argv if a.startswith("cursor=")), 0)
+            rows = [{**i, "comments": {"nodes": i["comments"]}} for i in self.issues]
+            page = {"hasNextPage": start + 2 < len(rows), "endCursor": str(start + 2)}
+            issues = {"pageInfo": page, "nodes": rows[start : start + 2]}
+            out = json.dumps({"data": {"repository": {"issues": issues}}})
+        elif what == ["issue", "create"]:
+            n = len(self.issues) + 1
+            self.issues.append(
+                {"number": n, "title": opt("--title"), "body": opt("--body"), "url": f"https://x.test/{n}",
+                 "state": "OPEN", "stateReason": "", "comments": []}
+            )  # fmt: skip
+            out = f"https://x.test/{n}\n"
+        elif what == ["issue", "comment"]:
+            if self.before_comment:
+                hook, self.before_comment = self.before_comment, None
+                hook()
+            self.add_comment(int(argv[3]), opt("--body"))
+        elif what == ["issue", "close"]:
+            reason = opt("--reason").replace(" ", "_").upper()
+            self.issues[int(argv[3]) - 1].update(state="CLOSED", stateReason=reason)
+        elif what == ["pr", "view"]:
+            out = self.pr_state + "\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+
+@pytest.fixture
+def hub():
+    return FakeGitHub()
+
+
+@pytest.fixture
+def box(hub):
+    return Inbox(REPO, hub, lambda: {"real@example.org"}, lambda: hub.now)
+
+
+def state(box, number=1):
+    return box.get(number).state
+
+
+def test_setup_refuses_a_public_repository():
+    with pytest.raises(InboxError, match="not private"):
+        Inbox(REPO, FakeGitHub("PUBLIC")).setup()
+    Inbox(REPO, FakeGitHub()).setup()
+
+
+def test_a_symptom_is_filed_once_and_not_again_after_not_a_problem(box, hub):
+    note = Note("Badge too long", "seen", key="long-badge")
+    assert len(box.file([note, note])) == 1
+    assert box.file([note]) == []
+    box.close(1, "this account is special")
+    assert state(box) == "not a problem" and box.file([note]) == []
+    # A repaired symptom that shows up again is news.
+    hub.issues[0]["stateReason"] = "COMPLETED"
+    assert state(box) == "fixed" and len(box.file([note])) == 1
+
+
+def test_long_reports_with_the_same_start_stay_apart(box):
+    start = "the antigravity panel on the board looks odd when "
+    assert (
+        len(box.file([Note(start + "narrow"), Note(start + "wide"), Note("\u4242\u4243"), Note("\u4244")]))
+        == 4
+    )
+    assert box.file([Note(start.upper() + " wide"), Note("\u4244")]) == []
+
+
+def test_a_readable_key_from_before_digests_still_matches(box, hub):
+    old = "codex-coupon-expires-before-weekly-reset"
+    box.file([Note("coupon", key="x")])
+    hub.issues[0]["body"] = f"seen\n\n<!-- rota-key:{old} -->"
+    assert box.file([Note("coupon", key=old)]) == box.file([Note("coupon", key=old.title())]) == []
+    assert len(box.file([Note("other", key="codex-coupon-expires-before-the-monthly-reset")])) == 1
+
+
+def test_reports_about_different_glyphs_stay_apart(box):
+    assert len(box.file([Note("glyph ¤ is missing"), Note("glyph ◈ is missing")])) == 2
+    assert box.file([Note("Glyph ◈  is missing")]) == []
+
+
+def test_every_page_of_notes_is_read(box):
+    box.file([Note(f"odd {i}") for i in range(5)])
+    assert [i.number for i in box.items()] == [1, 2, 3, 4, 5]
+
+
+def test_notes_and_comments_are_masked(box, hub):
+    box.file([Note("real@example.org is odd", "token ya29.abcdef for other@example.org")])
+    box.file([Note("real@example.org again")])  # the key is made from the title
+    box.question(1, box.claim(1), "is real@example.org yours?")
+    text = json.dumps(hub.issues)
+    assert "example.org" not in text and "ya29" not in text and "real" not in text
+    hub.add_comment(1, "typed on GitHub: real@example.org")
+    assert "example.org" not in str(box.items())
+
+
+def test_only_one_host_gets_a_note_and_a_dead_claim_expires(box, hub):
+    box.file([Note("odd")])
+    # The other host's comment lands between our look and our claim: it was first, so it wins.
+    hub.before_comment = lambda: hub.add_comment(1, "Taken.\n\n<!-- rota:claim other4242 -->")
+    assert not box.claim(1) and state(box) == "taken"
+    hub.now += CLAIM_TTL_S + 1
+    assert state(box) == "open" and box.claim(1)
+    assert not box.claim(1)
+
+
+def test_question_waits_for_a_person_and_repeated_failure_becomes_one(box):
+    box.file([Note("odd")])
+    box.question(1, box.claim(1), "Is this account free?")
+    assert state(box) == "question" and not box.claim(1)
+    box.answer(1, "no, Google granted it quota")
+    assert state(box) == "open"
+    for expected in ("open", "question"):
+        box.failed(1, box.claim(1), "tests fail")
+        assert state(box) == expected
+
+
+@pytest.mark.parametrize(
+    ("pr_state", "expected"), [("OPEN", "pr"), ("MERGED", "fixed"), ("CLOSED", "question")]
+)
+def test_pull_requests_are_followed_up(box, hub, pr_state, expected):
+    box.file([Note("odd")])
+    box.pull_request(1, box.claim(1), "https://github.com/BootsofLagrangian/rota/pull/4242")
+    hub.pr_state = pr_state
+    box.settle()
+    assert state(box) == expected
+    if expected == "question":
+        box.answer(1, "smaller please")
+        assert state(box) == "open" and box.get(1).pr == ""
+
+
+def test_nothing_is_written_once_the_repository_is_public(hub):
+    box = Inbox(REPO, hub, clock=lambda: hub.now)
+    assert box.file([Note("first")])
+    hub.issues.clear()
+    hub.visibility = "PUBLIC"  # also when it changes between two writes
+    for write in (lambda: box.file([Note("odd")]), lambda: box._comment(1, "x")):
+        with pytest.raises(InboxError, match="not private"):
+            write()
+    assert hub.issues == []
+
+
+def test_a_late_claim_cannot_undo_a_result_or_a_close(box, hub):
+    box.file([Note("odd")])
+    mine = box.claim(1)
+
+    def other_finished_first():
+        box.question(1, mine, "Is it meant to be so?")
+
+    assert state(box) == "taken"
+    other_finished_first()
+    hub.add_comment(1, "Taken.\n\n<!-- rota:claim late4242 -->")
+    hub.add_comment(1, "PR\n\n<!-- rota:pr late4242 https://x.test/9 -->")
+    assert state(box) == "question"
+    box.answer(1, "no")
+    hub.before_comment = lambda: hub.issues[0].update(state="CLOSED", stateReason="NOT_PLANNED")
+    assert not box.claim(1)
+
+
+def test_parse_notes_takes_json_out_of_prose_and_survives_garbage():
+    (n,) = parse_notes('Here:\n```json\n[{"title": "t", "key": "k", "seen": "s", "kind": "feature"}, 3]\n```')
+    assert (n.title, n.key, n.kind) == ("t", "k", "feature") and "s" in n.body
+    assert parse_notes("[]") == parse_notes("nothing odd") == parse_notes("[broken") == []
+    assert len(parse_notes(json.dumps([{"title": str(i)} for i in range(9)]))) == 3
+
+
+def _report():
+    a = Account("agy", "1", "real@example.org", "secret-sub-4242", True, "ok", 1.0, plan="A very long plan name",
+                windows=(Window("gemini-5h", "Gemini 5h", 10.0, None, "gemini"),), account_id="acct-4242")  # fmt: skip
+    return Report(states=[ProviderState("agy", "Antigravity", [a], notice="real@example.org is now active")])
+
+
+def test_look_evidence_shows_the_board_without_identities(tmp_path):
+    def draw(states, width):
+        return "\n".join(f"{a.label} {a.plan} at {width}" for s in states for a in s.accounts)
+
+    log = tmp_path / "log"
+    log.write_text("2026-12-24 failed for real@example.org\n")
+    facts = doctor_look.evidence(_report(), draw, {"real@example.org"}, log, "3p")
+    assert "rotation: 3p" in facts
+    assert "A very long plan name" in facts and "@example.test" in facts and "failed for" in facts
+    assert not any(x in facts for x in ("example.org", "secret-sub", "acct-4242"))
+    assert len(doctor_look._alias("somebody@example.org", 1)) == len("somebody@example.org")
+
+
+def test_look_agent_gets_no_tools_and_hears_what_was_explained(box):
+    assert doctor_look.look_argv("claude", "q")[-2:] == ["--tools", ""]
+    codex = doctor_look.look_argv("codex", "q")
+    assert codex[codex.index("--sandbox") + 1] == "read-only"
+    box.file([Note("Starter plan", key="starter")])
+    box.close(1, "it is a scientist account")
+    seen = {}
+
+    def runner(argv, cwd, timeout):
+        seen["prompt"] = argv[2]
+        return subprocess.CompletedProcess(argv, 0, '[{"title": "odd", "key": "k"}]', "")
+
+    (note,) = doctor_look.look("claude", "FACTS", box.items(), runner)
+    assert note.title == "odd"
+    assert "it is a scientist account" in seen["prompt"] and "FACTS" in seen["prompt"]
+    failing = lambda argv, cwd, timeout: subprocess.CompletedProcess(argv, 1, "[]", "")  # noqa: E731
+    assert doctor_look.look("claude", "", [], failing) is None
+
+
+class AgentRun:
+    """git/gh/uv answers for one repair; the agent leaves notes and, if asked to, no commit."""
+
+    def __init__(self, commits="1"):
+        self.calls, self.commits = [], commits
+
+    def __call__(self, argv, cwd=None, timeout=600):
+        self.calls.append(argv)
+        out = ""
+        if argv[:3] == ["git", "worktree", "add"]:
+            from pathlib import Path
+
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
+        elif argv[0] == "claude":
+            (cwd / doctor_fix.NOTES_FILE).write_text('[{"title": "switching looks racy", "key": "race"}]')
+            out = "Is this account meant to be free?"
+        elif argv[:2] == ["git", "status"]:
+            assert not (cwd / doctor_fix.NOTES_FILE).exists()  # never committed
+        elif argv[:3] == ["git", "rev-list", "--count"]:
+            out = self.commits
+        elif argv[:3] == ["gh", "repo", "view"]:
+            out = "WRITE"
+        elif argv[:3] == ["gh", "pr", "create"]:
+            out = "https://github.com/BootsofLagrangian/rota/pull/4242"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+
+def test_a_private_note_never_reaches_the_public_pull_request(tmp_path):
+    run = AgentRun()
+    result = doctor_fix.fix(
+        Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, brief="PRIVATE DETAIL"
+    )
+    assert result.ok and [n.key for n in result.notes] == ["race"]
+    prompt = next(c for c in run.calls if c[0] == "claude")[2]
+    assert "PRIVATE DETAIL" in prompt and "reproduce it" in prompt
+    pr = next(c for c in run.calls if c[:3] == ["gh", "pr", "create"])
+    assert "PRIVATE DETAIL" not in " ".join(pr) and "meant to be free" not in " ".join(pr)
+
+
+def test_a_stopped_repair_still_returns_its_notes(tmp_path):
+    class Slow(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            if argv[0] == "claude":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return done
+
+    slow = doctor_fix.fix(Report(), "claude", tmp_path, Slow(), lambda: set(), lambda m: None, brief="x")
+    assert not slow.ok and [n.key for n in slow.notes] == ["race"]
+
+    def no_network(argv, cwd=None, timeout=600):
+        return subprocess.CompletedProcess(argv, 1, "", "offline")
+
+    assert not doctor_fix.fix(Report(), "claude", tmp_path, no_network, lambda: set(), lambda m: None, "x").ok
+
+
+@pytest.mark.parametrize(
+    ("line", "pushed"),
+    [
+        ("+ID = '12ab34cd-0000-4000-8000-1234567890ab'", False),
+        ("+ID = '123456789012-abc.apps.googleusercontent.com'", False),
+        ("+T = 'ya29.abcdefghijk'", False),
+        ("+ID = '42424242-4242-4242-4242-424242424242'", True),
+        ("-ID = '12ab34cd-0000-4000-8000-1234567890ab'", True),
+    ],
+)
+def test_token_and_client_id_shapes_stop_the_push(tmp_path, line, pushed):
+    class Diff(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            return subprocess.CompletedProcess(argv, 0, line, "") if argv[:2] == ["git", "diff"] else done
+
+    run = Diff()
+    assert doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x").ok is pushed
+    assert any(c[:2] == ["git", "push"] for c in run.calls) is pushed
+
+
+def test_commit_messages_are_checked_whole(tmp_path):
+    class Message(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            text = "Fix it\n\n- the id 12ab34cd-0000-4000-8000-1234567890ab moved\n"
+            return subprocess.CompletedProcess(argv, 0, text, "") if argv[:2] == ["git", "log"] else done
+
+    run = Message()
+    assert not doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x").ok
+    assert not any(c[:2] == ["git", "push"] for c in run.calls)
+
+
+def test_failed_cleanups_keep_the_notes(tmp_path, monkeypatch):
+    class Stuck(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            if argv[:3] == ["git", "worktree", "remove"]:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return super().__call__(argv, cwd, timeout)
+
+    result = doctor_fix.fix(Report(), "claude", tmp_path, Stuck(), lambda: set(), lambda m: None, "x")
+    assert result.ok and len(result.notes) == 1
+
+    def denied(self):
+        raise PermissionError(self)
+
+    monkeypatch.setattr("pathlib.Path.unlink", denied)
+    run = AgentRun()
+    result = doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x")
+    assert not result.ok and len(result.notes) == 1
+    assert not any(c[:2] == ["git", "push"] for c in run.calls)
+
+
+def test_the_agents_own_commits_are_folded_so_notes_cannot_hide_in_history(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+
+    git("init", "-q", "-b", "work")
+    git("config", "user.email", "t@example.test")
+    git("config", "user.name", "t")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (tmp_path / doctor_fix.NOTES_FILE).write_text('[{"title": "PRIVATE"}]')
+    (tmp_path / "fix.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "Fix the scanner")
+    notes = []
+    doctor_fix._take_notes(tmp_path, notes)
+    assert len(notes) == 1
+    doctor_fix._commit_agent_changes(tmp_path, doctor_fix._run)
+    assert "PRIVATE" not in git("log", "-p", "origin/main..HEAD")
+    assert git("log", "--format=%s", "origin/main..HEAD").split("\n")[0] == "Fix the scanner"
+    assert git("show", "HEAD:fix.py") == "x = 1\n"
+
+
+def _work(box, monkeypatch, tmp_path, run):
+    monkeypatch.setattr(doctor_fix, "pick_agent", lambda preferred=None: "claude")
+    real = doctor_fix.fix
+    monkeypatch.setattr(
+        doctor_fix,
+        "fix",
+        lambda r, a, progress, brief: real(r, a, tmp_path, run, lambda: set(), progress, brief),
+    )
+    return commands._work(box, Namespace(agent=None, number=None), Console(quiet=True))
+
+
+def test_work_ends_in_a_pull_request_or_a_question_and_files_side_findings(box, monkeypatch, tmp_path):
+    box.file([Note("odd")])
+    assert _work(box, monkeypatch, tmp_path, AgentRun()) == 0
+    assert state(box) == "pr" and box.get(1).pr.endswith("/4242")
+    assert box.get(2).key == key_of("race")
+
+
+def test_work_asks_when_no_code_change_is_right(box, monkeypatch, tmp_path):
+    box.file([Note("odd")])
+    assert _work(box, monkeypatch, tmp_path, AgentRun(commits="0")) == 1
+    assert state(box) == "question" and "meant to be free" in box.get(1).comments[-1]
+
+
+def test_doctor_leaves_a_note_instead_of_fixing_when_nobody_says_go(box, monkeypatch, capsys):
+    finding = Finding("warning", "claude-client-id", "Claude Code", "no client id", "teach it", "agent")
+    monkeypatch.setattr("rota.engine.doctor.run", lambda monitor, demo: Report([finding]))
+    monkeypatch.setattr(commands, "_inbox", lambda history: box)
+    monkeypatch.setattr("sys.stdin", type("Pipe", (), {"isatty": lambda self: False})())
+    monkeypatch.setattr(doctor_fix, "pick_agent", lambda preferred=None: "claude")
+    monkeypatch.setattr(doctor_fix, "fix", lambda *a, **k: pytest.fail("must not start"))
+    monkeypatch.setattr(commands, "_look", lambda *a: pytest.fail("must not start"))
+    monitor = Namespace(history=None)
+    args = Namespace(demo=False, json=False, no_fix=False, yes=False, agent=None)
+    assert commands.doctor(monitor, args, Console(quiet=True)) == 1
+    assert box.get(1).key == key_of("claude-client-id")
+    args.no_fix = True
+    commands.doctor(monitor, args, Console(quiet=True))
+    assert len(box.items()) == 1

@@ -59,6 +59,7 @@ class Finding:
 @dataclass
 class Report:
     findings: list[Finding] = field(default_factory=list)
+    states: list[ProviderState] = field(default_factory=list)  # the lookup the findings came from
 
     @property
     def ok(self) -> bool:
@@ -447,7 +448,7 @@ def run(monitor, now: float | None = None, demo: bool = False) -> Report:
     report = Report()
     add = report.findings.extend
     if demo:
-        states = monitor.refresh()
+        report.states = states = monitor.refresh()
         add(_guard("accounts", check_accounts, states, now, set()))
         return report
     add(_guard("claude client id", check_claude_client_id))
@@ -475,7 +476,7 @@ def run(monitor, now: float | None = None, demo: bool = False) -> Report:
                 ),
             )
         )
-    states = monitor.refresh()
+    report.states = states = monitor.refresh()
     causes = {f.code for f in report.findings}
     add(_guard("accounts", check_accounts, states, now, causes))
     add(_guard("agy gemini", check_agy_gemini, states))

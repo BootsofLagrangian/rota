@@ -11,6 +11,11 @@ For `agent` findings it offers to hand the work to `claude` or `codex` on a fres
 When you add a row to section 2, add the matching check to `src/rota/engine/doctor.py` too, so the next person
 gets it automatically.
 
+**Not sure it is a fault?** Leave a note instead of a fix: `rota report "…"`. Notes are issues in the user's
+private repository (`rota notes setup`), so finding and repairing stay separate. Look at `rota notes` before you
+start: the symptom may already be explained ("not a problem") or taken. `rota doctor` leaves notes by itself for
+what its agent finds odd (`engine/doctor_look.py`); `rota notes work` takes one (`engine/inbox.py` has the states).
+
 ## 1. Rules that always apply
 
 1. **Secrets never leave the machine.** Do not print, log, paste or commit access tokens, refresh tokens, OAuth
