@@ -15,12 +15,13 @@ from textual.widget import Widget
 
 from .cards import CardData, current_forecast, join_lines
 from .pulse_view import _wrap_alert
-from .text import countdown, fit, provider_color, usage_color, window_label
+from .text import _int_pct, countdown, fit, provider_color, usage_color, window_label
 from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
 
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 SAME_RESET_S = 120  # windows of one account that reset within this span are one event
 EXPIRES_SOON_S = 48 * 3600
+BILLED_LATELY_S = 30 * 60
 
 
 @dataclass(frozen=True)
@@ -43,17 +44,17 @@ def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
             continue
         resets: list[tuple[float, list[str], float]] = []
         for i, w in enumerate(a.windows):
-            if w.used is None or round(w.used) < 1 or w.resets_at is None or w.resets_at <= now:
+            if not w.used or w.resets_at is None or w.resets_at <= now:
                 continue
             minutes = current_forecast(data, i, now).minutes
-            if w.used < 100 and minutes is not None and now + minutes * 60 < w.resets_at:
-                full_at = now + minutes * 60
+            full_at = None if minutes is None else max(now, (data.built_at or now) + minutes * 60)
+            if w.used < 100 and full_at is not None and full_at < w.resets_at:
                 out.append(
                     Event(full_at, a.provider, a.slot, f"{window_label(w)} at 100%", w.used, True, True)
                 )
             for n, (at, names, used) in enumerate(resets):
                 if abs(at - w.resets_at) <= SAME_RESET_S:
-                    resets[n] = (at, [*names, window_label(w)], max(used, w.used))
+                    resets[n] = (min(at, w.resets_at), [*names, window_label(w)], max(used, w.used))
                     break
             else:
                 resets.append((w.resets_at, [window_label(w)], w.used))
@@ -73,17 +74,26 @@ def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
     return sorted(out, key=lambda e: (e.at, e.provider, e.slot))
 
 
-def attention(misbilled: dict, stale: dict, width: int) -> list[Text]:
-    """Work still going to the login used before a switch: only a restart of those sessions fixes it."""
+def attention(misbilled: dict, stale: dict, now: float, width: int) -> list[Text]:
+    """Work still going to the login used before a switch: only a restart of those sessions fixes it.
+
+    Billing records outlive the sessions behind them, so they count only while such a session is running or was
+    billed lately."""
     rows: list[Text] = []
     for provider in dict.fromkeys([*misbilled, *stale]):
         row = Text(NAMES.get(provider, provider), style=provider_color(provider))
         mb = misbilled.get(provider)
+        if (
+            mb is not None
+            and provider not in stale
+            and now - max(t for _, _, t in mb.billed) > BILLED_LATELY_S
+        ):
+            mb = None
         if mb is not None:
             total = sum(n for _, n, _ in mb.billed)
             slots = ", ".join(label.split(" ")[0] for label, _, _ in mb.billed)
             row.append(f" {total} requests from old sessions billed to {slots}", style=WARN)
-        elif provider == "codex":  # the others pick up the new login by themselves
+        elif provider == "codex" and provider in stale:  # the others pick up the new login by themselves
             n = len(stale[provider].procs)
             row.append(f" {n} session{'s' if n > 1 else ''} opened before the switch", style=WARN)
         else:
@@ -128,7 +138,7 @@ def event_lines(events: list[Event], width: int, height: int, now: float) -> lis
             cell += fit(Text(_clock(e, now), style=MUTED), w_clock, "right") + Text("  ")
         cell += fit(Text(name, style=provider_color(e.provider)), w_who) + Text("  ")
         cell += fit(Text(e.what, style=WARN if e.urgent else SOFT), w_what) + Text("  ")
-        used = "" if e.used is None else f"{e.used:.0f}%"
+        used = "" if e.used is None else f"{_int_pct(e.used)}%"
         cell += fit(Text(used, style=MUTED if e.used is None else usage_color(e.used)), 4, "right")
         cells.append(fit(cell, natural))
     if len(shown) < len(events):
@@ -160,6 +170,7 @@ class NextPanel(Widget):
         rows = attention(
             {p: misbilled[p] for p in providers if misbilled.get(p) is not None},
             {p: app.stale[p] for p in providers if app.stale.get(p) is not None},
+            now,
             width,
         )[: max(0, height - 1)]
         events = upcoming((d for p in providers for d in app.data.get(p, ())), now)

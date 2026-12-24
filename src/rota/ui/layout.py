@@ -191,7 +191,7 @@ class BoardLayoutMixin:
             fitting = [c for c in fitting if c[2] != "micro"]  # micro is the floor, never a tidier choice
         if fitting:
             # Avoid layouts that leave more than a third of the board empty when a tidier one exists. Among
-            # cards whose rows lose nothing, show Pulse somewhere, then put providers side by side; Pulse goes
+            # cards whose rows lose nothing, put providers side by side, then show Pulse somewhere; Pulse goes
             # under the cards when there is room for all of it, else into its own column.
             def pulse_shown(c):
                 return bool(c[7]) or below_row(avail - c[5], width, 0)[0]
@@ -203,10 +203,10 @@ class BoardLayoutMixin:
                 key=lambda c: (
                     0 if c[2] in {"full", "roomy", "compact"} else DENSITIES.index(c[2]),
                     c[8],
-                    len(c[4]) >= 2 and not pulse_shown(c),
                     c[6] < COMFORT_INNER,
                     c[2] not in {"full", "roomy"},
                     -len(c[4]),
+                    not pulse_shown(c),
                     bool(c[7]) == (avail - c[5] >= 14),
                     DENSITIES.index(c[2]),
                     c[1],
@@ -241,8 +241,7 @@ class BoardLayoutMixin:
         inner = (width - 1) // 2 - 4 if pulse else width - 4
         rows = len(self.query_one(NextPanel).lines(inner, room - 2))
         if pulse:
-            pulse_rows = len(PulsePanel.body_lines(self.pulse, inner, room - 2)) if self.pulse else 7
-            rows = max(rows, pulse_rows)
+            rows = max(rows, PulsePanel.rows_needed(self.pulse, inner, room - 2) if self.pulse else 7)
         return min(room, rows + 2)
 
     def arrange(self):

@@ -1328,6 +1328,7 @@ async def test_codex_education_card_details_and_modal_credit_sizing(tmp_path):
     )
     bal_modal = AccountInfoDialog(edu_bal, pulse=collide_pulse).body_text().plain
     assert "Available balance: 1,250 credits (≈ $50 at API rates)" in bal_modal
+    assert "1,250 cr left ≈ 50 sessions" in bal_modal
     assert "gpt-5.3-codex" in bal_modal and "gpt-5.2-codex" in bal_modal
 
 
@@ -1395,7 +1396,7 @@ async def test_credit_cap_dialog_sets_and_clears_edu_7000_cap(tmp_path):
         card_txt = app.cards[edu.key].render().plain
         assert "0 / 7000 · @" in card_txt and "…" not in card_txt
         detail = account_info(app)
-        assert "Monthly cap: 0 / 7000 · @" in detail
+        assert "Monthly cap: 0 / 7000 · @" in detail and "(7,000 cr left)" in detail
         assert "matches contract" in detail
         assert "0 credits billed · 2 local sessions ($2.7 API-equiv absorbed by 5h/Weekly)" in detail
         assert "7,000 cr left ≈ 205 sessions" in detail and "7,000 cr left ≈ 33 sessions" in detail
@@ -1468,7 +1469,8 @@ async def test_credit_cap_custom_reset_day_offset_roundtrip_and_modal_guard(tmp_
         await app.workers.wait_for_complete()
 
         detail = account_info(app)
-        assert "Monthly cap: 250 / 7000 · @" in detail
+        assert "Monthly cap: 250 / 7000 · @" in detail and "(6,750 cr left)" in detail
+        assert "Typical coding session" in detail
         assert "saved · day 15 UTC" in detail
         assert "+250 cr manual" in detail
 

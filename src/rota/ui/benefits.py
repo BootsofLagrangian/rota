@@ -102,6 +102,9 @@ def _meta_benefit_map(account: Account) -> dict[str, str]:
     return {b.label: b.value for b in account.benefits if b.source == "meta"}
 
 
+TYPICAL_SESSION = "Typical coding session: ~30–200 credits, depending on the model.\n"
+
+
 def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
     """Detailed Codex credit & Education allowance guide for `AccountInfoDialog` (`i`)."""
     active_info, balance, undisclosed, limit_reached, allowance, no_credits = _codex_credit_context(account)
@@ -140,6 +143,9 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
         if allowance:
             body.append("Monthly cap: ", style=MUTED)
             body.append(f"{allowance}", style=FG)
+            left = _parse_allowance_remaining(allowance)
+            if left is not None and "left" not in allowance:
+                body.append(f"  ({left:,.0f} cr left)", style=SOFT)
             if meta_map.get("Cap reset"):
                 body.append(f"  ({meta_map['Cap reset']})", style=MUTED)
             if meta_map.get("Cap offset"):
@@ -152,6 +158,7 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
     )
     stats = getattr(pulse, "codex_credits", None)
     if stats is None:
+        body.append(TYPICAL_SESSION, style=MUTED)
         return
     sess_cnt, mtd_usd = (
         stats.account_mtd.get(account.account_id, (0, 0.0)) if account.account_id else (0, 0.0)
@@ -173,15 +180,19 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
     else:
         body.append("0 local sessions recorded in the current cycle\n", style=MUTED)
     medians = getattr(stats, "model_medians", ()) or ()
-    rem_allow = _parse_allowance_remaining(allowance)
+    left_cr = _parse_allowance_remaining(allowance)
+    if left_cr is None:
+        left_cr = balance
+    if not medians:
+        body.append(TYPICAL_SESSION, style=MUTED)
     if medians:
         body.append("Your workload sizing (30d median per session on this machine):\n", style=MUTED)
         for model, med_usd, count in medians[:3]:
             med_cr = max(1.0, med_usd * rate)
-            if rem_allow is not None and rem_allow > 0:
-                s_rem = int(rem_allow // med_cr)
+            if left_cr is not None and left_cr > 0:
+                s_rem = int(left_cr // med_cr)
                 cap_part = (
-                    f"{rem_allow:,.0f} cr left ≈ {s_rem} sessions · 1,000 cr ≈ {int(1000 // med_cr)} sessions"
+                    f"{left_cr:,.0f} cr left ≈ {s_rem} sessions · 1,000 cr ≈ {int(1000 // med_cr)} sessions"
                 )
             else:
                 cap_part = (

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
+from datetime import datetime
 
 from ..domain.models import Account, ProviderState, state_from_dict
 from .inbox import scrub
@@ -72,12 +73,23 @@ def unpack(text: str, now: float) -> tuple[list[ProviderState], str]:
     return states, str(data.get("pool") or "all")
 
 
+def _stamp(at: float) -> str:
+    return f"{datetime.fromtimestamp(at):%m/%d %H:%M}"  # as written in the benefit's text
+
+
 def _moved(a: Account, shift: float) -> Account:
     times = {k: v + shift for k in _TIMES if (v := getattr(a, k)) is not None}
     windows = tuple(
         w if w.resets_at is None else replace(w, resets_at=w.resets_at + shift) for w in a.windows
     )
     benefits = tuple(
-        b if b.expires_at is None else replace(b, expires_at=b.expires_at + shift) for b in a.benefits
+        b
+        if b.expires_at is None
+        else replace(
+            b,
+            expires_at=b.expires_at + shift,
+            value=b.value.replace(_stamp(b.expires_at), _stamp(b.expires_at + shift)),
+        )
+        for b in a.benefits
     )
     return replace(a, windows=windows, benefits=benefits, **times)

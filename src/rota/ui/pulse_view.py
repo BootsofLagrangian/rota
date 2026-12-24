@@ -100,6 +100,15 @@ class PulsePanel(Widget):
         return join_lines(self.body_lines(data, width, height))
 
     @staticmethod
+    def rows_needed(data, width: int, room: int) -> int:
+        """The fewest rows that still show everything `room` rows would: a shorter panel picks shorter variants."""
+        full = [line.plain for line in PulsePanel.body_lines(data, width, room)]
+        for rows in range(len(full), room):
+            if [line.plain for line in PulsePanel.body_lines(data, width, rows)] == full:
+                return rows
+        return room
+
+    @staticmethod
     def body_lines(data, width: int, height: int) -> list[Text]:
         """The panel's rows for this size: two columns when both halves stay readable, else one."""
         now = time.time()

@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import replace
+from datetime import datetime
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled
@@ -11,7 +12,7 @@ from rota.engine.monitor import Monitor
 from rota.engine.replay import pack, unpack
 from rota.providers.builtin import benefits_from_usage
 from rota.providers.demo import providers, seed_history
-from rota.ui import AccountCard, CardData, MonitorApp, event_lines, upcoming
+from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, event_lines, upcoming
 from rota.ui.next_view import attention
 
 NOW = 1_800_000_000.0
@@ -64,6 +65,32 @@ def test_a_window_that_resets_before_it_fills_is_only_a_reset():
     assert [e.what for e in upcoming([data], NOW)] == ["Weekly resets"]
 
 
+def test_an_estimate_stays_at_its_clock_time_while_the_card_ages():
+    data = card("1", Window("weekly", "Weekly", 90.0, NOW + DAY), forecasts=(Estimate(5, "Growing"),))
+    data.built_at = NOW
+    assert upcoming([data], NOW)[0].at == upcoming([data], NOW + 240)[0].at == NOW + 300
+
+
+def test_grouped_resets_take_the_earliest_time_and_percentages_never_round_to_a_limit():
+    cards = [
+        card("1", Window("a", "A", 5.0, NOW + 720), Window("b", "B", 99.6, NOW + 600)),
+        card("2", Window("weekly", "Weekly", 0.4, NOW + 660)),
+    ]
+    events = upcoming(cards, NOW)
+    assert [(e.slot, e.at) for e in events] == [("1", NOW + 600), ("2", NOW + 660)]
+    assert " 99%" in event_lines(events, 64, 4, NOW)[0].plain
+
+
+def test_a_panel_measured_for_pulse_draws_all_of_it():
+    days = [(d, 5.0) for d in ("Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Today")]
+    data = Pulse(api_cost={"claude": 240.0}, today_cost=5.0, daily_cost=days)
+    for width in (50, 70, 110):
+        for room in range(5, 30):
+            rows = PulsePanel.rows_needed(data, width, room)
+            shown = [x.plain for x in PulsePanel.body_lines(data, width, rows)]
+            assert rows <= room and shown == [x.plain for x in PulsePanel.body_lines(data, width, room)]
+
+
 def test_event_rows_fit_every_width_and_say_what_is_left_out():
     cards = [card(str(i), Window("weekly", "Weekly", 10.0 + i, NOW + i * DAY)) for i in range(1, 9)]
     events = upcoming(cards, NOW)
@@ -85,14 +112,18 @@ def test_coupon_expiry_survives_the_reading_the_snapshot_and_the_replay_copy():
     state = providers()["codex"].collect()
     state.accounts = [replace(state.accounts[0], benefits=(coupon,))]
     moved, _pool = unpack(pack([state], NOW), NOW + HOUR)
-    assert moved[0].accounts[0].benefits[0].expires_at == NOW + DAY + HOUR
+    later = moved[0].accounts[0].benefits[0]
+    assert later.expires_at == NOW + DAY + HOUR
+    assert f"{datetime.fromtimestamp(NOW + DAY + HOUR):%m/%d %H:%M}" in later.value  # text and time agree
 
 
 def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
     mb = Misbilled("codex", "2", (("#1 one@example.test", 42, NOW),), NOW, True)
-    (row,) = attention({"codex": mb}, {}, 90)
+    (row,) = attention({"codex": mb}, {}, NOW, 90)
     assert row.plain.strip() == "Codex 42 requests from old sessions billed to #1 → restart them"
     assert "@" not in row.plain
+    # The records stay after those sessions are gone: nothing is left to restart.
+    assert attention({"codex": mb}, {}, NOW + 2 * HOUR, 90) == []
 
 
 async def settle(app, pilot):
@@ -117,6 +148,16 @@ async def test_wide_board_puts_every_provider_side_by_side_with_next_and_pulse_b
         await pilot.resize_terminal(80, 20)
         await settle(app, pilot)
         assert not app.query_one("#below").display and len(app.query(AccountCard)) == 10
+
+
+async def test_providers_go_side_by_side_before_pulse_gets_a_column(tmp_path):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(122, 17)) as pilot:
+        await settle(app, pilot)
+        two = [replace(s, accounts=s.accounts[:1]) for s in app.states if s.provider != "agy"]
+        plan = app.make_plan(120, 17, two)
+        assert plan.columns == (("claude",), ("codex",)) and plan.below and not plan.pulse
 
 
 async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path):

@@ -47,6 +47,7 @@ class CardData:
     samples: tuple[tuple[tuple[float, float], ...], ...]
     rhythm: list[float] | None = None  # 168 hour-of-week weights for the rhythm pace tick
     early: tuple[tuple[float, float, float] | None, ...] = ()  # per window: latest off-schedule reset
+    built_at: float | None = None  # when the forecasts were made; their minutes count from here
 
     @property
     def color(self):
@@ -128,7 +129,7 @@ def build_card(account, history, now, preloaded=None) -> CardData:
         )
         forecasts.append(estimate(account, w, s, now))
         early.append(lookup(account.key, w.key, now) if lookup else None)
-    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early))
+    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early), built_at=now)
 
 
 def current_forecast(data: CardData, index, now) -> Estimate:
