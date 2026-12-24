@@ -55,7 +55,7 @@ def test_events_are_in_time_order_across_accounts_and_leave_out_unused_windows()
         card("5", Window("weekly", "Weekly", 50.0, NOW - 1)),
     ]
     assert [(e.slot, e.what, e.urgent, e.rough) for e in upcoming(cards, NOW)] == [
-        ("2", "Weekly at 100%", True, True),
+        ("2", "Weekly at 100% ⟲2", True, True),
         ("2", "first of 2 coupons expires", True, False),
         ("1", "Weekly, Fable reset", False, False),
         ("2", "Weekly resets", False, False),
@@ -133,6 +133,37 @@ def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
     (row,) = attention({}, {"codex": old}, 90)
     assert row.plain.strip() == "Codex 2 sessions opened before the switch → restart them"
     assert attention({}, {"agy": Stale("agy", NOW, old.procs)}, 90) == []
+
+
+def test_five_hour_windows_on_roomy_plans_show_only_when_they_matter():
+    def slots(plan, used, minutes=None):
+        data = card(
+            "1",
+            Window("fiveHour", "5 hour", used, NOW + 2 * HOUR),
+            forecasts=(Estimate(minutes, "?"),),
+            plan=plan,
+        )
+        return [e.what for e in upcoming([data], NOW)]
+
+    for plan in ("Ultra", "Special", "Max 20x"):
+        assert slots(plan, 50.0) == []
+        assert slots(plan, 92.0) == ["5 hour resets"]
+        assert slots(plan, 50.0, minutes=30) == ["5 hour at 100%", "5 hour resets"]
+    assert slots("Edu", 50.0) == slots("Pro", 50.0) == slots("", 50.0) == ["5 hour resets"]
+
+
+def test_a_full_window_says_when_the_account_holds_a_coupon():
+    def whats(coupon, used=60.0, minutes=60):
+        window = Window("weekly", "Weekly", used, NOW + DAY)
+        data = card("1", window, forecasts=(Estimate(minutes, "?"),), benefits=(coupon,))
+        return [e.what for e in upcoming([data], NOW)]
+
+    assert whats(Benefit("Reset coupons", "1 available")) == ["Weekly at 100% ⟲1", "Weekly resets"]
+    assert whats(Benefit("Reset coupons", "1 available"), 100.0, None) == ["Weekly resets ⟲1"]
+    gone = Benefit("Reset coupons", "1 available", expires_at=NOW - 1)
+    assert (
+        whats(gone) == whats(Benefit("Reset coupons", "0 available")) == ["Weekly at 100%", "Weekly resets"]
+    )
 
 
 async def settle(app, pilot):

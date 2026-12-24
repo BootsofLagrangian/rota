@@ -362,6 +362,37 @@ def test_provider_uses_internal_backend_and_cli_add(backend, monkeypatch, tmp_pa
     assert backend.manager.current_login().raw == one.raw
 
 
+def test_banked_resets_reach_the_card_as_coupons(backend, monkeypatch):
+    from rota.providers.agy.quota import banked_resets
+
+    for odd in (None, True, 1, "x", {}, [], [1, None]):
+        assert banked_resets({"bankedResets": odd}) is None
+    assert banked_resets({"bankedResets": [{"resetId": "r-4242", "claimable": True}, "junk"]}) is None
+    banked = banked_resets(
+        {
+            "bankedResets": [
+                {"remainingCount": 1, "expireTime": "2099-02-01T00:00:00Z"},
+                {"remainingCount": "2", "expireTime": "2099-01-01T00:00:00Z", "resetId": "r-4242"},
+                {"remainingCount": 1},
+                {"remainingCount": 5, "expireTime": "2020-01-01T00:00:00Z"},  # gone
+                {"remainingCount": 1, "expireTime": 4070908800000},  # not a time as agy writes it
+            ]
+        }
+    )
+    assert banked == {"available": 5, "earliestExpiresAt": "2099-01-01T00:00:00Z"}  # and no reset id
+    seed(backend)
+    write_json(usage_path(1), {"status": "ok", "reading": {**reading(), "banked_resets": banked}})
+    write_json(usage_path(2), {"status": "ok", "reading": reading()})
+    provider = AgyProvider()
+    provider._backend = backend
+    monkeypatch.setattr(provider, "insight", lambda *a: ())
+    first, second = provider.collect().accounts
+    (coupon,) = [b for b in first.benefits if b.label == "Reset coupons"]
+    assert coupon.value.startswith("5 available") and coupon.expires_at == 4070908800.0
+    assert [w.key for w in first.windows] == [w.key for w in second.windows] == ["gemini-5h"]
+    assert not any(b.label == "Reset coupons" for b in second.benefits)
+
+
 def test_rpc_falls_back_and_reloads_stale_project(monkeypatch):
     calls = []
 

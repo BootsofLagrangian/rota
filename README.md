@@ -243,7 +243,8 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ## Next panel
 
 What happens next across every account on the board, in time order: resets of windows in use, windows that reach 100%
-before their reset at the recent pace (`~`), and coupon expiries. Windows of one account that reset together share a
+before their reset at the recent pace (`~`), and coupon expiries. On Ultra and Special plans the 5-hour window is listed
+only when it is at 90% or about to fill. `⟲1` after a full window means the account holds a reset coupon. Windows of one account that reset together share a
 row, and `+3 later` counts what did not fit. Above them, one row per provider whose old sessions still use the login from
 before a switch. Facts about a single account are in its details (`i`).
 
@@ -348,7 +349,7 @@ refresh or an account switch. The demo simulates removal without touching real a
 | --- | --- |
 | Claude / Codex / AGY | per-account usage bars, time to reset and local clock per window |
 | Antigravity | the **Gemini 5h and weekly** windows agy's `/usage` shows, plus the Claude/GPT 5h and weekly pools. Claude/GPT appears on the card only when it carries usage or `p` selects it; account details always list everything |
-| Reset coupons | count and first expiry returned by the provider; **read-only**, never spent |
+| Reset coupons | count and first expiry returned by the provider (Antigravity calls them banked resets); **read-only**, never spent |
 | Credits | balance, included credits and limit status as returned |
 | Extra usage | used / limit and currency, kept apart from API balances |
 | API-key accounts | shown with a `◇` marker; API billing balances are not looked up |

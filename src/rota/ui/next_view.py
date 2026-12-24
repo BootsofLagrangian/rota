@@ -13,14 +13,17 @@ from datetime import datetime
 from rich.text import Text
 from textual.widget import Widget
 
+from ..domain.models import is_short_key
 from .cards import CardData, current_forecast, join_lines
 from .pulse_view import _wrap_alert
 from .text import _int_pct, countdown, fit, provider_color, usage_color, window_label
-from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
+from .theme import FG, GLYPH, LINE, MUTED, PANEL, SOFT, WARN, plan_badge
 
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 SAME_RESET_S = 120  # windows of one account that reset within this span are one event
 EXPIRES_SOON_S = 48 * 3600
+ROOMY_PLANS = {"Ultra", "Special"}  # as on the plan badge
+NEARLY_FULL = 90  # percent, the board's critical colour
 
 
 @dataclass(frozen=True)
@@ -34,23 +37,39 @@ class Event:
     rough: bool = False  # an estimate, marked with the board's `~`
 
 
+def _coupons(account, now: float) -> int:
+    for b in account.benefits:
+        if b.label == "Reset coupons" and (b.expires_at is None or b.expires_at > now):
+            count = b.value.split(" ")[0]
+            return int(count) if count.isdigit() else 0
+    return 0
+
+
 def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
-    """Resets of windows in use, windows that fill up before their reset, and coupon expiries."""
+    """Resets of windows in use, windows that fill up before their reset, and coupon expiries.
+
+    On the largest plans the 5-hour window rarely binds, so it is left out until it is nearly full or about to
+    fill. `⟲1` after a full window says that the account holds a reset coupon."""
     out: list[Event] = []
     for data in cards:
         a = data.account
         if a.disabled:
             continue
         resets: list[tuple[float, list[str], float]] = []
+        roomy = plan_badge(a.provider, a.plan)[0] in ROOMY_PLANS
+        coupons = _coupons(a, now)
+        mark = f" {GLYPH['Reset coupons']}{coupons}" if coupons else ""
         for i, w in enumerate(a.windows):
             if not w.used or w.resets_at is None or w.resets_at <= now:
                 continue
             minutes = current_forecast(data, i, now).minutes
             full_at = None if minutes is None else max(now, (data.built_at or now) + minutes * 60)
-            if w.used < 100 and full_at is not None and full_at < w.resets_at:
-                out.append(
-                    Event(full_at, a.provider, a.slot, f"{window_label(w)} at 100%", w.used, True, True)
-                )
+            fills = w.used < 100 and full_at is not None and full_at < w.resets_at
+            if roomy and is_short_key(w.key) and not fills and w.used < NEARLY_FULL:
+                continue
+            if fills:
+                what = f"{window_label(w)} at 100%{mark}"
+                out.append(Event(full_at, a.provider, a.slot, what, w.used, True, True))
             for n, (at, names, used) in enumerate(resets):
                 if abs(at - w.resets_at) <= SAME_RESET_S:
                     resets[n] = (min(at, w.resets_at), [*names, window_label(w)], max(used, w.used))
@@ -59,7 +78,8 @@ def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
                 resets.append((w.resets_at, [window_label(w)], w.used))
         for at, names, used in resets:
             verb = "reset" if len(names) > 1 else "resets"
-            out.append(Event(at, a.provider, a.slot, f"{', '.join(names)} {verb}", used))
+            left = mark if used >= 100 else ""
+            out.append(Event(at, a.provider, a.slot, f"{', '.join(names)} {verb}{left}", used))
         for b in a.benefits:
             if b.expires_at is None or b.expires_at <= now:
                 continue

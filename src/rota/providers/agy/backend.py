@@ -56,7 +56,8 @@ class AgyBackend:
                             "usage": {
                                 key: {"usedPct": value["used"], "resetsAt": value["resets_at"]}
                                 for key, value in windows(reading).items()
-                            },
+                            }
+                            | ({"resetCredits": banked} if (banked := reading.get("banked_resets")) else {}),
                         }
                     )
                 return rows
