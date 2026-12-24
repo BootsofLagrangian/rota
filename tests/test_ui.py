@@ -14,6 +14,19 @@ def cards(app):
     return [c for c in app.query(AccountCard) if c.display and c.parent.display]
 
 
+def account_info(app):
+    """The text `i` opens for the selected account."""
+    from rota.ui import AccountInfoDialog
+
+    a = app.selected()
+    a = next(x for st in app.states for x in st.accounts if x.key == a.key)
+    return (
+        AccountInfoDialog(a, app._full_data.get(a.key), pulse=app.pulse, notes=app.account_notes(a))
+        .body_text()
+        .plain
+    )
+
+
 def board_fits(app):
     board = app.query_one("#board")
     return board.virtual_size.height <= board.size.height
@@ -29,7 +42,7 @@ async def test_board_filter_pool_and_switch(tmp_path):
         await pilot.pause()
         assert len(cards(app)) == 10
         assert app.plan.cols in {2, 3} and app.plan.density in {"roomy", "full", "compact"}
-        assert app.query_one("#details").display
+        assert app.query_one("#below").display
         await pilot.click("#filter-claude")
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -60,7 +73,7 @@ async def test_every_account_visible_at_any_size(tmp_path):
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert len(cards(app)) == 10
-        assert app.plan.density == "dense" and app.plan.details == 0
+        assert app.plan.density == "dense" and app.plan.below == 0
         assert board_fits(app)
         await pilot.press("right", "down", "left", "up")
         for size, density in (
@@ -454,7 +467,7 @@ async def test_weekly_only_details_do_not_claim_verified_exemption(tmp_path):
         await pilot.pause()
         app.select(next(a.key for a in monitor.providers["claude"].collect().accounts if a.slot == "3"))
         await pilot.pause()
-        detail = str(app.query_one("#details", Static).render())
+        detail = account_info(app)
         assert "no 5-hour window reported" in detail
         assert "only the weekly window applies" not in detail
 
@@ -908,7 +921,7 @@ async def test_remove_dialog_defaults_to_cancel_and_ultra_placeholder_details_no
         # Selecting Ultra #3 with (0%, None) fiveHour placeholder renders only one 5-hour explanation line.
         app.select(next(a.key for a in adapters["claude"].collect().accounts if a.slot == "3"))
         await pilot.pause()
-        detail = str(app.query_one("#details", Static).render())
+        detail = account_info(app)
         assert "no active reset window reported" in detail
         assert "no 5-hour window reported" not in detail
 
@@ -950,7 +963,6 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
     from rota.domain.insights import Blackout, Insights
     from rota.domain.pulse import Pulse, ValueRow
     from rota.records.ledger import Totals
-    from rota.ui import PulsePanel
 
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
@@ -1006,10 +1018,10 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert app.pulse_view
-        assert len(app.query(PulsePanel)) == 1
-        assert not app.query_one("#details").display
+        assert len(app.query("#board PulsePanel")) == 1
+        assert not app.query_one("#below").display
         assert app.query_one("#pulse", Button).has_class("-on")
-        pulse_rendered = app.query_one(PulsePanel).render().plain
+        pulse_rendered = app.pulse_panel.render().plain
         assert "today $432" in pulse_rendered
         assert "Tokens " not in pulse_rendered and "prices:" not in pulse_rendered
         # While PulsePanel is visible on screen, #top omits the duplicate BLACKOUT pill.
@@ -1039,8 +1051,8 @@ async def test_pulse_toggle_top_ticker_pool_visibility_and_provider_jump_memory(
         await pilot.pause()
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert app.plan.pulse >= 38
-        assert len(cards(app)) == 10 and len(app.query(PulsePanel)) == 1
+        assert app.plan.pulse >= 38 and not app.plan.pulse_below
+        assert len(cards(app)) == 10 and len(app.query("#board PulsePanel")) == 1
 
 
 def test_pulse_partial_days_account_info_benefits_and_details_chain_uncapped():
@@ -1115,9 +1127,8 @@ async def test_details_inspector_ultra_copy_chain_uncapped_and_status_warn(tmp_p
         # Select Claude #3 (Ultra, weekly-only)
         app.select(next(a.key for a in monitor.providers["claude"].collect().accounts if a.slot == "3"))
         await pilot.pause()
-        details_widget = app.query_one("#details", Static)
-        assert "Ultra" in str(details_widget.border_title)
-        detail = details_widget.render().plain
+        detail = account_info(app)
+        assert "Plan: Ultra" in detail
         assert "not capped on Ultra" in detail
         assert "Ultra verification is not established" not in detail
         assert "no 5-hour cap on #1, #3 · weekly headroom governs" in detail
@@ -1297,20 +1308,16 @@ async def test_codex_education_card_details_and_modal_credit_sizing(tmp_path):
         app.pulse = pulse
         app.select(edu.key)
         await pilot.pause()
-        detail = app.query_one("#details", Static).render().plain
-        assert "Edu pool" in detail
-        assert "5h & Weekly spend first (0 cr)" in detail
-        assert "Estimate" in detail
-        assert "sol ~34 cr" in detail and "e.g. 500 cr ≈ 14 sol / 2 astra" in detail
+        detail = account_info(app)
+        assert "Codex Edu & monthly credits" in detail
+        assert "windows spend first (0 credits)" in detail
+        assert "500 cr ≈ 14 sessions" in detail
 
     # Edge cases: pooled Edu account with explicit `Credits: none` vs disclosed `balance=1250`,
     # plus colliding model suffixes (`gpt-5.3-codex` vs `gpt-5.2-codex`).
-    from rota.ui import codex_credit_detail_lines
-
     edu_none = replace(edu, benefits=(Benefit("Credits", "none"),))
-    none_lines = "\n".join(t.plain for t in codex_credit_detail_lines(edu_none, pulse, 9, 140))
-    assert "no overflow credits reported" in none_lines
-    assert "500 cr" not in none_lines
+    none_text = AccountInfoDialog(edu_none, pulse=pulse).body_text().plain
+    assert "No overflow credits are currently reported" in none_text
 
     edu_bal = replace(edu, benefits=(Benefit("Credits", "1250"),))
     collide_pulse = Pulse(
@@ -1319,17 +1326,16 @@ async def test_codex_education_card_details_and_modal_credit_sizing(tmp_path):
             model_medians=(("gpt-5.3-codex", 1.0, 10), ("gpt-5.2-codex", 2.0, 8)),
         )
     )
-    bal_lines = "\n".join(t.plain for t in codex_credit_detail_lines(edu_bal, collide_pulse, 9, 140))
-    assert "1,250 cr (≈ $50 API)" in bal_lines
-    assert "5.3-codex" in bal_lines and "5.2-codex" in bal_lines
     bal_modal = AccountInfoDialog(edu_bal, pulse=collide_pulse).body_text().plain
-    assert "Available balance: 1,250 credits" in bal_modal
+    assert "Available balance: 1,250 credits (≈ $50 at API rates)" in bal_modal
+    assert "1,250 cr left ≈ 50 sessions" in bal_modal
+    assert "gpt-5.3-codex" in bal_modal and "gpt-5.2-codex" in bal_modal
 
 
 async def test_credit_cap_dialog_sets_and_clears_edu_7000_cap(tmp_path):
     """Pressing `c` on Codex Education opens `CreditCapDialog`, saves a 7,000 cr cap with auto 1st-UTC reset,
-    updates the card progress bar & `#details` session capacity immediately, and clears cleanly."""
-    from textual.widgets import Button, Input, Static
+    updates the card progress bar & account details immediately, and clears cleanly."""
+    from textual.widgets import Button, Input
 
     from rota.domain.models import Account, Benefit, ProviderState, Window
     from rota.domain.pulse import Pulse
@@ -1385,16 +1391,15 @@ async def test_credit_cap_dialog_sets_and_clears_edu_7000_cap(tmp_path):
         await pilot.pause()
         await app.workers.wait_for_complete()
         app.pulse = Pulse(codex_credits=stats)
-        app.update_details()
         await pilot.pause()
 
         card_txt = app.cards[edu.key].render().plain
         assert "0 / 7000 · @" in card_txt and "…" not in card_txt
-        detail = app.query_one("#details", Static).render().plain
-        assert "cap 0 / 7000 · @" in detail and "(7,000 cr left · local)" in detail
+        detail = account_info(app)
+        assert "Monthly cap: 0 / 7000 · @" in detail and "(7,000 cr left)" in detail
         assert "matches contract" in detail
-        assert "0 cr billed (2 sess / $2.7 absorbed by 5h/7d)" in detail
-        assert "7,000 cr left ≈ 205 sol / 33 astra" in detail
+        assert "0 credits billed · 2 local sessions ($2.7 API-equiv absorbed by 5h/Weekly)" in detail
+        assert "7,000 cr left ≈ 205 sessions" in detail and "7,000 cr left ≈ 33 sessions" in detail
 
         # Clear the cap via `c` -> `#clear` button and confirm fallback returns cleanly.
         await pilot.press("c")
@@ -1412,7 +1417,7 @@ async def test_credit_cap_dialog_sets_and_clears_edu_7000_cap(tmp_path):
 async def test_credit_cap_custom_reset_day_offset_roundtrip_and_modal_guard(tmp_path):
     """Custom `reset_day=15` + `offset=250` preserves `250` on reopen, blocks modal stacking on `c`,
     and renders full local cap metadata even on non-pooled Pro accounts with `Credits=none`."""
-    from textual.widgets import Button, Input, Static
+    from textual.widgets import Button, Input
 
     from rota.domain.models import Account, Benefit, ProviderState, Window
     from rota.engine.monitor import Monitor
@@ -1463,8 +1468,9 @@ async def test_credit_cap_custom_reset_day_offset_roundtrip_and_modal_guard(tmp_
         await pilot.pause()
         await app.workers.wait_for_complete()
 
-        detail = app.query_one("#details", Static).render().plain
-        assert "(6,750 cr left · local)" in detail
+        detail = account_info(app)
+        assert "Monthly cap: 250 / 7000 · @" in detail and "(6,750 cr left)" in detail
+        assert "Typical coding session" in detail
         assert "saved · day 15 UTC" in detail
         assert "+250 cr manual" in detail
 
@@ -1483,7 +1489,7 @@ async def test_credit_cap_custom_reset_day_offset_roundtrip_and_modal_guard(tmp_
         await pilot.pause()
         await app.workers.wait_for_complete()
         assert " Pro+ " in app.cards[pro_acct.key].render().plain
-        assert "Pro $500" in str(app.query_one("#details", Static).border_title)
+        assert "Plan: Pro $500" in account_info(app)
 
         await pilot.press("c")
         await pilot.pause()

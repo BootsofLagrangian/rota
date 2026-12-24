@@ -204,7 +204,7 @@ class Monitor:
         )
 
     def stale_holders(self, providers: list[str]):
-        """`(last switch per provider, processes that predate it)` for the board's details pane."""
+        """`(last switch per provider, processes that predate it)` for the board's Next panel and account details."""
         from . import aftercare
 
         switches = {p: self.history.last_switch(p) for p in providers}

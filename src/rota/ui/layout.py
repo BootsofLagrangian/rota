@@ -12,9 +12,21 @@ from textual.widgets import Button, Static
 
 from ..domain.rotation import decide
 from .cards import AccountCard, card_height, hidden_usage, panel_height, shown
+from .next_view import NextPanel
 from .pulse_view import PulsePanel
 from .text import provider_color
-from .theme import DENSITIES, LINE, MIN_INNER, MUTED, PANEL, PANEL_MAX, PULSE_MIN, WARN
+from .theme import (
+    BELOW_PULSE_WIDTH,
+    COMFORT_INNER,
+    DENSITIES,
+    LINE,
+    MIN_INNER,
+    MUTED,
+    PANEL,
+    PANEL_MAX,
+    PULSE_MIN,
+    WARN,
+)
 
 
 class Note(Static):
@@ -50,7 +62,7 @@ class Plan:
     cols: int
     density: str  # base density every panel can at least use
     board: int  # board region height
-    details: int  # details pane height (0 = hidden)
+    below: int  # height of the row under the cards: Next, and Pulse beside it (0 = hidden)
     columns: tuple[tuple[str, ...], ...] = ()  # provider ids stacked per column (masonry)
     heights: tuple[tuple[str, int], ...] = ()  # panel height at the base density
     inner: int = 40  # usable text width inside a panel
@@ -60,6 +72,14 @@ class Plan:
     chrome: int = 4  # rows taken by top line, toolbar, status line and footer (2 when toolbar+footer hide)
     fits: bool = True  # every account is on the board without scrolling
     frame: bool = True  # round frame around each panel; False keeps only the title rule on top
+    pulse_below: bool = False  # Pulse sits beside Next under the cards instead of in its own column
+
+
+def below_row(spare: int, width: int, pulse: int) -> tuple[bool, int]:
+    """(Pulse beside Next, rows available) for the space left under the cards."""
+    if spare < 5:
+        return False, 0
+    return not pulse and width >= BELOW_PULSE_WIDTH and spare >= 9, spare
 
 
 def stack_panels(order, heights, cols):
@@ -170,18 +190,25 @@ class BoardLayoutMixin:
         if any(c[2] != "micro" for c in fitting):
             fitting = [c for c in fitting if c[2] != "micro"]  # micro is the floor, never a tidier choice
         if fitting:
-            # Avoid layouts that leave more than a quarter of the board empty when a tidier one exists,
-            # then prefer full-bar cards with side-by-side Pulse on >=2 columns, then richest density.
-            tidy = [c for c in fitting if c[1] <= (0.25 if c[7] and len(c[4]) >= 2 else 0.2)] or fitting
+            # Avoid layouts that leave more than a third of the board empty when a tidier one exists. Among
+            # cards whose rows lose nothing, put providers side by side, then show Pulse somewhere; Pulse goes
+            # under the cards when there is room for all of it, else into its own column.
+            def pulse_shown(c):
+                return bool(c[7]) or below_row(avail - c[5], width, 0)[0]
+
+            tidy = [c for c in fitting if c[1] <= (0.34 if pulse_shown(c) and len(c[4]) >= 2 else 0.2)]
+            tidy = tidy or fitting
             chosen = min(
                 tidy,
                 key=lambda c: (
                     0 if c[2] in {"full", "roomy", "compact"} else DENSITIES.index(c[2]),
                     c[8],
-                    -min(1, c[7]) if len(c[4]) >= 2 else 0,
-                    DENSITIES.index(c[2]),
-                    -min(1, c[7]),
+                    c[6] < COMFORT_INNER,
+                    c[2] not in {"full", "roomy"},
                     -len(c[4]),
+                    not pulse_shown(c),
+                    bool(c[7]) == (avail - c[5] >= 14),
+                    DENSITIES.index(c[2]),
                     c[1],
                 ),
             )
@@ -190,13 +217,13 @@ class BoardLayoutMixin:
         fits, _, density, heights, columns, total, inner, pulse_width, _wrapped, col_cap = chosen
         cols = len(columns)
         spare = avail - min(total, avail)
-        windows = max((len(a.windows) for s in states for a in s.accounts), default=0)
-        details = min(spare, 10 + max(1, windows)) if spare >= 5 else 0
+        pulse_below, room = below_row(spare, width, pulse_width)
+        below = self.below_height(width, room, pulse_below) if room else 0
         return Plan(
             cols,
             density,
-            avail - details,
-            details,
+            total if below else avail,
+            below,
             columns,
             tuple(heights.items()),
             inner,
@@ -206,7 +233,16 @@ class BoardLayoutMixin:
             chrome,
             bool(fits),
             frame,
+            pulse_below,
         )
+
+    def below_height(self, width: int, room: int, pulse: bool) -> int:
+        """Rows the area under the cards needs: its content, never more than there is."""
+        inner = (width - 1) // 2 - 4 if pulse else width - 4
+        rows = len(self.query_one(NextPanel).lines(inner, room - 2))
+        if pulse:
+            rows = max(rows, PulsePanel.rows_needed(self.pulse, inner, room - 2) if self.pulse else 7)
+        return min(room, rows + 2)
 
     def arrange(self):
         width, height = self.size
@@ -379,9 +415,12 @@ class BoardLayoutMixin:
                     card.styles.margin = (0, 0, gap, 0)
                     card.refresh()
         self.update_selection()
-        details = self.query_one("#details", Static)
-        details.display = plan.details > 0 and not self.pulse_view
-        details.styles.height = plan.details
+        below = self.query_one("#below", Horizontal)
+        below.display = plan.below > 0 and not self.pulse_view
+        below.styles.height = plan.below
+        # Unused rows stay under the last panel, not between the cards and it.
+        below.styles.margin = (0, 1, max(0, self.size.height - plan.chrome - plan.board - plan.below), 1)
+        self.query_one("#pulse-below").display = plan.pulse_below
         for button in self.query("#toolbar Button"):
             if button.id == "all" or button.id.startswith("filter-"):
                 button.set_class(
@@ -396,7 +435,7 @@ class BoardLayoutMixin:
             self.query_one(f"#filter-{provider.id}", Button).label = short if narrow else provider.title
         pulse_btn = self.query_one("#pulse", Button)
         pulse_btn.label = "Pulse"
-        pulse_btn.set_class(bool(self.pulse_view or plan.pulse), "-on")
+        pulse_btn.set_class(bool(self.pulse_view or plan.pulse or plan.pulse_below), "-on")
         auto = self.query_one("#auto", Button)
         auto.label = f"auto {'ON' if self.auto else 'OFF'}"
         auto.set_class(self.auto, "-live")
@@ -404,5 +443,5 @@ class BoardLayoutMixin:
         pool_btn.display = self.filter in {"all", "agy"}
         pool_btn.label = f"{'pool' if narrow else 'AGY pool'} {self.policy.pool.upper()}"
         self.update_top()
-        self.update_details()
+        self.update_below()
         self.update_status()

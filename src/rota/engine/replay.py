@@ -9,12 +9,15 @@ not part of it, so trends and forecasts can differ from the live board.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, replace
+from datetime import datetime
 
 from ..domain.models import Account, ProviderState, state_from_dict
 from .inbox import scrub
 
 VERSION = 1
+_EXPIRY = re.compile(r"expiry \d\d/\d\d \d\d:\d\d")  # written in the time zone of the board it came from
 _TIMES = ("observed_at", "limited_until", "access_expires_at", "login_expires_at", "retry_at", "fresh_until")
 
 
@@ -77,4 +80,14 @@ def _moved(a: Account, shift: float) -> Account:
     windows = tuple(
         w if w.resets_at is None else replace(w, resets_at=w.resets_at + shift) for w in a.windows
     )
-    return replace(a, windows=windows, **times)
+    benefits = tuple(
+        b
+        if b.expires_at is None
+        else replace(
+            b,
+            expires_at=b.expires_at + shift,
+            value=_EXPIRY.sub(f"expiry {datetime.fromtimestamp(b.expires_at + shift):%m/%d %H:%M}", b.value),
+        )
+        for b in a.benefits
+    )
+    return replace(a, windows=windows, benefits=benefits, **times)

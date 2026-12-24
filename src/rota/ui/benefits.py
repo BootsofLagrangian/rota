@@ -8,25 +8,14 @@ from rich.text import Text
 
 from ..domain import credits as codex_credits
 from ..domain.models import Account, Benefit
-from .text import fit, money
-from .theme import ACCENT, FG, GLYPH, MUTED, OK, RATIO, SOFT, WARN
+from .text import money
+from .theme import FG, GLYPH, MUTED, OK, RATIO, SOFT, WARN
 
 POOLED_CODEX_PLANS = frozenset({"education", "edu", "team", "business", "enterprise"})
 
 
 def is_pooled_codex_plan(account: Account) -> bool:
     return account.provider == "codex" and (account.plan or "").strip().lower() in POOLED_CODEX_PLANS
-
-
-def _short_codex_labels(models: list[str]) -> list[str]:
-    base = [re.sub(r"^gpt-\d+(?:\.\d+)?-", "", m) or m for m in models]
-    out: list[str] = []
-    for m, short in zip(models, base):
-        if short == "codex" or base.count(short) > 1:
-            out.append(re.sub(r"^gpt-", "", m) or m)
-        else:
-            out.append(short)
-    return out
 
 
 def _credit_amount(credits: float) -> str:
@@ -113,98 +102,7 @@ def _meta_benefit_map(account: Account) -> dict[str, str]:
     return {b.label: b.value for b in account.benefits if b.source == "meta"}
 
 
-def codex_credit_detail_lines(account: Account, pulse, key_width: int, width: int) -> list[Text]:
-    """Two high-signal inspector rows explaining Codex monthly/Edu credits & concrete session sizing."""
-    active_info, balance, undisclosed, limit_reached, allowance, no_credits = _codex_credit_context(account)
-    if not active_info:
-        return []
-    rate = codex_credits.CODEX_CREDITS_PER_USD
-    meta_map = _meta_benefit_map(account)
-    cap_reset = meta_map.get("Cap reset", "")
-    cap_offset = meta_map.get("Cap offset", "")
-    edu = (account.plan or "").strip().lower() in {"education", "edu"}
-    pool_key = "Edu pool" if edu else "Credits"
-    row1 = fit(Text(pool_key, style=MUTED), key_width) + Text("  ")
-    if limit_reached:
-        cap_note = f" ({allowance})" if allowance else ""
-        row1.append(
-            f"monthly credit cap reached{cap_note} · included 5h/Weekly windows only until reset", style=WARN
-        )
-    elif no_credits and not allowance:
-        row1.append("5h & Weekly windows only · no overflow credits reported on this account", style=MUTED)
-    elif balance is not None and balance > 0:
-        cap_prefix = f"cap {allowance} · " if allowance else ""
-        row1.append(
-            f"{cap_prefix}{balance:,.0f} cr (≈ {money(balance / rate)} API) · spent only after 5h/Weekly hit 100%",
-            style=SOFT,
-        )
-    elif allowance or is_pooled_codex_plan(account) or undisclosed:
-        if allowance:
-            rem_allow = _parse_allowance_remaining(allowance)
-            is_saved_cap = any(
-                b.label == "Included credits" and b.source == "saved" for b in account.benefits
-            )
-            row1.append(f"cap {allowance}", style=FG)
-            if rem_allow is not None and is_saved_cap:
-                row1.append(f" ({rem_allow:,.0f} cr left · local)", style=SOFT)
-            if cap_reset and cap_reset != "provider":
-                row1.append(f" [{cap_reset}]", style=MUTED)
-            if cap_offset:
-                row1.append(f" ({cap_offset})", style=WARN)
-            row1.append(" · 5h/Weekly spend first (0 cr)", style=SOFT)
-        else:
-            row1.append("5h & Weekly spend first (0 cr) · monthly pool only after 100%", style=SOFT)
-            row1.append(f" ({int(rate)} cr ≈ $1 API · press c to set cap)", style=MUTED)
-    else:
-        row1.append(f"{allowance} · spent after 5h/Weekly hit 100% ({int(rate)} cr ≈ $1 API)", style=SOFT)
-
-    stats = getattr(pulse, "codex_credits", None)
-    row2 = fit(Text("Estimate", style=MUTED), key_width) + Text("  ")
-    if stats is not None:
-        sess_cnt, mtd_usd = (
-            stats.account_mtd.get(account.account_id, (0, 0.0)) if account.account_id else (0, 0.0)
-        )
-        ov_map = getattr(stats, "account_overage", None) or {}
-        ov_sess, ov_usd = ov_map.get(account.account_id, (0, 0.0)) if account.account_id else (0, 0.0)
-        if ov_usd > 0:
-            row2.append(
-                f"billed {_credit_amount(ov_usd * rate)} in {ov_sess} overage sess ({sess_cnt} sess total)",
-                style=WARN,
-            )
-        elif sess_cnt > 0:
-            row2.append(
-                f"0 cr billed ({sess_cnt} sess / {money(mtd_usd)} absorbed by 5h/7d)",
-                style=OK,
-            )
-        else:
-            row2.append("0 cr billed (0 local sess this cycle)", style=MUTED)
-        medians = list((getattr(stats, "model_medians", ()) or ())[:2])
-        if medians:
-            short_names = _short_codex_labels([m for m, _u, _n in medians])
-            parts = [
-                f"{sname} ~{_credit_amount(u * rate)} ({money(u)})"
-                for sname, (_m, u, _n) in zip(short_names, medians)
-            ]
-            row2.append(" · median: " + ", ".join(parts), style=SOFT)
-            rem_allow = _parse_allowance_remaining(allowance)
-            if not no_credits and not limit_reached:
-                if rem_allow is not None:
-                    ref_cr, tag = rem_allow, f"{rem_allow:,.0f} cr left"
-                elif balance is not None and balance > 0:
-                    ref_cr, tag = balance, f"{balance:,.0f} cr"
-                else:
-                    ref_cr, tag = 500.0, "e.g. 500 cr"
-                if ref_cr > 0:
-                    fits = [
-                        f"{max(0, int(ref_cr // max(1.0, u * rate)))} {sname}"
-                        for sname, (_m, u, _n) in zip(short_names, medians)
-                    ]
-                    row2.append(f" · {tag} ≈ " + " / ".join(fits), style=ACCENT)
-        else:
-            row2.append(" · 1,000 cr = $40 API · typical session ~30–200 cr by model", style=SOFT)
-    else:
-        row2.append("1,000 cr = $40 API ($0.04/cr) · typical coding session ~30–200 cr by model", style=SOFT)
-    return [fit(row1, width), fit(row2, width)]
+TYPICAL_SESSION = "Typical coding session: ~30–200 credits, depending on the model.\n"
 
 
 def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
@@ -245,6 +143,9 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
         if allowance:
             body.append("Monthly cap: ", style=MUTED)
             body.append(f"{allowance}", style=FG)
+            left = _parse_allowance_remaining(allowance)
+            if left is not None and "left" not in allowance:
+                body.append(f"  ({left:,.0f} cr left)", style=SOFT)
             if meta_map.get("Cap reset"):
                 body.append(f"  ({meta_map['Cap reset']})", style=MUTED)
             if meta_map.get("Cap offset"):
@@ -257,6 +158,7 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
     )
     stats = getattr(pulse, "codex_credits", None)
     if stats is None:
+        body.append(TYPICAL_SESSION, style=MUTED)
         return
     sess_cnt, mtd_usd = (
         stats.account_mtd.get(account.account_id, (0, 0.0)) if account.account_id else (0, 0.0)
@@ -278,15 +180,19 @@ def append_codex_credit_guide(body: Text, account: Account, pulse) -> None:
     else:
         body.append("0 local sessions recorded in the current cycle\n", style=MUTED)
     medians = getattr(stats, "model_medians", ()) or ()
-    rem_allow = _parse_allowance_remaining(allowance)
+    left_cr = _parse_allowance_remaining(allowance)
+    if left_cr is None:
+        left_cr = balance
+    if not medians:
+        body.append(TYPICAL_SESSION, style=MUTED)
     if medians:
         body.append("Your workload sizing (30d median per session on this machine):\n", style=MUTED)
         for model, med_usd, count in medians[:3]:
             med_cr = max(1.0, med_usd * rate)
-            if rem_allow is not None and rem_allow > 0:
-                s_rem = int(rem_allow // med_cr)
+            if left_cr is not None and left_cr > 0:
+                s_rem = int(left_cr // med_cr)
                 cap_part = (
-                    f"{rem_allow:,.0f} cr left ≈ {s_rem} sessions · 1,000 cr ≈ {int(1000 // med_cr)} sessions"
+                    f"{left_cr:,.0f} cr left ≈ {s_rem} sessions · 1,000 cr ≈ {int(1000 // med_cr)} sessions"
                 )
             else:
                 cap_part = (

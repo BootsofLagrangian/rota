@@ -2,7 +2,7 @@
 
 The layout is planned from the terminal size on every resize: provider panels are arranged in as many
 columns as the width allows, then the richest card density (full → compact → dense) that still fits every
-account on screen is chosen, and whatever height is left over goes to the details pane.
+account on screen is chosen, and whatever height is left over goes to Next and Pulse under the cards.
 
 The board lives in submodules; this package re-exports every name the former single-file `rota.ui`
 defined, so `from rota.ui import ...` keeps working:
@@ -15,7 +15,8 @@ defined, so `from rota.ui import ...` keeps working:
 - pulse_view: the Pulse panel
 - dialogs: modal screens
 - layout: provider panels, Plan, masonry and BoardLayoutMixin
-- panes: selection, top/status/details panes (BoardPanesMixin)
+- panes: selection, top line, status line, row under the cards (BoardPanesMixin)
+- next_view: the Next panel, coming resets and expiries across accounts
 - app: MonitorApp and BoardScreen
 """
 
@@ -36,11 +37,9 @@ from .benefits import (
     _credit_amount,
     _meta_benefit_map,
     _parse_allowance_remaining,
-    _short_codex_labels,
     append_codex_credit_guide,
     brief_parts,
     card_benefits,
-    codex_credit_detail_lines,
     is_pooled_codex_plan,
 )
 from .cards import (
@@ -104,6 +103,7 @@ from .layout import (
     ProviderPanel,
     stack_panels,
 )
+from .next_view import NextPanel, event_lines, upcoming
 from .panes import (
     BoardPanesMixin,
 )
@@ -188,6 +188,9 @@ from .theme import (
 )
 
 __all__ = [
+    "NextPanel",
+    "event_lines",
+    "upcoming",
     "ACCENT",
     "ALERT_BAD",
     "ALERT_OK",
@@ -264,7 +267,6 @@ __all__ = [
     "_meta_benefit_map",
     "_parse_allowance_remaining",
     "_saved_pro_tier",
-    "_short_codex_labels",
     "_stack_pulse_blocks",
     "_toolbar_button",
     "_write_external_clipboard",
@@ -279,7 +281,6 @@ __all__ = [
     "card_height",
     "card_lines",
     "clean_selected_text",
-    "codex_credit_detail_lines",
     "copy_preview_label",
     "copy_text_everywhere",
     "countdown",

@@ -36,7 +36,7 @@ def benefits_from_usage(usage: dict) -> tuple[Benefit, ...]:
             from datetime import datetime
 
             value += f" · first expiry {datetime.fromtimestamp(expiry):%m/%d %H:%M}"
-        out.append(Benefit("Reset coupons", value))
+        out.append(Benefit("Reset coupons", value, expires_at=expiry or None))
     credits = usage.get("credits")
     if isinstance(credits, dict):
         approx_parts = [
