@@ -6,7 +6,7 @@ prove the fix. Do not just clear the symptom.
 
 **Start with `rota doctor`** (`--json` for the full findings). It runs the checks in section 2 and says who fixes
 each finding: `rota` (handled automatically), `user` (a person has to act) or `agent` (rota's code needs a change).
-For `agent` findings it offers to hand the work to `claude` or `codex` on a fresh branch in its own worktree
+For `agent` findings it offers to hand the work to `codex`, `claude` or `agy` (`engine/agents.py`) on a fresh branch in its own worktree
 (`~/.cache/rota`), re-runs the tests, lint and identity check itself, and opens a pull request. It never merges.
 When you add a row to section 2, add the matching check to `src/rota/engine/doctor.py` too, so the next person
 gets it automatically.

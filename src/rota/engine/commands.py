@@ -255,7 +255,7 @@ def _finding_notes(report) -> list:
     ]
 
 
-def doctor(monitor, args, console, draw=None, pool="all") -> int:
+def doctor(monitor, args, console, draw=None, pool="all", choose=None) -> int:
     """`rota doctor`: report findings, leave notes on what looks odd, and offer to fix what is certain."""
     import json
     import sys
@@ -270,32 +270,31 @@ def doctor(monitor, args, console, draw=None, pool="all") -> int:
     print(report.text())
     if args.no_fix or args.demo:
         return 0 if report.ok else 1
-    agent = doctor_fix.pick_agent(args.agent)
     box = _inbox(monitor.history)
-    if box is not None and agent and draw and (args.yes or sys.stdin.isatty()):
+    looks = box is not None and draw is not None
+    if not looks and not report.needs_agent:
+        return 0 if report.ok else 1
+    asks = sys.stdin.isatty()
+    todo = [*(["look for anything odd"] if looks else [])]
+    if report.needs_agent:
+        todo.append("fix rota's code on a new branch and open a pull request (never merged by itself)")
+    if not args.yes and not asks:
+        if report.needs_agent:
+            console.print(
+                "\nrota's code needs a change. Not a terminal: pass --yes to go ahead.", markup=False
+            )
+            _file(box, _finding_notes(report), console)
+        return 0 if report.ok and not report.needs_agent else 1
+    agent = _choose(report.states, args, console, choose if asks and not args.yes else None, " · ".join(todo))
+    if agent is None:
+        _file(box, _finding_notes(report), console)
+        return 0 if report.ok and not report.needs_agent else 1
+    if looks:
         _look(report, agent, box, console, draw, pool)
     if not report.needs_agent:
+        if looks and asks and not args.yes:
+            _offer_note(box, agent, console, pool, report.states)
         return 0 if report.ok else 1
-    if agent is None:
-        console.print(
-            "\nrota's code needs a change, but no coding agent (claude, codex) is installed.", markup=False
-        )
-        _file(box, _finding_notes(report), console)
-        return 1
-    console.print(
-        f"\nrota's code needs a change. {agent} can fix it on a new branch; rota then re-runs the tests and opens "
-        "a pull request for review (it is never merged automatically). This spends agent quota and posts to "
-        "GitHub.",
-        markup=False,
-    )
-    if not args.yes:
-        if not sys.stdin.isatty():
-            console.print("Not a terminal: pass --yes to go ahead.", markup=False)
-            _file(box, _finding_notes(report), console)
-            return 1
-        if input("Go ahead? [Y/n] ").strip().lower() not in {"", "y", "yes"}:
-            _file(box, _finding_notes(report), console)
-            return 1
     result = doctor_fix.fix(
         report,
         agent,
@@ -307,6 +306,52 @@ def doctor(monitor, args, console, draw=None, pool="all") -> int:
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes + ([] if result.ok else _finding_notes(report)), console)
     return 0 if result.ok else 1
+
+
+def _choose(states, args, console, choose, purpose):
+    """The agent for this run: flags first, then the picker (``choose``) in a terminal, else the default."""
+    from . import agents
+
+    found = agents.vendors(states)
+    flags = [getattr(args, k, None) or "" for k in ("agent", "model", "effort", "message")]
+    if choose is not None and not any(flags[:3]):
+        picked = choose(found, agents.models, purpose) if any(v.ready for v in found) else None
+        if picked and flags[3] and not picked.message:
+            picked = agents.Choice(picked.agent, picked.model, picked.effort, flags[3])
+        if picked is None:
+            console.print("No agent started.", markup=False)
+        return picked
+    name = flags[0] or agents.default_agent(found)
+    vendor = next((v for v in found if v.agent == name), None)
+    if vendor is None or not vendor.ready:
+        why = (
+            f"{name}: {vendor.note}"
+            if vendor
+            else "No coding agent (claude, codex, agy) is installed and signed in"
+        )
+        console.print(f"{why}.", markup=False)
+        return None
+    return agents.Choice(name, *flags[1:])
+
+
+def _offer_note(box, agent, console, pool, states) -> None:
+    """After a look in a terminal: work on one of the open notes now?"""
+    from argparse import Namespace
+
+    from .inbox import InboxError
+
+    try:
+        ready = sorted((i for i in box.items() if i.state == "open"), key=lambda i: i.number)
+        if not ready:
+            return
+        console.print("\nOpen notes:", markup=False)
+        for i in ready:
+            console.print(f"  #{i.number:<4} {i.title}", markup=False)
+        answer = input("Let the agent take one now? Number, or Enter for no: ").strip().lstrip("#")
+        if answer.isdigit():
+            _work(box, Namespace(number=int(answer)), console, lambda: _real_board(states, pool), agent)
+    except (InboxError, EOFError) as exc:
+        console.print(f"Notes inbox: {exc}" if isinstance(exc, InboxError) else "", markup=False)
 
 
 def _real_board(states, pool) -> str:
@@ -380,8 +425,10 @@ def report_note(history, args, console) -> int:
     return 0
 
 
-def notes(monitor, args, console, pool="all") -> int:
+def notes(monitor, args, console, pool="all", choose=None) -> int:
     """`rota notes [list|setup|work|answer|close]`."""
+    import sys
+
     from .doctor_fix import _identities
     from .inbox import PREF, Inbox, InboxError
 
@@ -402,7 +449,14 @@ def notes(monitor, args, console, pool="all") -> int:
             console.print(NO_INBOX, markup=False)
             return 1
         if command == "work":
-            return _work(box, args, console, lambda: _real_board(monitor.refresh, pool))
+            states = monitor.refresh()
+            asks = choose if sys.stdin.isatty() else None
+            agent = _choose(
+                states, args, console, asks, "take a note: reproduce it, then a pull request or a question"
+            )
+            if agent is None:
+                return 1
+            return _work(box, args, console, lambda: _real_board(states, pool), agent)
         if command == "answer":
             box.answer(args.number, " ".join(args.text))
             console.print(f"Answered #{args.number}; it can be taken again.", markup=False)
@@ -425,14 +479,10 @@ def notes(monitor, args, console, pool="all") -> int:
         return 1
 
 
-def _work(box, args, console, real_board=lambda: "") -> int:
+def _work(box, args, console, real_board, agent) -> int:
     from . import doctor_fix
     from .doctor import Report
 
-    agent = doctor_fix.pick_agent(args.agent)
-    if agent is None:
-        console.print("No coding agent (claude, codex) is installed.", markup=False)
-        return 1
     box.settle()
     ready = sorted((i for i in box.items() if i.state == "open"), key=lambda i: i.number)
     if args.number is not None:

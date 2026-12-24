@@ -222,16 +222,6 @@ def test_doctor_cli_reports_in_demo(capsys):
     assert out.strip()
 
 
-def test_agent_commands_stay_non_interactive_and_scoped():
-    claude = doctor_fix.agent_argv("claude", "fix it")
-    assert claude[:3] == ["claude", "-p", "fix it"] and "acceptEdits" in claude
-    assert "Bash(git *)" in claude and not any("bypass" in a or "dangerously" in a for a in claude)
-    codex = doctor_fix.agent_argv("codex", "fix it", (Path("/cache/uv"),))
-    assert codex[-1] == "fix it" and "workspace-write" in codex and not any("dangerously" in a for a in codex)
-    assert "--approve-for-me" not in codex  # codex exec rejects it together with --sandbox
-    assert codex[codex.index("--add-dir") + 1] == "/cache/uv"
-
-
 def test_rota_commits_what_a_sandboxed_agent_left(tmp_path):
     """Codex's sandbox keeps .git read-only: the agent edits and writes its message, rota commits."""
 

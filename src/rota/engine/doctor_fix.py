@@ -19,11 +19,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .agents import Choice, as_choice, gave_up, repair_argv
 from .doctor import Report, sanitize
 from .inbox import NOTE_FORMAT, Note, grounded, parse_notes, quote_of
 
 REPO = "BootsofLagrangian/rota"
-AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
 EVIDENCE_FILE = "ROTA_EVIDENCE.json"  # the user's real board with masked accounts; never committed
 DRAW_WIDTHS = (80, 120)
@@ -54,32 +54,7 @@ def _run(argv: list[str], cwd: Path | None = None, timeout: float = 600) -> subp
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def pick_agent(preferred: str | None = None, which=shutil.which) -> str | None:
-    for name in (preferred,) if preferred else AGENTS:
-        if name and which(name):
-            return name
-    return None
-
-
-def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list[str]:
-    """The non-interactive agent command. ``writable``: directories outside the worktree it must write (uv's
-    cache). The agent never needs .git: rota commits its changes."""
-    if agent == "claude":
-        # Non-interactive: edits are accepted; shell use is limited to what the runbook's procedure needs.
-        tools = ["Read", "Edit", "Write", "Glob", "Grep"]
-        tools += [f"Bash({cmd} *)" for cmd in ("uv", "git", "grep", "python3", "claude --version")]
-        return ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--allowedTools", *tools]
-    if agent == "codex":
-        # Writes stay inside the worktree; rota re-runs the tests itself afterwards in any case.
-        # `codex exec` (0.175) rejects --approve-for-me together with --sandbox: never ask, stay in the sandbox.
-        argv = ["codex", "exec", "--sandbox", "workspace-write", "-c", "approval_policy=never"]
-        for d in writable:
-            argv += ["--add-dir", str(d)]
-        return [*argv, prompt]
-    raise ValueError(f"unknown agent {agent}")
-
-
-def build_prompt(report: Report, brief: str | None = None, evidence: bool = False) -> str:
+def build_prompt(report: Report, brief: str | None = None, evidence: bool = False, message: str = "") -> str:
     findings = "\n".join([f.line() + "".join(f"\n    {e}" for e in f.evidence) for f in report.needs_agent])
     problem = (
         f"`rota doctor` on the user's machine found these problems that need a code\nchange:\n\n{findings}"
@@ -90,6 +65,7 @@ confirmed fault: reproduce it from the code or the evidence first, and change no
 private and the repository is public: describe the code in your commit, never the user's accounts.
 
 {brief}"""
+    added = f"\nThe user adds for this run (private, like the rest): {message}\n" if message else ""
     real = (
         f"""
 {EVIDENCE_FILE} at the top of the worktree is the user's real board as it is right now, with made-up account
@@ -106,7 +82,7 @@ file, so trends and forecasts can be missing.)
     )
     return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
 on a fresh branch of rota's main. {problem[0].upper() + problem[1:]}
-{real}
+{added}{real}
 Do this:
 1. Read AGENTS.md and docs/maintenance.md first and follow them exactly (rules in §1, the fix procedure in §4).
 2. Find the first cause. You may read local files the evidence names (for example the installed Claude Code
@@ -173,7 +149,7 @@ def source_repo(cache: Path, runner=_run) -> Path:
 
 def fix(
     report: Report,
-    agent: str,
+    agent: Choice | str,
     cache_dir: Path | None = None,
     runner=_run,
     identities=_identities,
@@ -185,7 +161,7 @@ def fix(
 
     Never raises for a failed step: the caller still has to record what was not fixed."""
     try:
-        return _fix(report, agent, cache_dir, runner, identities, progress, brief, evidence)
+        return _fix(report, as_choice(agent), cache_dir, runner, identities, progress, brief, evidence)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         why = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
         return FixResult(False, f"The repair stopped: {sanitize(why)[:200]}")
@@ -315,10 +291,11 @@ def _fix_in(
     notes: list[Note] = []
     before: dict[int, str] = {}
     try:
+        runner(["uv", "sync", "--quiet"], cwd=work)  # agy's shell cannot create the environment itself
         before = draw(work, evidence, runner)
         if evidence:
             (work / EVIDENCE_FILE).write_text(evidence, encoding="utf-8")
-        prompt = build_prompt(report, brief, bool(evidence))
+        prompt = build_prompt(report, brief, bool(evidence), agent.message)
         result = _attempt(
             work,
             branch,
@@ -366,7 +343,7 @@ def _attempt(
 ) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
-        done = runner(agent_argv(agent, prompt, writable), cwd=work, timeout=AGENT_TIMEOUT_S)
+        done = runner(repair_argv(agent, prompt, writable), cwd=work, timeout=AGENT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         _take_notes(work, notes)
         return FixResult(
@@ -374,6 +351,10 @@ def _attempt(
         )
     said = sanitize((done.stdout or "").strip())[-4000:]
     _take_notes(work, notes)
+    if gave_up(done.stdout or ""):
+        return FixResult(
+            False, f"{agent} stopped at a command it may not run; nothing was pushed.", log=[said]
+        )
     if done.returncode == 0:
         _commit_agent_changes(work, runner)
     commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
@@ -423,7 +404,7 @@ def _attempt(
         )
 
     new = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("+")) + "\n" + messages
-    if _copied(new, brief or "", evidence, list(before.values())):
+    if _copied(new, f"{brief or ''}\n{agent.message}", evidence, list(before.values())):
         return FixResult(
             False, "The agent copied from the private note or the user's board; nothing was pushed."
         )

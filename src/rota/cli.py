@@ -95,8 +95,8 @@ def parser():
     )
     doctor.add_argument("--json", action="store_true", help="print the findings as JSON and do nothing else")
     doctor.add_argument("--no-fix", action="store_true", help="report only; never start an agent")
-    doctor.add_argument("--yes", action="store_true", help="start the agent without asking")
-    doctor.add_argument("--agent", choices=["claude", "codex"], help="which coding agent fixes code problems")
+    doctor.add_argument("--yes", action="store_true", help="start the default agent without asking")
+    _agent_flags(doctor)
     report = sub.add_parser(
         "report", parents=[common], help="leave a note in the inbox: a suspicion or a wish"
     )
@@ -115,7 +115,7 @@ def parser():
         "work", parents=[common], help="let an agent take one open note and open a pull request, or ask"
     )
     notes_work.add_argument("number", type=int, nargs="?", help="default: the oldest open note")
-    notes_work.add_argument("--agent", choices=["claude", "codex"])
+    _agent_flags(notes_work)
     notes_answer = notes_sub.add_parser("answer", parents=[common], help="answer a note's question")
     notes_close = notes_sub.add_parser("close", parents=[common], help="not a problem: never raise it again")
     for command, count in ((notes_answer, "+"), (notes_close, "*")):
@@ -179,6 +179,20 @@ def parser():
         help="manual cycle credit adjustment (+N cr spent outside local Codex)",
     )
     return p
+
+
+def _agent_flags(command) -> None:
+    """Choosing the agent without the picker."""
+    command.add_argument("--agent", choices=["codex", "claude", "agy"], help="who works; skips the picker")
+    command.add_argument("--model", help="a model id of that agent (default: as set in its CLI)")
+    command.add_argument("--effort", help="reasoning level, e.g. high (default: as set in its CLI)")
+    command.add_argument("-m", "--message", help="something the agent should look at or keep in mind")
+
+
+def _pick_agent(vendors, models, purpose):
+    from .ui.agent_picker import pick
+
+    return pick(vendors, models, purpose)
 
 
 def default_data_dir() -> Path:
@@ -342,11 +356,11 @@ def main(argv=None):
                     paper.print(render_board(states, monitor.history, width, policy.pool))
                     return paper.export_text()
 
-                return commands.doctor(monitor, args, console, draw, policy.pool)
+                return commands.doctor(monitor, args, console, draw, policy.pool, _pick_agent)
             elif args.command == "report":
                 return commands.report_note(monitor.history, args, console)
             elif args.command == "notes":
-                return commands.notes(monitor, args, console, policy.pool)
+                return commands.notes(monitor, args, console, policy.pool, _pick_agent)
             elif args.command == "list":
                 states = monitor.refresh()
                 if args.json:

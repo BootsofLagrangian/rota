@@ -62,7 +62,7 @@ Auto rotation is **off** by default.
 | `r` | Force an immediate refresh across providers (throttled for 20 s against rapid repeats) |
 | `a` | Auto rotation on/off, applied to all providers from the next refresh |
 | `u` | Toggle full-board [Pulse](#pulse-panel) usage and API-equivalent value view on any terminal size |
-| `p` | Antigravity pool (Gemini / 3p / all): what rotation looks at and which windows the AGY card shows. Defaults to `gemini` and remembers your last choice; `all` shows Gemini always and Claude/GPT only once they carry usage |
+| `p` | Antigravity pool (Gemini / 3p / all): what rotation looks at and which windows the AGY card shows. Defaults to `gemini` and remembers your last choice; `all` shows Gemini always and Claude/GPT only once they carry usage. When the hidden pool is fuller than what is shown, the panel title says so (`Gemini hidden · 70%`) |
 | `f` | Cycle the filter (All → Claude → Codex → AGY), remembered across runs |
 | `n` | Save the current login or sign in to another account |
 | `i` | Open selected account details: errors, token/login expiry, benefits, operational insights and usage |
@@ -117,10 +117,16 @@ rota notes                      # open notes; `rota notes work` lets an agent ta
 
 `rota doctor` checks the installation (Claude client id, rota's log, boards on an old build, agy sessions that can
 undo a switch, account status, missing Gemini quota) and prints each finding as who · what → what to do. When the
-cause is in rota's own code, it offers to let a coding agent (`claude` or `codex`) fix it on a fresh branch; rota
+cause is in rota's own code, it offers to let a coding agent (`codex`, `claude` or `agy`) fix it on a fresh branch; rota
 then re-runs the tests and lint, checks the diff for this machine's emails and ids, and opens a pull request,
 from your fork if you cannot write to the repository. Nothing is merged automatically. `--no-fix` only reports,
-`--yes` skips the question, `--json` prints the findings for scripts.
+`--json` prints the findings for scripts.
+
+Before an agent starts, a small screen asks which one: **Tab** goes ahead with the defaults, `←→` changes the vendor
+(OpenAI, Anthropic, Google; those installed and signed in), `↓` goes down to its models, `←→` there sets the reasoning
+level, `i` adds a message, Enter starts, Esc starts nothing. The model lists come from the vendors themselves (Codex's
+own cache, Anthropic's models API with your saved login, `agy models`). `--agent codex --model … --effort high -m "…"`
+chooses without the screen, and `--yes` takes the defaults; both start the agent without another question.
 
 **Notes inbox (optional).** `rota notes setup OWNER/REPO` keeps notes as issues in a private GitHub repository of
 yours, shared by all your machines (run it on each). From then on `rota doctor` also lets the agent look over the

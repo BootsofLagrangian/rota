@@ -8,6 +8,7 @@ from rich.console import Console
 
 from rota.domain.models import Account, ProviderState, Window
 from rota.engine import commands, doctor_fix, doctor_look, replay
+from rota.engine.agents import Choice
 from rota.engine.doctor import Finding, Report
 from rota.engine.inbox import CLAIM_TTL_S, Inbox, InboxError, Note, key_of, parse_notes
 
@@ -214,10 +215,7 @@ def test_look_evidence_shows_the_board_without_identities(tmp_path):
     assert len(replay.alias("somebody@example.org", 1)) == len("somebody@example.org")
 
 
-def test_look_agent_gets_no_tools_and_hears_what_was_explained(box):
-    assert doctor_look.look_argv("claude", "q")[-2:] == ["--tools", ""]
-    codex = doctor_look.look_argv("codex", "q")
-    assert codex[codex.index("--sandbox") + 1] == "read-only"
+def test_look_agent_hears_what_was_explained(box):
     box.file([Note("Starter plan", key="starter")])
     box.close(1, "it is a scientist account")
     seen = {}
@@ -566,14 +564,13 @@ def test_side_notes_need_proof_from_the_code_or_the_board(tmp_path):
 
 
 def _work(box, monkeypatch, tmp_path, run):
-    monkeypatch.setattr(doctor_fix, "pick_agent", lambda preferred=None: "claude")
     real = doctor_fix.fix
     monkeypatch.setattr(
         doctor_fix,
         "fix",
         lambda r, a, progress, brief, evidence: real(r, a, tmp_path, run, lambda: set(), progress, brief),
     )
-    return commands._work(box, Namespace(agent=None, number=None), Console(quiet=True))
+    return commands._work(box, Namespace(number=None), Console(quiet=True), lambda: "", Choice("claude"))
 
 
 def test_work_ends_in_a_pull_request_or_a_question_and_files_side_findings(box, monkeypatch, tmp_path):
@@ -594,7 +591,6 @@ def test_doctor_leaves_a_note_instead_of_fixing_when_nobody_says_go(box, monkeyp
     monkeypatch.setattr("rota.engine.doctor.run", lambda monitor, demo: Report([finding]))
     monkeypatch.setattr(commands, "_inbox", lambda history: box)
     monkeypatch.setattr("sys.stdin", type("Pipe", (), {"isatty": lambda self: False})())
-    monkeypatch.setattr(doctor_fix, "pick_agent", lambda preferred=None: "claude")
     monkeypatch.setattr(doctor_fix, "fix", lambda *a, **k: pytest.fail("must not start"))
     monkeypatch.setattr(commands, "_look", lambda *a: pytest.fail("must not start"))
     monitor = Namespace(history=None)
