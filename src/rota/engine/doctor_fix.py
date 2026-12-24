@@ -263,9 +263,10 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
                 False, f"`{' '.join(argv)}` fails on the agent's branch; nothing was pushed.", log=[tail]
             )
     diff = runner(["git", "diff", "origin/main..HEAD"], cwd=work).stdout
-    diff += runner(
-        ["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work
-    ).stdout  # messages go public too
+    messages = runner(["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work).stdout  # public too
+    # Shapes are looked for in what this change adds, not in lines that were there before.
+    added = "\n".join(x for x in diff.splitlines() if not x.startswith(("-", " "))) + "\n" + messages
+    diff += messages
     leaked = [x for x in identities() if x and x in diff]
     if leaked:
         return FixResult(
@@ -273,9 +274,6 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
             f"The agent's diff contains {len(leaked)} local identit{'y' if len(leaked) == 1 else 'ies'}; nothing was pushed.",
         )
 
-    added = "\n".join(
-        x for x in diff.splitlines() if not x.startswith(("-", " "))
-    )  # not what was there before
     if _TOKEN.search(added) or _CLIENT_ID.search(added):
         return FixResult(
             False, "The agent's diff contains something shaped like a token or client id; nothing was pushed."

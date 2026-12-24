@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from .doctor import sanitize
+from .doctor import _UUID, sanitize
 
 PREF = "notes_repo"
 LABEL = "rota-note"
@@ -46,6 +46,7 @@ _QUERY = """query($owner: String!, $name: String!, $label: String!, $cursor: Str
 }"""
 
 _KEY = re.compile(r"<!-- rota-key:([a-z0-9-]+) -->")
+_WORDS = re.compile(r"[a-z0-9]{1,20}(?:-[a-z0-9]{1,20})+")
 _MARK = re.compile(r"<!-- rota:(claim|failed|question|pr|rejected) ?(\S*) ?(\S*) -->")
 
 
@@ -64,7 +65,8 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess:
 
 def slug(text: str) -> str:
     """A key of at most 39 characters (sanitize() takes 40 for a secret); long texts end in a digest."""
-    full = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    text = " ".join(text.lower().split())
+    full = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
     if len(full) <= 39 and full:
         return full
     return f"{full[:30]}-{hashlib.sha256(text.encode()).hexdigest()[:8]}".strip("-")
@@ -153,6 +155,13 @@ class Inbox:
             self._masked = tuple(self.identities())
         return scrub(text, self._masked)
 
+    def _key(self, text: str) -> str:
+        """The masked, short key of a symptom. A long key made of plain words is not a secret, though it is long
+        enough for sanitize() to think so: masking it whole would give every such key the same value."""
+        if _WORDS.fullmatch(text):
+            text = text.replace("-", " ") if not _UUID.search(text) else "uuid"
+        return slug(self._scrub(text))
+
     def _require_private(self) -> None:
         """Notes describe the user's accounts. Asked before every write: a repair takes long enough for that to change."""
         info = json.loads(self._gh("repo", "view", self.repo, "--json", "visibility,hasIssuesEnabled"))
@@ -194,7 +203,7 @@ class Inbox:
             out.append(
                 Item(
                     raw["number"], self._scrub(raw["title"]), self._scrub(raw.get("body") or ""), raw["url"],
-                    self._scrub(key.group(1)) if key else "", state, said, pr, claim,
+                    self._key(key.group(1)) if key else "", state, said, pr, claim,
                 )
             )  # fmt: skip
         return out
@@ -213,7 +222,7 @@ class Inbox:
         urls = []
         for note in notes:
             kind = note.kind if note.kind in KINDS else "suspect"
-            key = slug(self._scrub(note.key or note.title))
+            key = self._key(note.key or note.title)
             if key in known:
                 continue
             known.add(key)

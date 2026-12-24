@@ -94,7 +94,15 @@ def test_long_reports_with_the_same_start_stay_apart(box):
         len(box.file([Note(start + "narrow"), Note(start + "wide"), Note("\u4242\u4243"), Note("\u4244")]))
         == 4
     )
-    assert box.file([Note(start + "wide"), Note("\u4244")]) == []
+    assert box.file([Note(start.upper() + " wide"), Note("\u4244")]) == []
+
+
+def test_a_key_written_before_keys_were_shortened_still_matches(box, hub):
+    old = "codex-coupon-expires-before-weekly-reset"  # 40 characters: sanitize() takes it for a secret
+    box.file([Note("coupon", key="x")])
+    hub.issues[0]["body"] = f"seen\n\n<!-- rota-key:{old} -->"
+    assert box.file([Note("coupon", key=old)]) == []
+    assert len(box.file([Note("other", key="codex-coupon-expires-before-the-monthly-reset")])) == 1
 
 
 def test_every_page_of_notes_is_read(box):
@@ -295,6 +303,18 @@ def test_token_and_client_id_shapes_stop_the_push(tmp_path, line, pushed):
     run = Diff()
     assert doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x").ok is pushed
     assert any(c[:2] == ["git", "push"] for c in run.calls) is pushed
+
+
+def test_commit_messages_are_checked_whole(tmp_path):
+    class Message(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            text = "Fix it\n\n- the id 12ab34cd-0000-4000-8000-1234567890ab moved\n"
+            return subprocess.CompletedProcess(argv, 0, text, "") if argv[:2] == ["git", "log"] else done
+
+    run = Message()
+    assert not doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x").ok
+    assert not any(c[:2] == ["git", "push"] for c in run.calls)
 
 
 def test_failed_cleanups_keep_the_notes(tmp_path, monkeypatch):
