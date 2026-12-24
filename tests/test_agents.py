@@ -138,6 +138,16 @@ def test_the_message_reaches_the_agent_and_stays_private(tmp_path):
     assert not result.ok and "copied from the private note" in result.message
 
 
+def test_a_bulleted_sentence_of_the_message_is_recognized(tmp_path):
+    def runner(argv, cwd=None, timeout=600):
+        out = {"git diff": "+# Our lab pays for all the shared accounts", "git rev-list": "1"}
+        return subprocess.CompletedProcess(argv, 0, out.get(" ".join(argv[:2]), ""), "")
+
+    choice = Choice("claude", message="- Our lab pays for all the shared accounts.")
+    result = doctor_fix.fix(Report(), choice, tmp_path, runner, lambda: set(), lambda m: None, brief="x")
+    assert "copied from the private note" in result.message
+
+
 async def _press(*keys, vendors=VENDORS, text=""):
     app = AgentPicker(vendors, lambda agent: LISTS.get(agent, []), "look")
     async with app.run_test(size=(100, 24)) as pilot:

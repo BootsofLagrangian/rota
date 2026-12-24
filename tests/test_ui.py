@@ -1757,3 +1757,21 @@ def test_a_hidden_fuller_pool_is_named_on_the_panel(tmp_path):
     paper = Console(width=80, record=True, file=io.StringIO())
     paper.print(render_board([full], History(tmp_path), 80, "3p"))
     assert "Antigravity  Gemini hidden · 70%" in paper.export_text()
+
+
+def test_legacy_mouse_reports_and_stray_bytes_do_not_end_the_board():
+    from rota.ui.terminal_input import InputDecoder, install
+
+    report = b"\x1b[M\x43\x8a\x30"  # column 106: the bytes of the 2026-12-24 crash
+    decode = InputDecoder().decode
+    assert decode(report) == "" and decode(b"q" + report + b"\x1b[<35;106;16M") == "q\x1b[<35;106;16M"
+    assert decode(report[:4]) == "" and decode(report[4:] + b"k") == "k"  # split between two reads
+    word = "\u4242\u4243".encode()
+    assert decode(word[:2]) + decode(word[2:]) == "\u4242\u4243"
+    assert decode(b"\x8aj") == "j" and decode(b"\x1b[A\x1b") == "\x1b[A\x1b"
+
+    from textual.drivers import linux_driver, linux_inline_driver
+
+    install()
+    for module in (linux_driver, linux_inline_driver):
+        assert module.getincrementaldecoder("utf-8")().decode(report) == ""

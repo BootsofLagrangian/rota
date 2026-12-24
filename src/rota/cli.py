@@ -341,9 +341,11 @@ def main(argv=None):
                 return 0
             if args.command in {None, "board"}:
                 from .ui import MonitorApp
+                from .ui.terminal_input import install as install_input
 
                 if getattr(args, "update_prices", False) and not args.demo:
                     commands.refresh_stale_prices(monitor, args.data_dir, console)
+                install_input()
                 MonitorApp(
                     monitor,
                     args.demo,

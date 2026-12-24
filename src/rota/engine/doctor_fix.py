@@ -415,7 +415,9 @@ def _attempt(
         )
 
     new = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("+")) + "\n" + messages
-    if _copied(new, brief or "", evidence, list(before.values())) or _repeats(new, agent.message):
+    if _copied(new, f"{brief or ''}\n{agent.message}", evidence, list(before.values())) or _repeats(
+        new, agent.message
+    ):
         return FixResult(
             False, "The agent copied from the private note or the user's board; nothing was pushed."
         )

@@ -15,6 +15,7 @@ from textual.binding import Binding
 from textual.widgets import Input, Static
 
 from ..engine.agents import Choice, Model, Vendor, default_agent
+from .terminal_input import install
 from .theme import BG, COLORS, FG, MUTED, SOFT, WARN
 
 ROWS = 8  # models shown at once
@@ -199,5 +200,6 @@ class AgentPicker(App[Choice | None]):
 
 
 def pick(vendors: list[Vendor], models: Callable[[str], list[Model]], purpose: str = "") -> Choice | None:
+    install()
     inline = sys.platform != "win32"  # Textual draws below the prompt everywhere else
     return AgentPicker(vendors, models, purpose).run(inline=inline, inline_no_clear=False)
