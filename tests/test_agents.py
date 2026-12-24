@@ -254,6 +254,8 @@ def test_a_pasted_secret_is_masked_before_it_reaches_a_command_line(monkeypatch)
         ("```\nmy lab pays\n```", "# my lab pays", True),
         ("first line here\nsecond", "x = 1  # first line here", True),
         ("coupons", "coupons = 3", False),
+        ("lab-west", "# for lab-west", True),
+        ("It is odd. We pay by grant. Look at it", "# we pay by grant", True),
         ("", "anything", False),
     ],
 )

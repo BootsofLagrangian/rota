@@ -228,10 +228,14 @@ def _copied(public: str, brief: str, evidence: str, boards: list[str]) -> bool:
 
 
 def _repeats(public: str, message: str) -> bool:
-    """Is the user's own message in what would be published? Whole or line by line; a lone common word is not it."""
+    """Is the user's own message in what would be published: whole, a line or a sentence of it? One plain word
+    ("coupons") is not a sign of that; an identifier ("lab-west") is."""
     flat = " ".join(public.lower().split())
-    pieces = {" ".join(x.lower().split()).strip(" .!?`") for x in [message, *message.splitlines()]}
-    return any(x in flat for x in pieces if len(x) >= 12 or (len(x) >= 4 and (" " in x or not x.isascii())))
+    parts = [message, *message.splitlines(), *re.split(r"(?<=[.!?])\s+|\n", message)]
+    pieces = {" ".join(x.lower().split()).strip(" .!?`") for x in parts}
+    return any(
+        x in flat for x in pieces if len(x) >= 12 or (len(x) >= 4 and not (x.isascii() and x.isalpha()))
+    )
 
 
 def draw(work: Path, evidence: str, runner) -> dict[int, str]:
