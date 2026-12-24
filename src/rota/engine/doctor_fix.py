@@ -238,13 +238,16 @@ def _real(work: Path, note: Note, boards: list[str], runner) -> bool:
 def _copied(public: str, brief: str, evidence: str, boards: list[str]) -> bool:
     """Does what would be published repeat the private note or the user's board? Code the note quotes may."""
     prose = re.sub(r"```.*?```|<!--.*?-->", "", brief, flags=re.S)
-    prose = re.sub(r"\*\*[^*\n]*\*\*|^\s*(?:[-*>#]+|Comment:)\s*", "", prose, flags=re.M)  # labels and markup
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", prose)
-    private = [x.strip(" .!?") for x in sentences if len(x.strip()) >= 30]
+    prose = re.sub(
+        r"\*\*[\w ]{1,20}:\*\*|^\s*(?:[-*>#]+ |Comment:)\s*", "", prose, flags=re.M
+    )  # labels, bullets
+    lines = prose.replace("**", "").splitlines()
+    pieces = [*lines, *(s for x in lines for s in re.split(r"(?<=[.!?])\s+", x))]
+    private = [x.strip(" .!?") for x in pieces if len(x.strip()) >= 30]
     rows = [x.strip() for b in boards for x in b.splitlines() if x.startswith("│")]
     private += [x for x in rows if len(x) >= 30 and re.search(r"\d", x)]
     private += re.findall(r'"label": "([^"]{8,})"', evidence)
-    flat = " ".join(public.split())
+    flat = " ".join(public.replace("**", "").split())
     return any(" ".join(x.split()) in flat for x in private)
 
 

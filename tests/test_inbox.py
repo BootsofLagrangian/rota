@@ -504,12 +504,16 @@ def test_a_failed_drawing_costs_neither_the_repair_nor_its_notes(tmp_path):
         ("row = '│ Weekly ━━━━━━━━━━┄┄┄┄┄┄┄┄  36% @ 2d14h │'", False),
         ("label = 'aaaaaaa7@example.test'", False),
         ("# the user joined a programme for scientists in October", False),
+        ("# It is free. It has quota. Google gave it.", False),
+        ("# paid by the lab until the end of summer", False),
         ("row = '│ Weekly ━━━━━━━━━━┄┄┄┄┄┄┄┄  42% @ 4d42h │'", True),
         ("legend = 'the quoted legend line may be repeated in code'", True),
     ],
 )
 def test_nothing_private_is_copied_into_the_repository(tmp_path, line, pushed):
     brief = """**Seen:** The plan looks odd. the user joined a programme for scientists in October.
+- It is free. It has quota. Google gave it.
+**paid by the lab until the end of summer**
 
 ```
 the quoted legend line may be repeated in code
