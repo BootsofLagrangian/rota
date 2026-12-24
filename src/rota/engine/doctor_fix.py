@@ -18,10 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .doctor import Report, sanitize
+from .inbox import NOTE_FORMAT, Note, parse_notes
 
 REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
+NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
 MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
 
 
@@ -31,6 +33,8 @@ class FixResult:
     message: str
     pr_url: str | None = None
     log: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)  # for the inbox: seen by the agent, not fixed
+    no_change: bool = False  # the agent finished and decided against a code change; `log` says why
 
 
 def _run(argv: list[str], cwd: Path | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
@@ -62,13 +66,19 @@ def agent_argv(agent: str, prompt: str, writable: tuple[Path, ...] = ()) -> list
     raise ValueError(f"unknown agent {agent}")
 
 
-def build_prompt(report: Report) -> str:
+def build_prompt(report: Report, brief: str | None = None) -> str:
     findings = "\n".join([f.line() + "".join(f"\n    {e}" for e in f.evidence) for f in report.needs_agent])
-    return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
-on a fresh branch of rota's main. `rota doctor` on the user's machine found these problems that need a code
-change:
+    problem = (
+        f"`rota doctor` on the user's machine found these problems that need a code\nchange:\n\n{findings}"
+    )
+    if brief is not None:
+        problem = f"""you took this note from the user's private inbox. It may be a suspicion, not a
+confirmed fault: reproduce it from the code or the evidence first, and change nothing if you cannot. The note is
+private and the repository is public: describe the code in your commit, never the user's accounts.
 
-{findings}
+{brief}"""
+    return f"""You are fixing rota, a quota board for Claude Code, Codex and Antigravity. You are in a git worktree
+on a fresh branch of rota's main. {problem[0].upper() + problem[1:]}
 
 Do this:
 1. Read AGENTS.md and docs/maintenance.md first and follow them exactly (rules in §1, the fix procedure in §4).
@@ -83,6 +93,11 @@ Do this:
    the fix and the evidence (versions, dates). Do not push, do not open a pull request, do not change files
    outside this worktree.
 6. If no code change is right (the problem is on the user's side), change nothing and say why in one paragraph.
+   Do the same when only the user can tell whether what you see is intended: end with that one question.
+7. Do not repair on the side what is not part of this. If you notice something else that looks wrong, or that
+   should not be fixed right away (you are not sure it is a fault, or it touches account switching, logins or
+   token storage beyond this problem), leave it and write it to {NOTES_FILE} at the top of the worktree:
+   {NOTE_FORMAT}
 """
 
 
@@ -131,15 +146,17 @@ def fix(
     runner=_run,
     identities=_identities,
     progress=print,
+    brief: str | None = None,
 ) -> FixResult:
-    if not report.needs_agent:
+    """Fix the report's findings, or with ``brief`` one private note (its text stays out of the pull request)."""
+    if not report.needs_agent and brief is None:
         return FixResult(True, "Nothing for an agent to fix.")
     if not shutil.which("gh") and runner is _run:
         return FixResult(False, "GitHub CLI (gh) is not installed; it is needed to open the pull request.")
     cache_dir = cache_dir or Path.home() / ".cache" / "rota"
     repo = source_repo(cache_dir / "src", runner)
     codes = re.sub(r"[^a-z0-9]+", "-", "-".join(sorted({f.code for f in report.needs_agent})).lower())
-    codes = codes.strip("-")[:40] or "fix"
+    codes = codes.strip("-")[:40] or ("note" if brief is not None else "fix")
     branch = f"doctor/{time.strftime('%Y%m%d-%H%M%S')}-{codes}"
     work = cache_dir / "worktrees" / branch.replace("/", "_")
     done = runner(["git", "worktree", "add", "--quiet", "-b", branch, str(work), "origin/main"], cwd=repo)
@@ -147,9 +164,20 @@ def fix(
         return FixResult(False, "could not create a worktree: " + sanitize(done.stderr.strip())[:200])
     try:
         writable = (Path.home() / ".cache" / "uv",)  # .git stays read-only in codex's sandbox; rota commits
-        return _fix_in(work, branch, report, agent, runner, identities, progress, writable)
+        return _fix_in(work, branch, report, agent, runner, identities, progress, writable, brief)
     finally:
         runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+
+
+def _take_notes(work: Path) -> list[Note]:
+    """Read and remove the agent's notes, so that they can never be committed."""
+    path = work / NOTES_FILE
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        path.unlink()
+    except OSError:
+        return []
+    return parse_notes(text)
 
 
 def _commit_agent_changes(work: Path, runner) -> None:
@@ -167,20 +195,35 @@ def _commit_agent_changes(work: Path, runner) -> None:
     runner(["git", "commit", "--quiet", "-m", (message or "rota doctor fix") + trailer], cwd=work)
 
 
-def _fix_in(work, branch, report, agent, runner, identities, progress, writable=()) -> FixResult:
+def _fix_in(work, branch, report, agent, runner, identities, progress, writable=(), brief=None) -> FixResult:
+    notes: list[Note] = []
+    result = _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes)
+    result.notes = notes
+    return result
+
+
+def _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
-        done = runner(agent_argv(agent, build_prompt(report), writable), cwd=work, timeout=AGENT_TIMEOUT_S)
+        done = runner(
+            agent_argv(agent, build_prompt(report, brief), writable), cwd=work, timeout=AGENT_TIMEOUT_S
+        )
     except subprocess.TimeoutExpired:
         return FixResult(
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
         )
     said = sanitize((done.stdout or "").strip())[-1200:]
+    notes += _take_notes(work)
     if done.returncode == 0:
         _commit_agent_changes(work, runner)
     commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
     if done.returncode != 0 or commits.stdout.strip() in {"", "0"}:
-        return FixResult(False, f"{agent} made no commit.", log=[said] if said else [])
+        return FixResult(
+            False,
+            f"{agent} made no commit.",
+            log=[said] if said else [],
+            no_change=done.returncode == 0 and bool(said),
+        )
 
     progress("Checking the agent's work: tests, lint, identities…")
     for argv in (
@@ -222,12 +265,14 @@ def _fix_in(work, branch, report, agent, runner, identities, progress, writable=
         return FixResult(False, "push failed: " + sanitize(push.stderr.strip())[:200])
     title = runner(["git", "log", "-1", "--format=%s"], cwd=work).stdout.strip() or "rota doctor fix"
     body = (
-        "Opened by `rota doctor`. A coding agent made this change; rota re-ran the tests and lint and checked "
+        ("Opened by `rota doctor`." if brief is None else "Opened by `rota notes work`.")
+        + " A coding agent made this change; rota re-ran the tests and lint and checked "
         "the diff for local identities before pushing. **Review before merging; it is never merged "
-        "automatically.**\n\nFindings:\n\n"
-        + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
-        + (f"\n\nAgent's summary:\n\n> {said[-600:]}" if said else "")
+        "automatically.**"
     )
+    if brief is None:
+        body += "\n\nFindings:\n\n" + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
+        body += f"\n\nAgent's summary:\n\n> {said[-600:]}" if said else ""
     pr = runner(
         [
             "gh",

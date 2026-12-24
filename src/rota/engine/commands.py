@@ -221,8 +221,42 @@ def refresh_stale_prices(monitor, data_dir: Path, console) -> None:
             console.print(f"Price update skipped ({type(exc).__name__}); using stored rates.")
 
 
-def doctor(monitor, args, console) -> int:
-    """`rota doctor`: report findings; when rota's code needs a change, hand it to an agent for a pull request."""
+def _inbox(history):
+    """The user's notes inbox, or None before `rota notes setup`."""
+    from .doctor_fix import _identities
+    from .inbox import PREF, Inbox
+
+    repo = history.get_pref(PREF, "")
+    return Inbox(repo, identities=_identities) if repo else None
+
+
+def _file(box, notes, console) -> None:
+    from .inbox import InboxError
+
+    if box is None or not notes:
+        return
+    try:
+        for url in box.file(notes):
+            console.print(f"Note left: {url}", markup=False)
+    except InboxError as exc:
+        console.print(f"Could not leave a note: {exc}", markup=False)
+
+
+def _finding_notes(report) -> list:
+    from .inbox import Note
+
+    return [
+        Note(
+            f"{f.who} · {f.what}",
+            f"**Seen:** {f.what}\n\n**Suggested:** {f.action}\n\n" + "\n".join(f"- {e}" for e in f.evidence),
+            key=f.code,
+        )
+        for f in report.needs_agent
+    ]
+
+
+def doctor(monitor, args, console, draw=None, pool="all") -> int:
+    """`rota doctor`: report findings, leave notes on what looks odd, and offer to fix what is certain."""
     import json
     import sys
 
@@ -234,13 +268,19 @@ def doctor(monitor, args, console) -> int:
         print(json.dumps(report.as_json(), ensure_ascii=False))
         return 0 if report.ok else 1
     print(report.text())
-    if not report.needs_agent or args.no_fix or args.demo:
+    if args.no_fix or args.demo:
         return 0 if report.ok else 1
     agent = doctor_fix.pick_agent(args.agent)
+    box = _inbox(monitor.history)
+    if box is not None and agent and draw and (args.yes or sys.stdin.isatty()):
+        _look(report, agent, box, console, draw, pool)
+    if not report.needs_agent:
+        return 0 if report.ok else 1
     if agent is None:
         console.print(
             "\nrota's code needs a change, but no coding agent (claude, codex) is installed.", markup=False
         )
+        _file(box, _finding_notes(report), console)
         return 1
     console.print(
         f"\nrota's code needs a change. {agent} can fix it on a new branch; rota then re-runs the tests and opens "
@@ -251,11 +291,140 @@ def doctor(monitor, args, console) -> int:
     if not args.yes:
         if not sys.stdin.isatty():
             console.print("Not a terminal: pass --yes to go ahead.", markup=False)
+            _file(box, _finding_notes(report), console)
             return 1
         if input("Go ahead? [Y/n] ").strip().lower() not in {"", "y", "yes"}:
+            _file(box, _finding_notes(report), console)
             return 1
     result = doctor_fix.fix(report, agent, progress=lambda m: console.print(m, markup=False))
     for line in result.log:
         console.print(line, markup=False, highlight=False)
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
+    _file(box, result.notes + ([] if result.ok else _finding_notes(report)), console)
+    return 0 if result.ok else 1
+
+
+def _look(report, agent, box, console, draw, pool) -> None:
+    """Let the agent say what seems odd. Nothing is repaired here; its suspicions become notes."""
+    from ..system.datadir import cc_root
+    from . import doctor_look
+    from .inbox import InboxError
+
+    console.print(f"\n{agent} is looking for anything odd (nothing is changed)…", markup=False)
+    try:
+        box.settle()
+        items = box.items()
+    except InboxError as exc:
+        console.print(f"Skipped: the notes inbox did not answer ({exc})", markup=False)
+        return
+    facts = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
+    found = doctor_look.look(agent, facts, items)
+    if found is None:
+        console.print(f"{agent} did not answer.", markup=False)
+    elif not found:
+        console.print("Nothing odd.", markup=False)
+    else:
+        _file(box, found, console)
+
+
+NO_INBOX = "No notes inbox yet. Run: rota notes setup OWNER/REPO (a private GitHub repository)"
+
+
+def report_note(history, args, console) -> int:
+    """`rota report TEXT`: leave one note."""
+    from .inbox import InboxError, Note
+
+    box = _inbox(history)
+    if box is None:
+        console.print(NO_INBOX, markup=False)
+        return 1
+    text = " ".join(args.text)
+    try:
+        urls = box.file([Note(text, text, "feature" if args.feature else "suspect")])
+    except InboxError as exc:
+        console.print(f"Could not leave the note: {exc}", markup=False)
+        return 1
+    console.print(f"Note left: {urls[0]}" if urls else "There is already a note about this.", markup=False)
+    return 0
+
+
+def notes(history, args, console) -> int:
+    """`rota notes [list|setup|work|answer|close]`."""
+    from .doctor_fix import _identities
+    from .inbox import PREF, Inbox, InboxError
+
+    command = args.notes_command or "list"
+    try:
+        if command == "setup":
+            Inbox(args.repo, identities=_identities).setup()
+            history.set_pref(PREF, args.repo)
+            console.print(
+                f"Notes go to {args.repo}. From now on rota doctor also lets an agent look for anything odd "
+                "(spends some agent quota) and leaves notes there.",
+                markup=False,
+            )
+            return 0
+        box = _inbox(history)
+        if box is None:
+            console.print(NO_INBOX, markup=False)
+            return 1
+        if command == "work":
+            return _work(box, args, console)
+        if command == "answer":
+            box.answer(args.number, " ".join(args.text))
+            console.print(f"Answered #{args.number}; it can be taken again.", markup=False)
+            return 0
+        if command == "close":
+            box.close(args.number, " ".join(args.text))
+            console.print(f"Closed #{args.number} as not a problem.", markup=False)
+            return 0
+        box.settle()
+        waiting = [i for i in box.items() if not i.closed]
+        for i in sorted(waiting, key=lambda i: i.number):
+            console.print(
+                f"#{i.number:<4} {i.state:9} {i.title}  {i.pr or i.url}", markup=False, soft_wrap=True
+            )
+        if not waiting:
+            console.print("No open notes.", markup=False)
+        return 0
+    except InboxError as exc:
+        console.print(f"Notes inbox: {exc}", markup=False)
+        return 1
+
+
+def _work(box, args, console) -> int:
+    from . import doctor_fix
+    from .doctor import Report
+
+    agent = doctor_fix.pick_agent(args.agent)
+    if agent is None:
+        console.print("No coding agent (claude, codex) is installed.", markup=False)
+        return 1
+    box.settle()
+    ready = sorted((i for i in box.items() if i.state == "open"), key=lambda i: i.number)
+    if args.number is not None:
+        ready = [i for i in ready if i.number == args.number]
+    item = next((i for i in ready if box.claim(i.number)), None)
+    if item is None:
+        console.print("No open note to take.", markup=False)
+        return 0 if args.number is None else 1
+    console.print(f"Took #{item.number} {item.title}", markup=False)
+    brief = "\n\n".join([item.title, item.body, *(f"Comment: {c}" for c in item.comments)])
+    try:
+        result = doctor_fix.fix(
+            Report(), agent, progress=lambda m: console.print(m, markup=False), brief=brief
+        )
+    except BaseException as exc:
+        box.failed(item.number, f"it stopped ({type(exc).__name__})")
+        raise
+    if result.pr_url:
+        box.pull_request(item.number, result.pr_url)
+    elif result.no_change:
+        box.question(item.number, result.log[0])
+    else:
+        box.failed(item.number, result.message)
+    for line in result.log if not result.ok else ():
+        console.print(line, markup=False, highlight=False)
+    console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
+    _file(box, result.notes, console)
     return 0 if result.ok else 1

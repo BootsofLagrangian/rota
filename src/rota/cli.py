@@ -95,6 +95,30 @@ def parser():
     doctor.add_argument("--no-fix", action="store_true", help="report only; never start an agent")
     doctor.add_argument("--yes", action="store_true", help="start the agent without asking")
     doctor.add_argument("--agent", choices=["claude", "codex"], help="which coding agent fixes code problems")
+    report = sub.add_parser(
+        "report", parents=[common], help="leave a note in the inbox: a suspicion or a wish"
+    )
+    report.add_argument("text", nargs="+")
+    report.add_argument("--feature", action="store_true", help="a wish, not a suspicion")
+    notes = sub.add_parser(
+        "notes", parents=[common], help="the notes inbox: what looks wrong, and who has it"
+    )
+    notes_sub = notes.add_subparsers(dest="notes_command")
+    notes_sub.add_parser("list", parents=[common], help="open notes (default)")
+    notes_setup = notes_sub.add_parser(
+        "setup", parents=[common], help="keep notes in a private GitHub repository"
+    )
+    notes_setup.add_argument("repo", metavar="OWNER/REPO")
+    notes_work = notes_sub.add_parser(
+        "work", parents=[common], help="let an agent take one open note and open a pull request, or ask"
+    )
+    notes_work.add_argument("number", type=int, nargs="?", help="default: the oldest open note")
+    notes_work.add_argument("--agent", choices=["claude", "codex"])
+    notes_answer = notes_sub.add_parser("answer", parents=[common], help="answer a note's question")
+    notes_close = notes_sub.add_parser("close", parents=[common], help="not a problem: never raise it again")
+    for command, count in ((notes_answer, "+"), (notes_close, "*")):
+        command.add_argument("number", type=int)
+        command.add_argument("text", nargs=count)
     switch = sub.add_parser("switch", parents=[common], help="switch to the given account")
     switch.add_argument("provider")
     switch.add_argument("slot")
@@ -190,6 +214,8 @@ def main(argv=None):
         p.error(str(exc))
     if args.command == "add" and args.demo:
         p.error("add is unavailable in demo mode")
+    if args.command in {"report", "notes"} and args.demo:
+        p.error("notes are unavailable in demo mode")
     if (
         args.command == "prices"
         and args.prices_command in {"account", "update", "set", "plan", "cap"}
@@ -197,6 +223,7 @@ def main(argv=None):
     ):
         p.error("price modifications are unavailable in demo mode")
 
+    import io
     import json
     import tempfile
     import time
@@ -284,7 +311,19 @@ def main(argv=None):
                     auto=getattr(args, "auto", False),
                 ).run()
             elif args.command == "doctor":
-                return commands.doctor(monitor, args, console)
+
+                def draw(states, width):
+                    from .ui import render_board
+
+                    paper = Console(width=width, color_system=None, record=True, file=io.StringIO())
+                    paper.print(render_board(states, monitor.history, width, policy.pool))
+                    return paper.export_text()
+
+                return commands.doctor(monitor, args, console, draw, policy.pool)
+            elif args.command == "report":
+                return commands.report_note(monitor.history, args, console)
+            elif args.command == "notes":
+                return commands.notes(monitor.history, args, console)
             elif args.command == "list":
                 states = monitor.refresh()
                 if args.json:

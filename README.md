@@ -111,6 +111,8 @@ rota auto --provider claude --threshold 90 --apply
 rota switch codex 2             # switch to a specific account
 rota prices                     # API rates in use and where they come from
 rota doctor                     # find what is wrong; code problems go to an agent that opens a pull request
+rota report "badge looks cut"   # leave a note about something odd (--feature for a wish)
+rota notes                      # open notes; `rota notes work` lets an agent take one
 ```
 
 `rota doctor` checks the installation (Claude client id, rota's log, boards on an old build, agy sessions that can
@@ -119,6 +121,14 @@ cause is in rota's own code, it offers to let a coding agent (`claude` or `codex
 then re-runs the tests and lint, checks the diff for this machine's emails and ids, and opens a pull request,
 from your fork if you cannot write to the repository. Nothing is merged automatically. `--no-fix` only reports,
 `--yes` skips the question, `--json` prints the findings for scripts.
+
+**Notes inbox (optional).** `rota notes setup OWNER/REPO` keeps notes as issues in a private GitHub repository of
+yours, shared by all your machines (run it on each). From then on `rota doctor` also lets the agent look over the
+board for anything odd, with account names replaced, and leaves its suspicions as notes instead of fixing them. The
+same happens to code problems you decline to fix now, and to things a repairing agent notices on the side.
+`rota notes work [N]` lets an agent take one note: it reproduces the problem first, then opens a pull request, or
+asks a question on the note. `rota notes answer N TEXT` answers it; `rota notes close N WHY` says it is not a
+problem, and it is not raised again. Nothing starts by itself: the agent runs only when you run a command.
 
 `rotate` and `auto` are dry runs without `--apply`. `auto` runs in the foreground; stop it with Ctrl+C.
 `--demo`, `--no-aftercare` and `--data-dir` work either before or after the subcommand (`rota list --demo`,
