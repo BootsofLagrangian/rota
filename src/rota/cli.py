@@ -43,7 +43,7 @@ def parser():
     p.add_argument(
         "--data-dir",
         type=Path,
-        default=default_data_dir(),
+        default=None,
     )
     p.add_argument(
         "--pool",
@@ -257,6 +257,7 @@ def main(argv=None):
 
         if args.command == "list" and args.replay:
             return replay_board(args.replay, args.width)
+        args.data_dir = args.data_dir or default_data_dir()  # after --replay: this can move an old directory
         if args.command == "add":
             commands.add_account(args.provider, args.from_dir, console)
             return 0

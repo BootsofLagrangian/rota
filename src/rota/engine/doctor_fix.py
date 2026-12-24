@@ -16,11 +16,11 @@ import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .doctor import Report, sanitize
-from .inbox import NOTE_FORMAT, Note, parse_notes, quoted_lines
+from .inbox import NOTE_FORMAT, Note, grounded, parse_notes, quote_of
 
 REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
@@ -28,10 +28,12 @@ AGENT_TIMEOUT_S = 45 * 60
 EVIDENCE_FILE = "ROTA_EVIDENCE.json"  # the user's real board with masked accounts; never committed
 DRAW_WIDTHS = (80, 120)
 NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
-_TOKEN = re.compile(r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}")
+_TOKEN = re.compile(
+    r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}|\b1//0[\w-]{20,}|\brt_[\w.-]{20,}"
+)
 # OAuth client ids: Google's by name, the others are uuids. Test values use the 4242 convention.
 _CLIENT_ID = re.compile(
-    r"[\w-]{8,}\.apps\.googleusercontent\.com|\b(?!42424242-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+    r"[\w-]{8,}\.apps\.googleusercontent\.com|\bapp_[A-Za-z0-9]{20,}|\b(?!42424242-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.I,
 )
 MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
@@ -95,7 +97,8 @@ names. Draw it with the code in this worktree, at any width:
     uv run rota list --replay {EVIDENCE_FILE} --width 80
 Work from what you see there, not from what the description says. If the problem is one the board should show,
 find it there before you change anything; if it is not there, change nothing and say so, quoting the line. After
-the change, draw it again and look. rota draws it before and after your change too. (Usage history is not in the
+the change, draw it again and look. It is private: never copy its rows or names, or sentences of a note, into the
+repository or the commit message (rota refuses to publish that); write test data of your own. rota draws it before and after your change too. (Usage history is not in the
 file, so trends and forecasts can be missing.)
 """
         if evidence
@@ -122,8 +125,8 @@ Do this:
    should not be fixed right away (you are not sure it is a fault, or it touches account switching, logins or
    token storage beyond this problem), leave it and write it to {NOTES_FILE} at the top of the worktree:
    {NOTE_FORMAT}
-   "quote" must be copied exactly from a file in this worktree or from the drawn board; a note without it is
-   thrown away. Only things a change to rota's code would improve, never remarks about the user's accounts.
+   "quote" must be copied exactly from a file in this worktree or from the board drawn at 80 or 120 columns;
+   a note without it is thrown away. Only things a change to rota's code would improve, never remarks about the user's accounts.
 """
 
 
@@ -219,26 +222,42 @@ def _take_notes(work: Path, notes: list[Note]) -> None:
     (work / EVIDENCE_FILE).unlink(missing_ok=True)
 
 
-def _real(work: Path, note: Note, boards: str, runner) -> bool:
-    """The note's proof is on the drawn board or in a file of the repository."""
-    lines = quoted_lines(note)
-    return any(len(x) >= 4 for x in lines) and all(
-        x in boards or runner(["git", "grep", "-qF", "-e", x, "origin/main"], cwd=work).returncode == 0
-        for x in lines
+def _real(work: Path, note: Note, boards: list[str], runner) -> bool:
+    """The note's proof is on the drawn board, or its lines are in the repository as it was."""
+    if grounded(note.quote, boards):
+        return True
+    lines = [x for x in quote_of(note.quote).splitlines() if x.strip()]
+    return any(len(x.strip()) >= 4 for x in lines) and all(
+        runner(["git", "grep", "-qF", "-e", x, "origin/main"], cwd=work).returncode == 0 for x in lines
     )
 
 
+def _copied(public: str, brief: str, evidence: str, boards: list[str]) -> bool:
+    """Does what would be published repeat the private note or the user's board? Code the note quotes may."""
+    prose = re.sub(r"```.*?```|<!--.*?-->", "", brief, flags=re.S)
+    private = [x for x in map(str.strip, prose.splitlines()) if len(x) >= 40]
+    rows = [x.strip() for b in boards for x in b.splitlines() if x.startswith("│")]
+    private += [x for x in rows if len(x) >= 30 and re.search(r"\d", x)]
+    private += re.findall(r'"label": "([^"]{8,})"', evidence)
+    flat = " ".join(public.split())
+    return any(" ".join(x.split()) in flat for x in private)
+
+
 def draw(work: Path, evidence: str, runner) -> dict[int, str]:
-    """The real board as the code in ``work`` draws it, per width; widths that fail are left out."""
+    """The real board as the code in ``work`` draws it, per width. A width that fails is left out: the drawing
+    is there to judge a repair by and must never cost one."""
+    out: dict[int, str] = {}
     if not evidence:
-        return {}
-    out = {}
+        return out
     with tempfile.TemporaryDirectory(prefix="rota-replay-") as folder:
         file = Path(folder) / EVIDENCE_FILE
         file.write_text(evidence, encoding="utf-8")
         for width in DRAW_WIDTHS:
             argv = ["uv", "run", "rota", "list", "--replay", str(file), "--width", str(width)]
-            done = runner(argv, cwd=work)
+            try:
+                done = runner(argv, cwd=work)
+            except (OSError, subprocess.SubprocessError):
+                continue
             if done.returncode == 0 and done.stdout.strip():
                 out[width] = done.stdout
     return out
@@ -246,17 +265,19 @@ def draw(work: Path, evidence: str, runner) -> dict[int, str]:
 
 def compare(before: dict[int, str], after: dict[int, str]) -> str:
     """What the change did to the real board, for the private note."""
-    if not before or not after:
-        return "The real board could not be drawn before and after the change; look at it yourself."
     parts = []
-    for width in before.keys() & after.keys():
+    for width in DRAW_WIDTHS:
+        if width not in before or width not in after:
+            parts.append(f"The real board could not be drawn at {width} columns; look at it yourself.")
+            continue
         lines = difflib.unified_diff(before[width].splitlines(), after[width].splitlines(), lineterm="", n=1)
         changed = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
         if changed:
-            parts.append(
-                f"Real board at {width} columns (- before, + after):\n```\n" + "\n".join(changed) + "\n```"
-            )
-    return "\n\n".join(sorted(parts)) or "The real board looks the same before and after this change."
+            shown = "\n".join(changed)
+            parts.append(f"Real board at {width} columns (- before, + after):\n```\n{shown}\n```")
+        else:
+            parts.append(f"The real board looks the same at {width} columns.")
+    return "\n\n".join(parts)
 
 
 def _commit_agent_changes(work: Path, runner) -> None:
@@ -291,19 +312,52 @@ def _fix_in(
             (work / EVIDENCE_FILE).write_text(evidence, encoding="utf-8")
         prompt = build_prompt(report, brief, bool(evidence))
         result = _attempt(
-            work, branch, report, agent, runner, identities, progress, writable, brief, notes, prompt
+            work,
+            branch,
+            report,
+            agent,
+            runner,
+            identities,
+            progress,
+            writable,
+            brief,
+            notes,
+            prompt,
+            evidence,
+            before,
         )
-        if result.pr_url and evidence:
-            result.proof = compare(before, draw(work, evidence, runner))
     except (OSError, subprocess.SubprocessError) as exc:
         result = FixResult(False, f"The repair stopped ({type(exc).__name__}); nothing was opened.")
-    boards = "\n".join(before.values())
-    result.notes = [n for n in notes if _real(work, n, boards, runner)]
+    if result.pr_url and evidence:
+        result.proof = compare(before, draw(work, evidence, runner))
+    boards = list(before.values())
+    for note in notes:
+        # Without a drawing there is nothing to hold a note against: keep it and say so.
+        if _real(work, note, boards, runner):
+            result.notes.append(note)
+        elif evidence and len(before) < len(DRAW_WIDTHS):
+            result.notes.append(
+                replace(note, body=note.body + "\n\n(Not checked: the board could not be drawn.)")
+            )
+        else:
+            result.log.append(f"Not a note: {note.title} (its proof is not in the code or on the board)")
     return result
 
 
 def _attempt(
-    work, branch, report, agent, runner, identities, progress, writable, brief, notes, prompt
+    work,
+    branch,
+    report,
+    agent,
+    runner,
+    identities,
+    progress,
+    writable,
+    brief,
+    notes,
+    prompt,
+    evidence,
+    before,
 ) -> FixResult:
     progress(f"{agent} is working on {branch} (this can take a while)…")
     try:
@@ -338,8 +392,16 @@ def _attempt(
             return FixResult(
                 False, f"`{' '.join(argv)}` fails on the agent's branch; nothing was pushed.", log=[tail]
             )
-    diff = runner(["git", "diff", "origin/main..HEAD"], cwd=work).stdout
-    messages = runner(["git", "log", "--format=%B", "origin/main..HEAD"], cwd=work).stdout  # public too
+    inspected = [
+        runner(argv, cwd=work)
+        for argv in (
+            ["git", "diff", "origin/main..HEAD"],
+            ["git", "log", "--format=%B", "origin/main..HEAD"],  # messages are public too
+        )
+    ]
+    if any(x.returncode != 0 for x in inspected):
+        return FixResult(False, "The agent's change could not be inspected; nothing was pushed.")
+    diff, messages = (x.stdout for x in inspected)
     # Shapes are looked for in what this change adds, not in lines that were there before.
     added = "\n".join(x for x in diff.splitlines() if not x.startswith(("-", " "))) + "\n" + messages
     diff += messages
@@ -353,6 +415,12 @@ def _attempt(
     if _TOKEN.search(added) or _CLIENT_ID.search(added):
         return FixResult(
             False, "The agent's diff contains something shaped like a token or client id; nothing was pushed."
+        )
+
+    new = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("+")) + "\n" + messages
+    if _copied(new, brief or "", evidence, list(before.values())):
+        return FixResult(
+            False, "The agent copied from the private note or the user's board; nothing was pushed."
         )
 
     progress("Opening a pull request…")

@@ -315,7 +315,11 @@ def _real_board(states, pool) -> str:
     from .doctor_fix import _identities
     from .replay import pack
 
-    return pack(states, time.time(), pool, _identities()) if states else ""
+    try:
+        states = states() if callable(states) else states
+        return pack(states, time.time(), pool, _identities()) if states else ""
+    except Exception:  # a repair without the board is better than none
+        return ""
 
 
 def _look(report, agent, box, console, draw, pool) -> None:
@@ -335,10 +339,15 @@ def _look(report, agent, box, console, draw, pool) -> None:
     if waiting >= doctor_look.MAX_WAITING:
         console.print(f"Skipped: {waiting} notes are already waiting (rota notes).", markup=False)
         return
-    facts = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
+    try:
+        facts, sources = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
+    except Exception as exc:  # the findings already made must still be handled
+        console.print(f"Skipped: the board could not be drawn ({type(exc).__name__})", markup=False)
+        return
     found = doctor_look.look(
         agent,
         facts,
+        sources,
         items,
         dropped=lambda note, why: console.print(f"Not a note: {note.title} ({why})", markup=False),
     )
@@ -393,7 +402,7 @@ def notes(monitor, args, console, pool="all") -> int:
             console.print(NO_INBOX, markup=False)
             return 1
         if command == "work":
-            return _work(box, args, console, lambda: _real_board(monitor.refresh(), pool))
+            return _work(box, args, console, lambda: _real_board(monitor.refresh, pool))
         if command == "answer":
             box.answer(args.number, " ".join(args.text))
             console.print(f"Answered #{args.number}; it can be taken again.", markup=False)
@@ -456,7 +465,7 @@ def _work(box, args, console, real_board=lambda: "") -> int:
         box.question(item.number, claim, result.log[0])
     else:
         box.failed(item.number, claim, result.message)
-    for line in result.log if not result.ok else ():
+    for line in result.log:
         console.print(line, markup=False, highlight=False)
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes, console)

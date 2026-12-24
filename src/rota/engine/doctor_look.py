@@ -37,8 +37,11 @@ _HIDDEN = {"identity", "account_id", "label"}
 
 def evidence(
     report: Report, draw: Callable, identities=(), log: Path | None = None, pool: str = "all"
-) -> str:
-    """``draw(states, width)`` returns the board as plain text; the CLI passes it in (the engine never imports ui)."""
+) -> tuple[str, list[str]]:
+    """What the agent is shown, and the parts of it that can prove something: boards, readings and log.
+
+    ``draw(states, width)`` returns the board as plain text; the CLI passes it in (the engine never imports ui).
+    """
     states = masked(report.states)
     rows = [
         {k: v for k, v in asdict(a).items() if k not in _HIDDEN and v not in (None, "", ())}
@@ -50,20 +53,21 @@ def evidence(
         "## Settings",
         f"Antigravity pool shown and used for rotation: {pool} (all, gemini, or 3p = Claude/GPT)",
     ]
+    sources = []
     for width in WIDTHS:
-        parts += [
-            f"## Board, {width} columns wide (account names are made up)",
-            _mask(draw(states, width), identities),
-        ]
+        sources.append(_mask(draw(states, width), identities))
+        parts += [f"## Board, {width} columns wide (account names are made up)", sources[-1]]
     readings = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
-    parts += ["## Readings behind it", scrub(readings, identities)]
+    sources.append(scrub(readings, identities))
+    parts += ["## Readings behind it", sources[-1]]
     if log is not None:
         try:
             tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
         except OSError:
             tail = []
-        parts += ["## End of rota's log", scrub("\n".join(tail), identities)]
-    return "\n\n".join(parts)
+        sources.append(scrub("\n".join(tail), identities))
+        parts += ["## End of rota's log", sources[-1]]
+    return "\n\n".join(parts), sources
 
 
 def _mask(text: str, identities) -> str:
@@ -108,8 +112,8 @@ Known notes:
 {facts}
 
 Reply with only a JSON list, at most 3 entries, most useful first; [] when nothing stands out. An empty list is a
-good answer. "quote" is checked by a program: a note whose quote is not found above, character by character, is
-thrown away. Look at the quoted line again before you claim something about it. Format:
+good answer. "quote" is checked by a program: a note whose quote is not found on the board, in the readings or
+in the log, as one unbroken piece and character by character, is thrown away. Look at the quoted line again before you claim something about it. Format:
 {NOTE_FORMAT}
 """
 
@@ -134,7 +138,8 @@ By design:
 
 For a claim you keep, copy as "proof" the shortest piece of the board or readings that shows the defect itself, not
 just the place: for a missing space, the two things that touch; for a bad line break, the end of one line and the
-start of the next. A program looks for it above, character by character, and drops the claim when it is not there.
+start of the next. A program looks for it on the board, in the readings and in the
+log, as one unbroken piece and character by character, and drops the claim when it is not there.
 
 Reply with only a JSON list with one entry per claim:
 [{{"claim": 1, "keep": true or false, "why": "one sentence", "proof": "copied exactly"}}]
@@ -166,7 +171,12 @@ def _ask(agent: str, text: str, runner) -> str | None:
 
 
 def look(
-    agent: str, facts: str, items: list[Item], runner=_run, dropped: Callable = lambda note, why: None
+    agent: str,
+    facts: str,
+    sources: list[str],
+    items: list[Item],
+    runner=_run,
+    dropped: Callable = lambda note, why: None,
 ) -> list[Note] | None:
     """Suspicions that held up, or None when an agent did not answer. ``dropped(note, why)`` hears the others."""
     reply = _ask(agent, prompt(facts, known_text(items)), runner)
@@ -174,7 +184,7 @@ def look(
         return None
     found = []
     for note in parse_notes(reply):
-        if grounded(note, facts):
+        if grounded(note.quote, sources):
             found.append(note)
         else:
             dropped(note, "its proof is not on the board")
@@ -183,7 +193,7 @@ def look(
     reply = _ask(agent, refute_prompt(facts, found), runner)
     if reply is None:
         return None
-    verdicts = _verdicts(reply, facts)
+    verdicts = _verdicts(reply, sources)
     kept = []
     for n, note in enumerate(found, 1):
         keep, why = verdicts.get(n, (False, "the second look did not confirm it"))
@@ -194,8 +204,8 @@ def look(
     return kept
 
 
-def _verdicts(reply: str, facts: str) -> dict[int, tuple[bool, str]]:
-    """Claim number → (keep, why). A kept claim whose proof is not in ``facts`` is not kept."""
+def _verdicts(reply: str, sources: list[str]) -> dict[int, tuple[bool, str]]:
+    """Claim number → (keep, why). A kept claim whose proof is not in ``sources`` is not kept."""
     start, end = reply.find("["), reply.rfind("]")
     try:
         rows = json.loads(reply[start : end + 1]) if 0 <= start < end else []
@@ -206,7 +216,7 @@ def _verdicts(reply: str, facts: str) -> dict[int, tuple[bool, str]]:
         if not isinstance(r, dict) or type(r.get("claim")) is not int:
             continue
         keep, why = r.get("keep") is True, " ".join(str(r.get("why") or "refuted").split())[:200]
-        if keep and not grounded(Note("", quote=str(r.get("proof") or "")), facts):
+        if keep and not grounded(str(r.get("proof") or ""), sources):
             keep, why = False, "the defect itself is not on the board"
         out[r["claim"]] = (keep, why)
     return out

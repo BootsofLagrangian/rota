@@ -297,16 +297,18 @@ def parse_notes(text: str, limit: int = 3) -> list[Note]:
     return out[:limit]
 
 
-def quoted_lines(note: Note) -> list[str]:
-    return [line.strip() for line in note.quote.splitlines() if line.strip()]
+def quote_of(text: str) -> str:
+    """A quotation as it is compared: outer blank lines and spaces at line ends do not count, all else does."""
+    return "\n".join(line.rstrip() for line in text.strip("\r\n").splitlines())
 
 
-def grounded(note: Note, source: str) -> bool:
-    """The note's proof really is in what the agent was shown. A claim nobody can point at is not a note."""
-    lines = quoted_lines(note)
-    return any(len(line) >= 4 for line in lines) and all(line in source for line in lines)
+def grounded(quote: str, sources: list[str]) -> bool:
+    """The quotation is one unbroken piece of one source, character by character. A claim nobody can point at is
+    not a note."""
+    quote = quote_of(quote)
+    return len("".join(quote.split())) >= 4 and any(quote in quote_of(s) for s in sources)
 
 
 NOTE_FORMAT = """[{"kind": "suspect" or "feature", "key": "short-stable-id-of-the-symptom",
   "title": "one line: where, and what looks odd", "seen": "the facts", "unknown": "what you could not tell",
-  "quote": "the line or lines that prove it, copied exactly"}]"""
+  "quote": "one unbroken piece that proves it, copied exactly"}]"""
