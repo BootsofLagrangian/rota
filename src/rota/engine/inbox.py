@@ -67,8 +67,8 @@ def key_of(text: str) -> str:
     before digests were used are hashed when read, and still match."""
     if re.fullmatch(r"[0-9a-f]{16}", text):
         return text
-    words = re.sub(r"[\W_]+", "-", text.lower()).strip("-")
-    return hashlib.sha256(words.encode()).hexdigest()[:16]
+    same = " ".join(text.lower().split())  # punctuation stays: a report can be about one glyph
+    return hashlib.sha256(same.encode()).hexdigest()[:16]
 
 
 def scrub(text: str, identities=()) -> str:

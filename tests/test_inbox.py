@@ -105,6 +105,11 @@ def test_a_readable_key_from_before_digests_still_matches(box, hub):
     assert len(box.file([Note("other", key="codex-coupon-expires-before-the-monthly-reset")])) == 1
 
 
+def test_reports_about_different_glyphs_stay_apart(box):
+    assert len(box.file([Note("glyph ¤ is missing"), Note("glyph ◈ is missing")])) == 2
+    assert box.file([Note("Glyph ◈  is missing")]) == []
+
+
 def test_every_page_of_notes_is_read(box):
     box.file([Note(f"odd {i}") for i in range(5)])
     assert [i.number for i in box.items()] == [1, 2, 3, 4, 5]
