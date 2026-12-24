@@ -1,3 +1,4 @@
+import sys
 import time
 from dataclasses import replace
 
@@ -1770,8 +1771,10 @@ def test_legacy_mouse_reports_and_stray_bytes_do_not_end_the_board():
     assert decode(word[:2]) + decode(word[2:]) == "\u4242\u4243"
     assert decode(b"\x8aj") == "j" and decode(b"\x1b[A\x1b") == "\x1b[A\x1b"
 
+    install()
+    if sys.platform == "win32":
+        return
     from textual.drivers import linux_driver, linux_inline_driver
 
-    install()
     for module in (linux_driver, linux_inline_driver):
         assert module.getincrementaldecoder("utf-8")().decode(report) == ""
