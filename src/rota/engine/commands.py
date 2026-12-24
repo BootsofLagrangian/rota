@@ -317,6 +317,10 @@ def _look(report, agent, box, console, draw, pool) -> None:
     except InboxError as exc:
         console.print(f"Skipped: the notes inbox did not answer ({exc})", markup=False)
         return
+    waiting = sum(not i.closed for i in items)
+    if waiting >= doctor_look.MAX_WAITING:
+        console.print(f"Skipped: {waiting} notes are already waiting (rota notes).", markup=False)
+        return
     facts = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
     found = doctor_look.look(agent, facts, items)
     if found is None:
@@ -404,7 +408,12 @@ def _work(box, args, console) -> int:
     ready = sorted((i for i in box.items() if i.state == "open"), key=lambda i: i.number)
     if args.number is not None:
         ready = [i for i in ready if i.number == args.number]
-    item = next((i for i in ready if box.claim(i.number)), None)
+    item, claim = None, ""
+    for candidate in ready:
+        claim = box.claim(candidate.number)
+        if claim:
+            item = candidate
+            break
     if item is None:
         console.print("No open note to take.", markup=False)
         return 0 if args.number is None else 1
@@ -415,14 +424,14 @@ def _work(box, args, console) -> int:
             Report(), agent, progress=lambda m: console.print(m, markup=False), brief=brief
         )
     except BaseException as exc:
-        box.failed(item.number, f"it stopped ({type(exc).__name__})")
+        box.failed(item.number, claim, f"it stopped ({type(exc).__name__})")
         raise
     if result.pr_url:
-        box.pull_request(item.number, result.pr_url)
+        box.pull_request(item.number, claim, result.pr_url)
     elif result.no_change:
-        box.question(item.number, result.log[0])
+        box.question(item.number, claim, result.log[0])
     else:
-        box.failed(item.number, result.message)
+        box.failed(item.number, claim, result.message)
     for line in result.log if not result.ok else ():
         console.print(line, markup=False, highlight=False)
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)

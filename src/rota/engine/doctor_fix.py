@@ -24,6 +24,7 @@ REPO = "BootsofLagrangian/rota"
 AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
 NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
+_TOKEN = re.compile(r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}")
 MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
 
 
@@ -148,6 +149,15 @@ def fix(
     progress=print,
     brief: str | None = None,
 ) -> FixResult:
+    """Never raises for a failed step: the caller still has to record what was not fixed."""
+    try:
+        return _fix(report, agent, cache_dir, runner, identities, progress, brief)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        why = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        return FixResult(False, f"The repair stopped: {sanitize(why)[:200]}")
+
+
+def _fix(report, agent, cache_dir, runner, identities, progress, brief) -> FixResult:
     """Fix the report's findings, or with ``brief`` one private note (its text stays out of the pull request)."""
     if not report.needs_agent and brief is None:
         return FixResult(True, "Nothing for an agent to fix.")
@@ -170,13 +180,12 @@ def fix(
 
 
 def _take_notes(work: Path) -> list[Note]:
-    """Read and remove the agent's notes, so that they can never be committed."""
+    """Read and remove the agent's notes. A file that cannot be removed stops the repair (OSError)."""
     path = work / NOTES_FILE
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        path.unlink()
-    except OSError:
+    if not path.exists():
         return []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    path.unlink()
     return parse_notes(text)
 
 
@@ -188,8 +197,14 @@ def _commit_agent_changes(work: Path, runner) -> None:
         msg_file.unlink()
     except OSError:
         message = ""
+    # An agent may commit by itself. Fold that into one commit of the final files: whatever it committed and
+    # removed again (its notes, say) must not travel along in the history.
+    if runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work).stdout.strip() not in {"", "0"}:
+        message = message or runner(["git", "log", "-1", "--format=%B"], cwd=work).stdout.strip()
+        if runner(["git", "reset", "--soft", "origin/main"], cwd=work).returncode != 0:
+            raise OSError("could not fold the agent's commits")
     if not runner(["git", "status", "--porcelain"], cwd=work).stdout.strip():
-        return  # nothing left uncommitted (the agent committed itself, or changed nothing)
+        return  # the agent changed nothing
     runner(["git", "add", "-A"], cwd=work)
     trailer = "\n\nPrepared by a coding agent via rota doctor."
     runner(["git", "commit", "--quiet", "-m", (message or "rota doctor fix") + trailer], cwd=work)
@@ -197,7 +212,10 @@ def _commit_agent_changes(work: Path, runner) -> None:
 
 def _fix_in(work, branch, report, agent, runner, identities, progress, writable=(), brief=None) -> FixResult:
     notes: list[Note] = []
-    result = _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes)
+    try:
+        result = _attempt(work, branch, report, agent, runner, identities, progress, writable, brief, notes)
+    except (OSError, subprocess.SubprocessError) as exc:
+        result = FixResult(False, f"The repair stopped ({type(exc).__name__}); nothing was opened.")
     result.notes = notes
     return result
 
@@ -209,10 +227,11 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
             agent_argv(agent, build_prompt(report, brief), writable), cwd=work, timeout=AGENT_TIMEOUT_S
         )
     except subprocess.TimeoutExpired:
+        notes += _take_notes(work)
         return FixResult(
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
         )
-    said = sanitize((done.stdout or "").strip())[-1200:]
+    said = sanitize((done.stdout or "").strip())[-4000:]
     notes += _take_notes(work)
     if done.returncode == 0:
         _commit_agent_changes(work, runner)
@@ -248,6 +267,11 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
             f"The agent's diff contains {len(leaked)} local identit{'y' if len(leaked) == 1 else 'ies'}; nothing was pushed.",
         )
 
+    if _TOKEN.search(diff):
+        return FixResult(
+            False, "The agent's diff contains something shaped like a token; nothing was pushed."
+        )
+
     progress("Opening a pull request…")
     perm = runner(["gh", "repo", "view", REPO, "--json", "viewerPermission", "-q", ".viewerPermission"])
     if perm.stdout.strip() in {"ADMIN", "MAINTAIN", "WRITE"}:
@@ -272,7 +296,6 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
     )
     if brief is None:
         body += "\n\nFindings:\n\n" + "\n".join(f"- {sanitize(f.line())}" for f in report.needs_agent)
-        body += f"\n\nAgent's summary:\n\n> {said[-600:]}" if said else ""
     pr = runner(
         [
             "gh",

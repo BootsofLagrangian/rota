@@ -11,6 +11,9 @@ Everything rota writes on an issue ends with a marker line, and a note's state i
 - question  a repair stopped to ask; a comment without a marker answers it and opens the note again
 - pr        a pull request waits for review
 
+Only an open note can be claimed, and only the winning claim can end in a result, so a late comment from another
+host changes nothing.
+
 A note closed as "not planned" was judged not to be a problem. Its key is never filed again.
 """
 
@@ -42,7 +45,7 @@ _QUERY = """query($owner: String!, $name: String!, $label: String!, $cursor: Str
 }"""
 
 _KEY = re.compile(r"<!-- rota-key:([a-z0-9-]+) -->")
-_MARK = re.compile(r"<!-- rota:(claim|failed|question|pr) ?(\S*) -->")
+_MARK = re.compile(r"<!-- rota:(claim|failed|question|pr|rejected) ?(\S*) ?(\S*) -->")
 
 
 class InboxError(RuntimeError):
@@ -87,6 +90,7 @@ class Item:
     state: str  # "open" | "taken" | "question" | "pr" | "fixed" | "not a problem"
     comments: tuple[str, ...] = ()
     pr: str = ""
+    claim: str = ""  # the winning claim while the note is taken
 
     @property
     def closed(self) -> bool:
@@ -106,27 +110,33 @@ def _state(comments: list[dict], now: float) -> tuple[str, str, str]:
             if state == "question":
                 state, failures = "open", 0
             continue
-        kind, value = marks[-1]
+        kind, nonce, url = marks[-1]
         at = _epoch(c["createdAt"])
         if kind == "claim":
-            if state == "taken" and at - claimed_at < CLAIM_TTL_S:
-                continue  # somebody already has it
-            state, claim, claimed_at = "taken", value, at
+            if state == "open" or (state == "taken" and at - claimed_at >= CLAIM_TTL_S):
+                state, claim, claimed_at = "taken", nonce, at
+        elif kind == "rejected":
+            if state == "pr":
+                state = "question"
+        elif state != "taken" or nonce != claim:
+            continue  # not from the host that has the note
         elif kind == "failed":
             failures += 1
             state = "question" if failures >= MAX_FAILURES else "open"
         elif kind == "question":
             state = "question"
         else:
-            state, pr = "pr", value
+            state, pr = "pr", url
     if state == "taken" and now - claimed_at >= CLAIM_TTL_S:
         state = "open"
-    return state, pr, claim
+    return state, pr if state == "pr" else "", claim if state == "taken" else ""
 
 
 class Inbox:
     def __init__(self, repo: str, runner: Callable = _run, identities: Callable = tuple, clock=time.time):
         self.repo, self.runner, self.identities, self.clock = repo, runner, identities, clock
+        self._private = False
+        self._masked: tuple | None = None
 
     def _gh(self, *args: str) -> str:
         done = self.runner(["gh", *args])
@@ -135,15 +145,23 @@ class Inbox:
         return done.stdout
 
     def _scrub(self, text: str) -> str:
-        return scrub(text, self.identities())
+        if self._masked is None:
+            self._masked = tuple(self.identities())
+        return scrub(text, self._masked)
 
-    def setup(self) -> None:
-        """Check the repository and create the label. Notes describe the user's accounts: private only."""
+    def _require_private(self) -> None:
+        """Notes describe the user's accounts. Asked again on every run: a repository can be made public later."""
+        if self._private:
+            return
         info = json.loads(self._gh("repo", "view", self.repo, "--json", "visibility,hasIssuesEnabled"))
         if info.get("visibility") != "PRIVATE":
             raise InboxError(f"{self.repo} is not private; notes can describe your accounts")
         if not info.get("hasIssuesEnabled"):
             raise InboxError(f"issues are turned off in {self.repo}")
+        self._private = True
+
+    def setup(self) -> None:
+        self._require_private()
         self._gh("label", "create", LABEL, "-R", self.repo, "--force", "--description", "Filed by rota")
 
     def _raw(self) -> list[dict]:
@@ -166,15 +184,16 @@ class Inbox:
         out = []
         for raw in self._raw():
             comments = raw.get("comments") or []
-            state, pr, _ = _state(comments, self.clock())
+            state, pr, claim = _state(comments, self.clock())
             if raw["state"] == "CLOSED":
                 state = "not a problem" if raw.get("stateReason") == "NOT_PLANNED" else "fixed"
+                claim = ""
             key = _KEY.search(raw.get("body") or "")
-            said = tuple(c.get("body") or "" for c in comments)
+            said = tuple(self._scrub(c.get("body") or "") for c in comments)  # people write here too
             out.append(
                 Item(
-                    raw["number"], raw["title"], raw.get("body") or "", raw["url"],
-                    key.group(1) if key else "", state, said, pr,
+                    raw["number"], self._scrub(raw["title"]), self._scrub(raw.get("body") or ""), raw["url"],
+                    key.group(1) if key else "", state, said, pr, claim,
                 )
             )  # fmt: skip
         return out
@@ -189,11 +208,12 @@ class Inbox:
         """File the notes nobody has filed yet; returns the new issues' URLs."""
         if not notes:
             return []
+        self._require_private()
         known = {i.key for i in self.items() if i.state != "fixed"}
         urls = []
         for note in notes:
             kind = note.kind if note.kind in KINDS else "suspect"
-            key = slug(note.key or note.title) or "note-" + secrets.token_hex(4)
+            key = slug(self._scrub(note.key or note.title)) or "note-" + secrets.token_hex(4)
             if key in known:
                 continue
             known.add(key)
@@ -207,29 +227,28 @@ class Inbox:
         return urls
 
     def _comment(self, number: int, text: str) -> None:
+        self._require_private()
         self._gh("issue", "comment", str(number), "-R", self.repo, "--body", text)
 
     def _mark(self, number: int, text: str, mark: str) -> None:
         self._comment(number, f"{self._scrub(text)}\n\n<!-- rota:{mark} -->")
 
-    def claim(self, number: int) -> bool:
-        """Take the note. The comments are read back: when two hosts claim at once, the first comment wins."""
+    def claim(self, number: int) -> str:
+        """Take the note; returns the claim, or "". Read back: when two hosts claim at once, the first wins."""
         if self.get(number).state != "open":
-            return False
+            return ""
         nonce = secrets.token_hex(8)
         self._mark(number, "Taken by a coding agent.", f"claim {nonce}")
-        raw = next(r for r in self._raw() if r["number"] == number)
-        state, _, winner = _state(raw.get("comments") or [], self.clock())
-        return state == "taken" and winner == nonce
+        return nonce if self.get(number).claim == nonce else ""
 
-    def failed(self, number: int, why: str) -> None:
-        self._mark(number, f"The repair did not work out: {why}", "failed")
+    def failed(self, number: int, claim: str, why: str) -> None:
+        self._mark(number, f"The repair did not work out: {why}", f"failed {claim}")
 
-    def question(self, number: int, text: str) -> None:
-        self._mark(number, text, "question")
+    def question(self, number: int, claim: str, text: str) -> None:
+        self._mark(number, text, f"question {claim}")
 
-    def pull_request(self, number: int, url: str) -> None:
-        self._mark(number, f"Pull request waiting for review: {url}", f"pr {url}")
+    def pull_request(self, number: int, claim: str, url: str) -> None:
+        self._mark(number, f"Pull request waiting for review: {url}", f"pr {claim} {url}")
 
     def answer(self, number: int, text: str) -> None:
         self.get(number)
@@ -251,7 +270,8 @@ class Inbox:
             if state == "MERGED":
                 self.close(item.number, fixed=True)
             elif state == "CLOSED":
-                self.question(item.number, "The pull request was closed without merging. What should change?")
+                text = "The pull request was closed without merging. What should change?"
+                self._mark(item.number, text, "rejected")
 
 
 def parse_notes(text: str, limit: int = 3) -> list[Note]:

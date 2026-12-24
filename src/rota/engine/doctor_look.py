@@ -20,6 +20,7 @@ from .doctor import Report
 from .inbox import NOTE_FORMAT, Item, Note, parse_notes, scrub
 
 TIMEOUT_S = 10 * 60
+MAX_WAITING = 10  # notes nobody has dealt with: more would only bury them
 WIDTHS = (80, 120)
 # Intended behaviour that looks odd from outside. Add a line when a false alarm turns out to be by design.
 BY_DESIGN = """- Claude Ultra has no 5 hour window; the provider reports none.

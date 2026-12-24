@@ -95,31 +95,32 @@ def test_every_page_of_notes_is_read(box):
 
 def test_notes_and_comments_are_masked(box, hub):
     box.file([Note("real@example.org is odd", "token ya29.abcdef for other@example.org")])
-    box.question(1, "is real@example.org yours?")
+    box.file([Note("real@example.org again")])  # the key is made from the title
+    box.question(1, box.claim(1), "is real@example.org yours?")
     text = json.dumps(hub.issues)
-    assert "example.org" not in text and "ya29" not in text
+    assert "example.org" not in text and "ya29" not in text and "real" not in text
+    hub.add_comment(1, "typed on GitHub: real@example.org")
+    assert "example.org" not in str(box.items())
 
 
 def test_only_one_host_gets_a_note_and_a_dead_claim_expires(box, hub):
     box.file([Note("odd")])
     # The other host's comment lands between our look and our claim: it was first, so it wins.
     hub.before_comment = lambda: hub.add_comment(1, "Taken.\n\n<!-- rota:claim other4242 -->")
-    assert box.claim(1) is False and state(box) == "taken"
+    assert not box.claim(1) and state(box) == "taken"
     hub.now += CLAIM_TTL_S + 1
-    assert state(box) == "open" and box.claim(1) is True
-    assert box.claim(1) is False
+    assert state(box) == "open" and box.claim(1)
+    assert not box.claim(1)
 
 
 def test_question_waits_for_a_person_and_repeated_failure_becomes_one(box):
     box.file([Note("odd")])
-    assert box.claim(1)
-    box.question(1, "Is this account free?")
+    box.question(1, box.claim(1), "Is this account free?")
     assert state(box) == "question" and not box.claim(1)
     box.answer(1, "no, Google granted it quota")
     assert state(box) == "open"
     for expected in ("open", "question"):
-        assert box.claim(1)
-        box.failed(1, "tests fail")
+        box.failed(1, box.claim(1), "tests fail")
         assert state(box) == expected
 
 
@@ -128,11 +129,39 @@ def test_question_waits_for_a_person_and_repeated_failure_becomes_one(box):
 )
 def test_pull_requests_are_followed_up(box, hub, pr_state, expected):
     box.file([Note("odd")])
-    box.claim(1)
-    box.pull_request(1, "https://github.com/BootsofLagrangian/rota/pull/4242")
+    box.pull_request(1, box.claim(1), "https://github.com/BootsofLagrangian/rota/pull/4242")
     hub.pr_state = pr_state
     box.settle()
     assert state(box) == expected
+    if expected == "question":
+        box.answer(1, "smaller please")
+        assert state(box) == "open" and box.get(1).pr == ""
+
+
+def test_nothing_is_written_once_the_repository_is_public(hub):
+    box = Inbox(REPO, hub, clock=lambda: hub.now)
+    hub.visibility = "PUBLIC"
+    for write in (lambda: box.file([Note("odd")]), lambda: box._comment(1, "x")):
+        with pytest.raises(InboxError, match="not private"):
+            write()
+    assert hub.issues == []
+
+
+def test_a_late_claim_cannot_undo_a_result_or_a_close(box, hub):
+    box.file([Note("odd")])
+    mine = box.claim(1)
+
+    def other_finished_first():
+        box.question(1, mine, "Is it meant to be so?")
+
+    assert state(box) == "taken"
+    other_finished_first()
+    hub.add_comment(1, "Taken.\n\n<!-- rota:claim late4242 -->")
+    hub.add_comment(1, "PR\n\n<!-- rota:pr late4242 https://x.test/9 -->")
+    assert state(box) == "question"
+    box.answer(1, "no")
+    hub.before_comment = lambda: hub.issues[0].update(state="CLOSED", stateReason="NOT_PLANNED")
+    assert not box.claim(1)
 
 
 def test_parse_notes_takes_json_out_of_prose_and_survives_garbage():
@@ -217,6 +246,43 @@ def test_a_private_note_never_reaches_the_public_pull_request(tmp_path):
     assert "PRIVATE DETAIL" in prompt and "reproduce it" in prompt
     pr = next(c for c in run.calls if c[:3] == ["gh", "pr", "create"])
     assert "PRIVATE DETAIL" not in " ".join(pr) and "meant to be free" not in " ".join(pr)
+
+
+def test_a_stopped_repair_still_returns_its_notes(tmp_path):
+    class Slow(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            if argv[0] == "claude":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return done
+
+    slow = doctor_fix.fix(Report(), "claude", tmp_path, Slow(), lambda: set(), lambda m: None, brief="x")
+    assert not slow.ok and [n.key for n in slow.notes] == ["race"]
+
+    def no_network(argv, cwd=None, timeout=600):
+        return subprocess.CompletedProcess(argv, 1, "", "offline")
+
+    assert not doctor_fix.fix(Report(), "claude", tmp_path, no_network, lambda: set(), lambda m: None, "x").ok
+
+
+def test_the_agents_own_commits_are_folded_so_notes_cannot_hide_in_history(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+
+    git("init", "-q", "-b", "work")
+    git("config", "user.email", "t@example.test")
+    git("config", "user.name", "t")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (tmp_path / doctor_fix.NOTES_FILE).write_text('[{"title": "PRIVATE"}]')
+    (tmp_path / "fix.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "Fix the scanner")
+    assert len(doctor_fix._take_notes(tmp_path)) == 1
+    doctor_fix._commit_agent_changes(tmp_path, doctor_fix._run)
+    assert "PRIVATE" not in git("log", "-p", "origin/main..HEAD")
+    assert git("log", "--format=%s", "origin/main..HEAD").split("\n")[0] == "Fix the scanner"
+    assert git("show", "HEAD:fix.py") == "x = 1\n"
 
 
 def _work(box, monkeypatch, tmp_path, run):
