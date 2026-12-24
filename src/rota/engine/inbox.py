@@ -19,6 +19,7 @@ A note closed as "not planned" was judged not to be a problem. Its key is never 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -62,9 +63,11 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess:
 
 
 def slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[
-        :39
-    ]  # shorter than what sanitize() takes for a secret
+    """A key of at most 39 characters (sanitize() takes 40 for a secret); long texts end in a digest."""
+    full = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if len(full) <= 39 and full:
+        return full
+    return f"{full[:30]}-{hashlib.sha256(text.encode()).hexdigest()[:8]}".strip("-")
 
 
 def scrub(text: str, identities=()) -> str:
@@ -206,17 +209,17 @@ class Inbox:
         """File the notes nobody has filed yet; returns the new issues' URLs."""
         if not notes:
             return []
-        self._require_private()
         known = {i.key for i in self.items() if i.state != "fixed"}
         urls = []
         for note in notes:
             kind = note.kind if note.kind in KINDS else "suspect"
-            key = slug(self._scrub(note.key or note.title)) or "note-" + secrets.token_hex(4)
+            key = slug(self._scrub(note.key or note.title))
             if key in known:
                 continue
             known.add(key)
             title = " ".join(self._scrub(note.title).split())[:120]
             body = f"{self._scrub(note.body).strip()}\n\n<!-- rota-key:{key} -->"
+            self._require_private()
             out = self._gh(
                 "issue", "create", "-R", self.repo, "--label", LABEL,
                 "--title", f"[{kind}] {title}", "--body", body,

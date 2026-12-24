@@ -25,6 +25,11 @@ AGENTS = ("claude", "codex")
 AGENT_TIMEOUT_S = 45 * 60
 NOTES_FILE = "ROTA_NOTES.json"  # what the agent noticed but should not fix now; never committed
 _TOKEN = re.compile(r"sk-ant-[\w-]{8,}|ya29\.[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.|gh[pousr]_\w{20,}")
+# OAuth client ids: Google's by name, the others are uuids. Test values use the 4242 convention.
+_CLIENT_ID = re.compile(
+    r"[\w-]{8,}\.apps\.googleusercontent\.com|\b(?!42424242-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+    re.I,
+)
 MESSAGE_FILE = "ROTA_COMMIT_MESSAGE.txt"  # the agent's commit message; rota makes the commit
 
 
@@ -176,17 +181,18 @@ def _fix(report, agent, cache_dir, runner, identities, progress, brief) -> FixRe
         writable = (Path.home() / ".cache" / "uv",)  # .git stays read-only in codex's sandbox; rota commits
         return _fix_in(work, branch, report, agent, runner, identities, progress, writable, brief)
     finally:
-        runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+        try:
+            runner(["git", "worktree", "remove", "--force", str(work)], cwd=repo)
+        except (OSError, subprocess.SubprocessError):
+            pass  # a worktree left behind must not cost the result
 
 
-def _take_notes(work: Path) -> list[Note]:
-    """Read and remove the agent's notes. A file that cannot be removed stops the repair (OSError)."""
+def _take_notes(work: Path, notes: list[Note]) -> None:
+    """Move the agent's notes into ``notes``. A file that cannot be removed stops the repair (OSError)."""
     path = work / NOTES_FILE
-    if not path.exists():
-        return []
-    text = path.read_text(encoding="utf-8", errors="replace")
-    path.unlink()
-    return parse_notes(text)
+    if path.exists():
+        notes += parse_notes(path.read_text(encoding="utf-8", errors="replace"))
+        path.unlink()
 
 
 def _commit_agent_changes(work: Path, runner) -> None:
@@ -227,12 +233,12 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
             agent_argv(agent, build_prompt(report, brief), writable), cwd=work, timeout=AGENT_TIMEOUT_S
         )
     except subprocess.TimeoutExpired:
-        notes += _take_notes(work)
+        _take_notes(work, notes)
         return FixResult(
             False, f"{agent} did not finish within {AGENT_TIMEOUT_S // 60} min; nothing was pushed."
         )
     said = sanitize((done.stdout or "").strip())[-4000:]
-    notes += _take_notes(work)
+    _take_notes(work, notes)
     if done.returncode == 0:
         _commit_agent_changes(work, runner)
     commits = runner(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=work)
@@ -267,9 +273,12 @@ def _attempt(work, branch, report, agent, runner, identities, progress, writable
             f"The agent's diff contains {len(leaked)} local identit{'y' if len(leaked) == 1 else 'ies'}; nothing was pushed.",
         )
 
-    if _TOKEN.search(diff):
+    added = "\n".join(
+        x for x in diff.splitlines() if not x.startswith(("-", " "))
+    )  # not what was there before
+    if _TOKEN.search(added) or _CLIENT_ID.search(added):
         return FixResult(
-            False, "The agent's diff contains something shaped like a token; nothing was pushed."
+            False, "The agent's diff contains something shaped like a token or client id; nothing was pushed."
         )
 
     progress("Opening a pull request…")

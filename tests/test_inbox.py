@@ -88,6 +88,15 @@ def test_a_symptom_is_filed_once_and_not_again_after_not_a_problem(box, hub):
     assert state(box) == "fixed" and len(box.file([note])) == 1
 
 
+def test_long_reports_with_the_same_start_stay_apart(box):
+    start = "the antigravity panel on the board looks odd when "
+    assert (
+        len(box.file([Note(start + "narrow"), Note(start + "wide"), Note("\u4242\u4243"), Note("\u4244")]))
+        == 4
+    )
+    assert box.file([Note(start + "wide"), Note("\u4244")]) == []
+
+
 def test_every_page_of_notes_is_read(box):
     box.file([Note(f"odd {i}") for i in range(5)])
     assert [i.number for i in box.items()] == [1, 2, 3, 4, 5]
@@ -140,7 +149,9 @@ def test_pull_requests_are_followed_up(box, hub, pr_state, expected):
 
 def test_nothing_is_written_once_the_repository_is_public(hub):
     box = Inbox(REPO, hub, clock=lambda: hub.now)
-    hub.visibility = "PUBLIC"
+    assert box.file([Note("first")])
+    hub.issues.clear()
+    hub.visibility = "PUBLIC"  # also when it changes between two writes
     for write in (lambda: box.file([Note("odd")]), lambda: box._comment(1, "x")):
         with pytest.raises(InboxError, match="not private"):
             write()
@@ -265,6 +276,47 @@ def test_a_stopped_repair_still_returns_its_notes(tmp_path):
     assert not doctor_fix.fix(Report(), "claude", tmp_path, no_network, lambda: set(), lambda m: None, "x").ok
 
 
+@pytest.mark.parametrize(
+    ("line", "pushed"),
+    [
+        ("+ID = '12ab34cd-0000-4000-8000-1234567890ab'", False),
+        ("+ID = '123456789012-abc.apps.googleusercontent.com'", False),
+        ("+T = 'ya29.abcdefghijk'", False),
+        ("+ID = '42424242-4242-4242-4242-424242424242'", True),
+        ("-ID = '12ab34cd-0000-4000-8000-1234567890ab'", True),
+    ],
+)
+def test_token_and_client_id_shapes_stop_the_push(tmp_path, line, pushed):
+    class Diff(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            return subprocess.CompletedProcess(argv, 0, line, "") if argv[:2] == ["git", "diff"] else done
+
+    run = Diff()
+    assert doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x").ok is pushed
+    assert any(c[:2] == ["git", "push"] for c in run.calls) is pushed
+
+
+def test_failed_cleanups_keep_the_notes(tmp_path, monkeypatch):
+    class Stuck(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            if argv[:3] == ["git", "worktree", "remove"]:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return super().__call__(argv, cwd, timeout)
+
+    result = doctor_fix.fix(Report(), "claude", tmp_path, Stuck(), lambda: set(), lambda m: None, "x")
+    assert result.ok and len(result.notes) == 1
+
+    def denied(self):
+        raise PermissionError(self)
+
+    monkeypatch.setattr("pathlib.Path.unlink", denied)
+    run = AgentRun()
+    result = doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, "x")
+    assert not result.ok and len(result.notes) == 1
+    assert not any(c[:2] == ["git", "push"] for c in run.calls)
+
+
 def test_the_agents_own_commits_are_folded_so_notes_cannot_hide_in_history(tmp_path):
     def git(*args):
         return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
@@ -278,7 +330,9 @@ def test_the_agents_own_commits_are_folded_so_notes_cannot_hide_in_history(tmp_p
     (tmp_path / "fix.py").write_text("x = 1\n")
     git("add", "-A")
     git("commit", "-q", "-m", "Fix the scanner")
-    assert len(doctor_fix._take_notes(tmp_path)) == 1
+    notes = []
+    doctor_fix._take_notes(tmp_path, notes)
+    assert len(notes) == 1
     doctor_fix._commit_agent_changes(tmp_path, doctor_fix._run)
     assert "PRIVATE" not in git("log", "-p", "origin/main..HEAD")
     assert git("log", "--format=%s", "origin/main..HEAD").split("\n")[0] == "Fix the scanner"
