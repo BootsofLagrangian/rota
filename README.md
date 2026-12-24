@@ -126,7 +126,8 @@ Before an agent starts, a small screen asks which one: **Tab** goes ahead with t
 (OpenAI, Anthropic, Google; those installed and signed in), `↓` goes down to its models, `←→` there sets the reasoning
 level, `i` adds a message, Enter starts, Esc starts nothing. The model lists come from the vendors themselves (Codex's
 own cache, Anthropic's models API with your saved login, `agy models`). `--agent codex --model … --effort high -m "…"`
-chooses without the screen, and `--yes` takes the defaults; both start the agent without another question.
+chooses without the screen, and `--yes` takes the defaults; both start the agent without another question. Without a
+terminal nothing starts unless one of the two is given.
 
 **Notes inbox (optional).** `rota notes setup OWNER/REPO` keeps notes as issues in a private GitHub repository of
 yours, shared by all your machines (run it on each). From then on `rota doctor` also lets the agent look over the

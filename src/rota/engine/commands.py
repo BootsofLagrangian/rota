@@ -278,21 +278,22 @@ def doctor(monitor, args, console, draw=None, pool="all", choose=None) -> int:
     todo = [*(["look for anything odd"] if looks else [])]
     if report.needs_agent:
         todo.append("fix rota's code on a new branch and open a pull request (never merged by itself)")
-    if not args.yes and not asks:
+    if not asks and not _may_start(args):
         if report.needs_agent:
             console.print(
-                "\nrota's code needs a change. Not a terminal: pass --yes to go ahead.", markup=False
+                "\nrota's code needs a change. Not a terminal: pass --yes or --agent to go ahead.",
+                markup=False,
             )
             _file(box, _finding_notes(report), console)
         return 0 if report.ok and not report.needs_agent else 1
-    agent = _choose(report.states, args, console, choose if asks and not args.yes else None, " · ".join(todo))
+    agent = _choose(report.states, args, console, choose, " · ".join(todo))
     if agent is None:
         _file(box, _finding_notes(report), console)
         return 0 if report.ok and not report.needs_agent else 1
     if looks:
         _look(report, agent, box, console, draw, pool)
     if not report.needs_agent:
-        if looks and asks and not args.yes:
+        if looks and asks and not _may_start(args):
             _offer_note(box, agent, console, pool, report.states)
         return 0 if report.ok else 1
     result = doctor_fix.fix(
@@ -308,30 +309,43 @@ def doctor(monitor, args, console, draw=None, pool="all", choose=None) -> int:
     return 0 if result.ok else 1
 
 
+def _may_start(args) -> bool:
+    """Starting an agent spends quota and can post to GitHub. Without a terminal to ask in, only --yes or a named
+    agent is a go-ahead."""
+    return bool(getattr(args, "yes", False) or getattr(args, "agent", None))
+
+
 def _choose(states, args, console, choose, purpose):
-    """The agent for this run: flags first, then the picker (``choose``) in a terminal, else the default."""
+    """The agent for this run: the one named on the command line, else the picker in a terminal, else (--yes) the
+    default. None starts nothing."""
+    import sys
+    from dataclasses import replace
+
     from . import agents
+    from .doctor_fix import _identities
+    from .inbox import scrub
 
     found = agents.vendors(states)
-    flags = [getattr(args, k, None) or "" for k in ("agent", "model", "effort", "message")]
-    if choose is not None and not any(flags[:3]):
+    message = getattr(args, "message", None) or ""
+    if _may_start(args):
+        name = args.agent or agents.default_agent(found)
+        vendor = next((v for v in found if v.agent == name), None)
+        if vendor is None or not vendor.ready:
+            nobody = "No coding agent (claude, codex, agy) is installed and signed in"
+            console.print(f"{name}: {vendor.note}." if vendor else f"{nobody}.", markup=False)
+            return None
+        picked = agents.Choice(name, args.model or "", args.effort or "", message)
+    elif choose is None or not sys.stdin.isatty():
+        console.print("Not a terminal: pass --yes or --agent to go ahead.", markup=False)
+        return None
+    else:
         picked = choose(found, agents.models, purpose) if any(v.ready for v in found) else None
-        if picked and flags[3] and not picked.message:
-            picked = agents.Choice(picked.agent, picked.model, picked.effort, flags[3])
         if picked is None:
             console.print("No agent started.", markup=False)
-        return picked
-    name = flags[0] or agents.default_agent(found)
-    vendor = next((v for v in found if v.agent == name), None)
-    if vendor is None or not vendor.ready:
-        why = (
-            f"{name}: {vendor.note}"
-            if vendor
-            else "No coding agent (claude, codex, agy) is installed and signed in"
-        )
-        console.print(f"{why}.", markup=False)
-        return None
-    return agents.Choice(name, *flags[1:])
+            return None
+        picked = replace(picked, message=picked.message or message)
+    # It travels in a prompt on a command line, which other processes can read: mask pasted tokens and addresses.
+    return replace(picked, message=scrub(picked.message, _identities())) if picked.message else picked
 
 
 def _offer_note(box, agent, console, pool, states) -> None:
@@ -427,8 +441,6 @@ def report_note(history, args, console) -> int:
 
 def notes(monitor, args, console, pool="all", choose=None) -> int:
     """`rota notes [list|setup|work|answer|close]`."""
-    import sys
-
     from .doctor_fix import _identities
     from .inbox import PREF, Inbox, InboxError
 
@@ -450,9 +462,8 @@ def notes(monitor, args, console, pool="all", choose=None) -> int:
             return 1
         if command == "work":
             states = monitor.refresh()
-            asks = choose if sys.stdin.isatty() else None
             agent = _choose(
-                states, args, console, asks, "take a note: reproduce it, then a pull request or a question"
+                states, args, console, choose, "take a note: reproduce it, then a pull request or a question"
             )
             if agent is None:
                 return 1

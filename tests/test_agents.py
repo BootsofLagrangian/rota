@@ -181,10 +181,20 @@ async def test_leaving_and_vendors_without_a_login():
 FINDING = Finding("warning", "claude-client-id", "Claude Code", "no client id", "teach it", "agent")
 
 
-def _doctor(monkeypatch, choose, **flags):
+ARGS = dict(
+    demo=False, json=False, no_fix=False, yes=False, agent=None, model=None, effort=None, message=None
+)
+
+
+def _terminal(monkeypatch, yes=True):
+    monkeypatch.setattr("sys.stdin", type("Stdin", (), {"isatty": lambda self: yes})())
+
+
+def _doctor(monkeypatch, choose, tty=True, **flags):
     monkeypatch.setattr("rota.engine.doctor.run", lambda monitor, demo: Report([FINDING]))
     monkeypatch.setattr("rota.engine.agents.vendors", lambda states: VENDORS)
-    monkeypatch.setattr("sys.stdin", type("Tty", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr("rota.engine.doctor_fix._identities", lambda: {"real@example.org"})
+    _terminal(monkeypatch, tty)
     monkeypatch.setattr(commands, "_inbox", lambda history: None)
     used = []
 
@@ -193,11 +203,8 @@ def _doctor(monkeypatch, choose, **flags):
         return doctor_fix.FixResult(True, "done")
 
     monkeypatch.setattr(doctor_fix, "fix", fix)
-    args = dict(
-        demo=False, json=False, no_fix=False, yes=False, agent=None, model=None, effort=None, message=None
-    )
     commands.doctor(
-        Namespace(history=None), Namespace(**{**args, **flags}), Console(quiet=True), choose=choose
+        Namespace(history=None), Namespace(**{**ARGS, **flags}), Console(quiet=True), choose=choose
     )
     return used
 
@@ -217,3 +224,58 @@ def test_flags_and_yes_skip_the_picker(monkeypatch):
         Choice("codex", "gpt-9-x", "low")
     ]
     assert _doctor(monkeypatch, never, agent="agy") == []  # not signed in
+
+
+def test_without_a_terminal_only_a_go_ahead_starts_an_agent(monkeypatch, tmp_path):
+    never = lambda *a: pytest.fail("the picker must not open")  # noqa: E731
+    assert _doctor(monkeypatch, never, tty=False) == []
+    assert _doctor(monkeypatch, never, tty=False, agent="codex") == [Choice("codex")]
+    assert _doctor(monkeypatch, never, tty=False, yes=True) == [Choice("claude")]
+    monkeypatch.setattr(commands, "_inbox", lambda history: object())
+    monkeypatch.setattr(commands, "_work", lambda *a: pytest.fail("must not take a note"))
+    monitor = Namespace(history=None, refresh=lambda: [])
+    args = Namespace(**ARGS, notes_command="work", number=None)
+    assert commands.notes(monitor, args, Console(quiet=True), choose=never) == 1
+
+
+def test_a_pasted_secret_is_masked_before_it_reaches_a_command_line(monkeypatch):
+    pasted = "real@example.org gets 401 with ya29.abcdefghijk"
+    for used in (
+        _doctor(monkeypatch, lambda *a: Choice("claude", message=pasted)),
+        _doctor(monkeypatch, None, agent="claude", message=pasted),
+    ):
+        assert used[0].message == "<account> gets 401 with <secret>"
+
+
+@pytest.mark.parametrize(
+    ("message", "public", "found"),
+    [
+        ("my lab pays", "# My lab  pays for it", True),
+        ("```\nmy lab pays\n```", "# my lab pays", True),
+        ("first line here\nsecond", "x = 1  # first line here", True),
+        ("coupons", "coupons = 3", False),
+        ("", "anything", False),
+    ],
+)
+def test_short_and_fenced_messages_are_recognized_when_published(message, public, found):
+    assert doctor_fix._repeats(public, message) is found
+
+
+def test_the_configured_agy_is_used_everywhere(monkeypatch):
+    monkeypatch.setenv("ROTA_AGY", "/opt/agy-4242")
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    google = agents.vendors([])[2]
+    assert google.ready
+    assert (
+        agents.repair_argv(Choice("agy"), "x")[0]
+        == agents.question_argv(Choice("agy"), "x")[0]
+        == "/opt/agy-4242"
+    )
+
+
+def test_model_flags_need_an_agent(capsys):
+    from rota.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["doctor", "--model", "m-1"])
+    assert "need --agent" in capsys.readouterr().err

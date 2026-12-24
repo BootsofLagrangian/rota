@@ -115,6 +115,7 @@ def parser():
         "work", parents=[common], help="let an agent take one open note and open a pull request, or ask"
     )
     notes_work.add_argument("number", type=int, nargs="?", help="default: the oldest open note")
+    notes_work.add_argument("--yes", action="store_true", help="start the default agent without asking")
     _agent_flags(notes_work)
     notes_answer = notes_sub.add_parser("answer", parents=[common], help="answer a note's question")
     notes_close = notes_sub.add_parser("close", parents=[common], help="not a problem: never raise it again")
@@ -248,6 +249,9 @@ def main(argv=None):
         p.error(str(exc))
     if args.command == "add" and args.demo:
         p.error("add is unavailable in demo mode")
+    if args.command in {"doctor", "notes"} and not getattr(args, "agent", None):
+        if getattr(args, "model", None) or getattr(args, "effort", None):
+            p.error("--model and --effort need --agent")
     if args.command in {"report", "notes"} and args.demo:
         p.error("notes are unavailable in demo mode")
     if (

@@ -67,7 +67,21 @@ def _quota(account: Account) -> str:
     return f"{label} {value:.0f}%"
 
 
-def vendors(states: list[ProviderState], which: Callable = shutil.which) -> list[Vendor]:
+def _agy() -> list[str]:
+    """The same agy everywhere: rota's own setting (ROTA_AGY) counts, not only PATH."""
+    from ..providers.agy.binary import AgyNotFound, find_agy
+
+    try:
+        return find_agy()
+    except AgyNotFound:
+        return []
+
+
+def installed(agent: str) -> bool:
+    return bool(_agy() if agent == "agy" else shutil.which(agent))
+
+
+def vendors(states: list[ProviderState], which: Callable = installed) -> list[Vendor]:
     """The three vendors, and whether their CLI is installed and signed in here (as the board sees it)."""
     by_id = {s.provider: s for s in states}
     out = []
@@ -147,10 +161,8 @@ def parse_claude(data: dict) -> list[Model]:
 
 
 def _agy_models() -> list[Model]:
-    from ..providers.agy.binary import find_agy
-
     done = subprocess.run(
-        [*find_agy(), "models"],
+        [*_agy(), "models"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -226,7 +238,7 @@ def repair_argv(choice: Choice, prompt: str, writable: tuple[Path, ...] = ()) ->
             "    uv run --cache-dir /tmp/rota-uv --offline --no-sync ruff format --check --no-cache .\n"
         )
         return [
-            "agy",
+            *(_agy() or ["agy"]),
             "-p",
             prompt,
             *flags,
@@ -266,7 +278,7 @@ def question_argv(choice: Choice, text: str) -> list[str]:
             text,
         ]
     if choice.agent == "agy":
-        return ["agy", "-p", text, *flags, "--sandbox"]
+        return [*(_agy() or ["agy"]), "-p", text, *flags, "--sandbox"]
     raise ValueError(f"unknown agent {choice.agent}")
 
 

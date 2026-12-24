@@ -227,6 +227,13 @@ def _copied(public: str, brief: str, evidence: str, boards: list[str]) -> bool:
     return any(" ".join(x.split()) in flat for x in private)
 
 
+def _repeats(public: str, message: str) -> bool:
+    """Is the user's own message in what would be published? Whole or line by line; a lone common word is not it."""
+    flat = " ".join(public.lower().split())
+    pieces = {" ".join(x.lower().split()).strip(" .!?`") for x in [message, *message.splitlines()]}
+    return any(x in flat for x in pieces if len(x) >= 12 or (len(x) >= 4 and (" " in x or not x.isascii())))
+
+
 def draw(work: Path, evidence: str, runner) -> dict[int, str]:
     """The real board as the code in ``work`` draws it, per width. A width that fails is left out: the drawing
     is there to judge a repair by and must never cost one."""
@@ -404,7 +411,7 @@ def _attempt(
         )
 
     new = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("+")) + "\n" + messages
-    if _copied(new, f"{brief or ''}\n{agent.message}", evidence, list(before.values())):
+    if _copied(new, brief or "", evidence, list(before.values())) or _repeats(new, agent.message):
         return FixResult(
             False, "The agent copied from the private note or the user's board; nothing was pushed."
         )
