@@ -22,15 +22,16 @@ def test_install_keeps_the_release_a_running_board_uses(tmp_path):
     for age in range(5):  # r0 is the oldest
         release = releases / f"r{age}"
         release.mkdir(parents=True)
-        shutil.copy(shutil.which("sleep"), release / "rota")
+        shutil.copy(shutil.which("bash"), release / "rota")
         os.utime(release, (1_000_000 + age, 1_000_000 + age))
-    board = subprocess.Popen([releases / "r0" / "rota", "60"])
+    board = subprocess.Popen([releases / "r0" / "rota", "-c", "read x"], stdin=subprocess.PIPE)
     try:
         env = {**os.environ, "HOME": str(home)}
         done = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=30)
     finally:
+        still_open = board.poll() is None
         board.kill()
-        board.wait()
-    assert done.returncode == 0, done.stderr
+        board.communicate()
+    assert still_open and done.returncode == 0, done.stderr
     left = {p.name for p in releases.iterdir()}
     assert {"r0", "r3", "r4"} < left and not {"r1", "r2"} & left and len(left) == 4

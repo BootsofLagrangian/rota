@@ -27,8 +27,9 @@ mv -T "${LIB}/rota.new" "${LIB}/rota"
 ln -sfn ../lib/rota/rota "${HOME}/.local/bin/rota"
 
 # Keep the three newest releases, the one just installed, and any that an open board still runs from.
+# Each process is read on its own: some readlink builds stop at the first one that belongs to another user.
 # Without a readable /proc nobody knows what is in use, so nothing is removed.
-in_use="$( (readlink /proc/[0-9]*/exe 2>/dev/null || true) | sort -u)"
+in_use="$(for exe in /proc/[0-9]*/exe; do readlink "${exe}" 2>/dev/null || true; done)"
 [ -n "${in_use}" ] && ls -1t "${RELEASES}" | tail -n +4 | while read -r old; do
   [ "${old}" = "${STAMP}" ] && continue
   case "${in_use}" in
