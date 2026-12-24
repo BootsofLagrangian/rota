@@ -84,6 +84,7 @@ class Note:
     body: str = ""
     kind: str = "suspect"
     key: str = ""  # stable id of the symptom; the same key is filed once
+    quote: str = ""  # an agent's proof, copied character by character from what it was looking at
 
 
 @dataclass(frozen=True)
@@ -249,8 +250,9 @@ class Inbox:
     def question(self, number: int, claim: str, text: str) -> None:
         self._mark(number, text, f"question {claim}")
 
-    def pull_request(self, number: int, claim: str, url: str) -> None:
-        self._mark(number, f"Pull request waiting for review: {url}", f"pr {claim} {url}")
+    def pull_request(self, number: int, claim: str, url: str, proof: str = "") -> None:
+        text = f"Pull request waiting for review: {url}" + (f"\n\n{proof}" if proof else "")
+        self._mark(number, text, f"pr {claim} {url}")
 
     def answer(self, number: int, text: str) -> None:
         self.get(number)
@@ -287,10 +289,26 @@ def parse_notes(text: str, limit: int = 3) -> list[Note]:
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict) or not str(r.get("title") or "").strip():
             continue
+        quote = str(r.get("quote") or "").strip("\n")
         body = f"**Seen:** {r.get('seen') or '-'}\n\n**Not known:** {r.get('unknown') or '-'}"
-        out.append(Note(str(r["title"]), body, str(r.get("kind") or "suspect"), str(r.get("key") or "")))
+        body += f"\n\n**Copied from the source:**\n```\n{quote.replace('```', '')}\n```" if quote else ""
+        kind, key = str(r.get("kind") or "suspect"), str(r.get("key") or "")
+        out.append(Note(str(r["title"]), body, kind, key, quote))
     return out[:limit]
 
 
+def quote_of(text: str) -> str:
+    """A quotation as it is compared: outer blank lines and spaces at line ends do not count, all else does."""
+    return "\n".join(line.rstrip() for line in text.strip("\r\n").splitlines())
+
+
+def grounded(quote: str, sources: list[str]) -> bool:
+    """The quotation is one unbroken piece of one source, character by character. A claim nobody can point at is
+    not a note."""
+    quote = quote_of(quote)
+    return len("".join(quote.split())) >= 4 and any(quote in quote_of(s) for s in sources)
+
+
 NOTE_FORMAT = """[{"kind": "suspect" or "feature", "key": "short-stable-id-of-the-symptom",
-  "title": "one line: where, and what looks odd", "seen": "the facts", "unknown": "what you could not tell"}]"""
+  "title": "one line: where, and what looks odd", "seen": "the facts", "unknown": "what you could not tell",
+  "quote": "one unbroken piece that proves it, copied exactly"}]"""

@@ -296,12 +296,30 @@ def doctor(monitor, args, console, draw=None, pool="all") -> int:
         if input("Go ahead? [Y/n] ").strip().lower() not in {"", "y", "yes"}:
             _file(box, _finding_notes(report), console)
             return 1
-    result = doctor_fix.fix(report, agent, progress=lambda m: console.print(m, markup=False))
+    result = doctor_fix.fix(
+        report,
+        agent,
+        progress=lambda m: console.print(m, markup=False),
+        evidence=_real_board(report.states, pool),
+    )
     for line in result.log:
         console.print(line, markup=False, highlight=False)
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes + ([] if result.ok else _finding_notes(report)), console)
     return 0 if result.ok else 1
+
+
+def _real_board(states, pool) -> str:
+    import time
+
+    from .doctor_fix import _identities
+    from .replay import pack
+
+    try:
+        states = states() if callable(states) else states
+        return pack(states, time.time(), pool, _identities()) if states else ""
+    except Exception:  # a repair without the board is better than none
+        return ""
 
 
 def _look(report, agent, box, console, draw, pool) -> None:
@@ -321,8 +339,18 @@ def _look(report, agent, box, console, draw, pool) -> None:
     if waiting >= doctor_look.MAX_WAITING:
         console.print(f"Skipped: {waiting} notes are already waiting (rota notes).", markup=False)
         return
-    facts = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
-    found = doctor_look.look(agent, facts, items)
+    try:
+        facts, sources = doctor_look.evidence(report, draw, box.identities(), cc_root() / "rota-cc.log", pool)
+    except Exception as exc:  # the findings already made must still be handled
+        console.print(f"Skipped: the board could not be drawn ({type(exc).__name__})", markup=False)
+        return
+    found = doctor_look.look(
+        agent,
+        facts,
+        sources,
+        items,
+        dropped=lambda note, why: console.print(f"Not a note: {note.title} ({why})", markup=False),
+    )
     if found is None:
         console.print(f"{agent} did not answer.", markup=False)
     elif not found:
@@ -352,11 +380,12 @@ def report_note(history, args, console) -> int:
     return 0
 
 
-def notes(history, args, console) -> int:
+def notes(monitor, args, console, pool="all") -> int:
     """`rota notes [list|setup|work|answer|close]`."""
     from .doctor_fix import _identities
     from .inbox import PREF, Inbox, InboxError
 
+    history = monitor.history
     command = args.notes_command or "list"
     try:
         if command == "setup":
@@ -373,7 +402,7 @@ def notes(history, args, console) -> int:
             console.print(NO_INBOX, markup=False)
             return 1
         if command == "work":
-            return _work(box, args, console)
+            return _work(box, args, console, lambda: _real_board(monitor.refresh, pool))
         if command == "answer":
             box.answer(args.number, " ".join(args.text))
             console.print(f"Answered #{args.number}; it can be taken again.", markup=False)
@@ -396,7 +425,7 @@ def notes(history, args, console) -> int:
         return 1
 
 
-def _work(box, args, console) -> int:
+def _work(box, args, console, real_board=lambda: "") -> int:
     from . import doctor_fix
     from .doctor import Report
 
@@ -421,18 +450,22 @@ def _work(box, args, console) -> int:
     brief = "\n\n".join([item.title, item.body, *(f"Comment: {c}" for c in item.comments)])
     try:
         result = doctor_fix.fix(
-            Report(), agent, progress=lambda m: console.print(m, markup=False), brief=brief
+            Report(),
+            agent,
+            progress=lambda m: console.print(m, markup=False),
+            brief=brief,
+            evidence=real_board(),
         )
     except BaseException as exc:
         box.failed(item.number, claim, f"it stopped ({type(exc).__name__})")
         raise
     if result.pr_url:
-        box.pull_request(item.number, claim, result.pr_url)
+        box.pull_request(item.number, claim, result.pr_url, result.proof)
     elif result.no_change:
         box.question(item.number, claim, result.log[0])
     else:
         box.failed(item.number, claim, result.message)
-    for line in result.log if not result.ok else ():
+    for line in result.log:
         console.print(line, markup=False, highlight=False)
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes, console)

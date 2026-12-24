@@ -43,7 +43,7 @@ def parser():
     p.add_argument(
         "--data-dir",
         type=Path,
-        default=default_data_dir(),
+        default=None,
     )
     p.add_argument(
         "--pool",
@@ -73,6 +73,8 @@ def parser():
         default=argparse.SUPPRESS,
         help="AGY quota pool (defaults to saved preference, or gemini)",
     )
+    listing.add_argument("--replay", type=Path, metavar="FILE", help="draw a masked copy instead of asking")
+    listing.add_argument("--width", type=int, help="with --replay: columns to draw")
     rotate = sub.add_parser("rotate", parents=[common], help="decide rotation once · dry run by default")
     auto = sub.add_parser("auto", parents=[common], help="repeat rotation · dry run by default")
     auto.add_argument("--interval", type=int, default=60)
@@ -191,6 +193,24 @@ def default_data_dir() -> Path:
     return new
 
 
+def replay_board(file: Path, width: int | None) -> int:
+    """`rota list --replay`: draw a masked copy. Touches no store, login or network."""
+    import tempfile
+    import time
+
+    from rich.console import Console
+
+    from .engine.replay import unpack
+    from .records.history import History
+    from .ui import render_board
+
+    states, pool = unpack(file.read_text(encoding="utf-8"), time.time())
+    paper = Console(width=width)
+    with tempfile.TemporaryDirectory(prefix="rota-replay-") as empty:
+        paper.print(render_board(states, History(Path(empty)), paper.width, pool))
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     p = parser()
@@ -235,6 +255,9 @@ def main(argv=None):
     try:
         from .engine import commands
 
+        if args.command == "list" and args.replay:
+            return replay_board(args.replay, args.width)
+        args.data_dir = args.data_dir or default_data_dir()  # after --replay: this can move an old directory
         if args.command == "add":
             commands.add_account(args.provider, args.from_dir, console)
             return 0
@@ -323,7 +346,7 @@ def main(argv=None):
             elif args.command == "report":
                 return commands.report_note(monitor.history, args, console)
             elif args.command == "notes":
-                return commands.notes(monitor.history, args, console)
+                return commands.notes(monitor, args, console, policy.pool)
             elif args.command == "list":
                 states = monitor.refresh()
                 if args.json:

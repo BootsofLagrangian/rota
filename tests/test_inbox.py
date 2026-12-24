@@ -7,7 +7,7 @@ import pytest
 from rich.console import Console
 
 from rota.domain.models import Account, ProviderState, Window
-from rota.engine import commands, doctor_fix, doctor_look
+from rota.engine import commands, doctor_fix, doctor_look, replay
 from rota.engine.doctor import Finding, Report
 from rota.engine.inbox import CLAIM_TTL_S, Inbox, InboxError, Note, key_of, parse_notes
 
@@ -207,11 +207,11 @@ def test_look_evidence_shows_the_board_without_identities(tmp_path):
 
     log = tmp_path / "log"
     log.write_text("2026-12-24 failed for real@example.org\n")
-    facts = doctor_look.evidence(_report(), draw, {"real@example.org"}, log, "3p")
-    assert "rotation: 3p" in facts
+    facts, sources = doctor_look.evidence(_report(), draw, {"real@example.org"}, log, "3p")
+    assert "rotation: 3p" in facts and not any("rotation: 3p" in x for x in sources)
     assert "A very long plan name" in facts and "@example.test" in facts and "failed for" in facts
     assert not any(x in facts for x in ("example.org", "secret-sub", "acct-4242"))
-    assert len(doctor_look._alias("somebody@example.org", 1)) == len("somebody@example.org")
+    assert len(replay.alias("somebody@example.org", 1)) == len("somebody@example.org")
 
 
 def test_look_agent_gets_no_tools_and_hears_what_was_explained(box):
@@ -224,13 +224,103 @@ def test_look_agent_gets_no_tools_and_hears_what_was_explained(box):
 
     def runner(argv, cwd, timeout):
         seen["prompt"] = argv[2]
-        return subprocess.CompletedProcess(argv, 0, '[{"title": "odd", "key": "k"}]', "")
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
 
-    (note,) = doctor_look.look("claude", "FACTS", box.items(), runner)
-    assert note.title == "odd"
+    assert doctor_look.look("claude", "FACTS", ["FACTS"], box.items(), runner) == []
     assert "it is a scientist account" in seen["prompt"] and "FACTS" in seen["prompt"]
     failing = lambda argv, cwd, timeout: subprocess.CompletedProcess(argv, 1, "[]", "")  # noqa: E731
-    assert doctor_look.look("claude", "", [], failing) is None
+    assert doctor_look.look("claude", "", [], [], failing) is None
+
+
+BOARD = "| Weekly  ---- 8% |\n| Included ---- 0% |"
+
+
+def _looks(*replies):
+    """An agent that gives these replies in turn, and the prompts it was asked."""
+    asked = []
+
+    def runner(argv, cwd, timeout):
+        asked.append(argv[2])
+        return subprocess.CompletedProcess(argv, 0, json.dumps(replies[len(asked) - 1]), "")
+
+    return runner, asked
+
+
+def test_a_suspicion_without_proof_on_the_real_board_is_dropped():
+    claims = [
+        {"title": "label touches the bar", "quote": "| Included---- 0% |"},  # misread: the space is there
+        {"title": "no proof at all"},
+        {"title": "proof too thin", "quote": "0%"},
+        {"title": "rows swapped", "quote": "| Included ---- 0% |\n| Weekly  ---- 8% |"},
+        {"title": "line break made up", "quote": "| Weekly\n---- 8% |"},
+        {"title": "real", "quote": "| Weekly  ---- 8% |  \n| Included ---- 0% |\n"},
+    ]
+    dropped = []
+    for claim in claims[:-1]:
+        runner, asked = _looks([claim])
+        assert (
+            doctor_look.look("claude", BOARD, [BOARD], [], runner, lambda n, why: dropped.append(n.title))
+            == []
+        )
+        assert len(asked) == 1  # nothing left to ask the second agent about
+    assert dropped == [c["title"] for c in claims[:-1]]
+    runner, asked = _looks(
+        [claims[-1]], [{"claim": 1, "keep": True, "why": "true", "proof": "Included ----"}]
+    )
+    (note,) = doctor_look.look("claude", BOARD, [BOARD], [], runner)
+    assert note.title == "real" and "Included ---- 0%" in note.body and "Try to refute" in asked[1]
+
+
+def test_only_what_the_second_agent_confirms_becomes_a_note():
+    titles = ("a user setting", "a fault", "misread twice")
+    claims = [{"title": t, "quote": "Weekly  ----"} for t in titles]
+    verdicts = [
+        {"claim": 1, "keep": False, "why": "a setting"},
+        {"claim": 2, "keep": True, "proof": "Weekly  -"},
+        {"claim": 3, "keep": True, "proof": "Weekly----"},  # agrees with the first agent, but it is not there
+    ]
+    runner, _ = _looks(claims, verdicts)
+    dropped = {}
+    kept = doctor_look.look(
+        "claude", BOARD, [BOARD], [], runner, lambda n, why: dropped.update({n.title: why})
+    )
+    assert [n.title for n in kept] == ["a fault"]
+    assert dropped["a user setting"] == "a setting" and "not on the board" in dropped["misread twice"]
+    runner, _ = _looks(claims[:1], [])
+    doctor_look.look("claude", BOARD, [BOARD], [], runner, lambda n, why: dropped.update({n.title: why}))
+    assert "did not confirm" in dropped["a user setting"]
+
+    def dies_second(argv, cwd, timeout):
+        first = "Try to refute" not in argv[2]
+        return subprocess.CompletedProcess(argv, 0 if first else 1, json.dumps(claims) if first else "", "")
+
+    assert doctor_look.look("claude", BOARD, [BOARD], [], dies_second) is None
+
+
+def test_replay_keeps_the_drawing_and_drops_the_people(tmp_path, capsys):
+    from dataclasses import replace
+
+    from rota.cli import main
+    from rota.domain.models import Benefit
+
+    now = datetime.now().timestamp()
+    (state,) = _report().states
+    window = Window("gemini-5h", "Gemini 5h", 10.0, now + 3600, "gemini")
+    note = Benefit("Credits", "of real@example.org")
+    account = replace(state.accounts[0], observed_at=now - 7200 - 60, windows=(window,), benefits=(note,))
+    text = replay.pack([replace(state, accounts=[account])], now - 7200, "gemini", {"real@example.org"})
+    assert not any(x in text for x in ("example.org", "secret-sub", "acct-4242"))
+    ((copy,), pool) = replay.unpack(text, now)
+    (a,) = copy.accounts
+    assert pool == "gemini" and len(a.label) == len("real@example.org")
+    assert now - a.observed_at == pytest.approx(60) and a.windows[0].resets_at == pytest.approx(now + 10800)
+    file = tmp_path / "board.json"
+    file.write_text(text)
+    assert main(["list", "--replay", str(file), "--width", "90"]) == 0
+    out = capsys.readouterr().out
+    assert "A very long plan name" in out and max(map(len, out.splitlines())) == 90
+    with pytest.raises(ValueError):
+        replay.unpack("{}", now)
 
 
 class AgentRun:
@@ -247,10 +337,13 @@ class AgentRun:
 
             Path(argv[-2]).mkdir(parents=True, exist_ok=True)
         elif argv[0] == "claude":
-            (cwd / doctor_fix.NOTES_FILE).write_text('[{"title": "switching looks racy", "key": "race"}]')
+            (cwd / doctor_fix.NOTES_FILE).write_text(
+                '[{"title": "switching looks racy", "key": "race", "quote": "def switch"}]'
+            )
             out = "Is this account meant to be free?"
         elif argv[:2] == ["git", "status"]:
             assert not (cwd / doctor_fix.NOTES_FILE).exists()  # never committed
+            assert not (cwd / doctor_fix.EVIDENCE_FILE).exists()
         elif argv[:3] == ["git", "rev-list", "--count"]:
             out = self.commits
         elif argv[:3] == ["gh", "repo", "view"]:
@@ -364,13 +457,121 @@ def test_the_agents_own_commits_are_folded_so_notes_cannot_hide_in_history(tmp_p
     assert git("show", "HEAD:fix.py") == "x = 1\n"
 
 
+def test_a_repair_is_drawn_on_the_real_board_before_and_after(tmp_path):
+    class Drawing(AgentRun):
+        fixed = False
+
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            if argv[0] == "claude":
+                assert (cwd / doctor_fix.EVIDENCE_FILE).read_text() == "BOARD COPY"
+                self.fixed = True
+            if argv[:4] == ["uv", "run", "rota", "list"]:
+                text = "same line\n" + ("fixed legend\n" if self.fixed else "broken legend\n")
+                return subprocess.CompletedProcess(argv, 0, text, "")
+            return done
+
+    run = Drawing()
+    result = doctor_fix.fix(
+        Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, brief="x", evidence="BOARD COPY"
+    )
+    assert result.ok and "-broken legend\n+fixed legend" in result.proof
+    assert "--replay" in next(c for c in run.calls if c[0] == "claude")[2]
+    pr = next(c for c in run.calls if c[:3] == ["gh", "pr", "create"])
+    assert "legend" not in " ".join(pr)
+    text = doctor_fix.compare({80: "a", 120: "a"}, {80: "a"})
+    assert "looks the same at 80" in text and "could not be drawn at 120" in text
+
+
+def test_a_failed_drawing_costs_neither_the_repair_nor_its_notes(tmp_path):
+    class NoDrawing(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            if argv[:4] == ["uv", "run", "rota", "list"]:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            done = super().__call__(argv, cwd, timeout)
+            return subprocess.CompletedProcess(argv, 1, "", "") if argv[:2] == ["git", "grep"] else done
+
+    result = doctor_fix.fix(
+        Report(), "claude", tmp_path, NoDrawing(), lambda: set(), lambda m: None, brief="x", evidence="{}"
+    )
+    assert result.ok and result.pr_url and "could not be drawn" in result.proof
+    assert result.notes == [] and "Not checked" in result.log[-1]
+
+
+@pytest.mark.parametrize(
+    ("line", "pushed"),
+    [
+        ("row = '│ Weekly ━━━━━━━━━━┄┄┄┄┄┄┄┄  36% @ 2d14h │'", False),
+        ("label = 'aaaaaaa7@example.test'", False),
+        ("# the user joined a programme for scientists in October", False),
+        ("# It is free. It has quota. Google gave it.", False),
+        ("# paid by the lab until the end of summer", False),
+        ("row = '│ Weekly ━━━━━━━━━━┄┄┄┄┄┄┄┄  42% @ 4d42h │'", True),
+        ("legend = 'the quoted legend line may be repeated in code'", True),
+    ],
+)
+def test_nothing_private_is_copied_into_the_repository(tmp_path, line, pushed):
+    brief = """**Seen:** The plan looks odd. the user joined a programme for scientists in October.
+- It is free. It has quota. Google gave it.
+**paid by the lab until the end of summer**
+
+```
+the quoted legend line may be repeated in code
+```"""
+
+    class Copying(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            if argv[:4] == ["uv", "run", "rota", "list"]:
+                board = "│ Weekly ━━━━━━━━━━┄┄┄┄┄┄┄┄  36% @ 2d14h │\n"
+                return subprocess.CompletedProcess(argv, 0, board, "")
+            return (
+                subprocess.CompletedProcess(argv, 0, "+" + line, "") if argv[:2] == ["git", "diff"] else done
+            )
+
+    run, copy = Copying(), '{"label": "aaaaaaa7@example.test"}'
+    result = doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, brief, copy)
+    assert result.ok is pushed and any(c[:2] == ["git", "push"] for c in run.calls) is pushed
+
+
+def test_saved_credentials_of_any_shape_count_as_identities(tmp_path, monkeypatch):
+    monkeypatch.setattr("rota.system.datadir.cc_root", lambda: tmp_path)
+    monkeypatch.setattr("rota.system.datadir.agy_root", lambda: tmp_path / "none")
+    saved = {
+        "tokens": {"refresh_token": "opaque.4242/4242+4242424242", "expires": "2026-12-24T00:00:00.000Z"}
+    }
+    (tmp_path / "account-1.json").write_text(json.dumps(saved))
+    assert doctor_fix._identities() == {"opaque.4242/4242+4242424242"}
+
+
+def test_replay_does_not_move_the_old_state_directory(tmp_path, monkeypatch, capsys):
+    from rota.cli import main
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    (tmp_path / "auth-monitor").mkdir()
+    file = tmp_path / "board.json"
+    file.write_text(replay.pack(_report().states, T0))
+    assert main(["list", "--replay", str(file), "--width", "80"]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["auth-monitor", "board.json"]
+
+
+def test_side_notes_need_proof_from_the_code_or_the_board(tmp_path):
+    class NoSuchLine(AgentRun):
+        def __call__(self, argv, cwd=None, timeout=600):
+            done = super().__call__(argv, cwd, timeout)
+            return subprocess.CompletedProcess(argv, 1, "", "") if argv[:2] == ["git", "grep"] else done
+
+    result = doctor_fix.fix(Report(), "claude", tmp_path, NoSuchLine(), lambda: set(), lambda m: None, "x")
+    assert result.ok and result.notes == [] and "Not a note" in result.log[-1]
+
+
 def _work(box, monkeypatch, tmp_path, run):
     monkeypatch.setattr(doctor_fix, "pick_agent", lambda preferred=None: "claude")
     real = doctor_fix.fix
     monkeypatch.setattr(
         doctor_fix,
         "fix",
-        lambda r, a, progress, brief: real(r, a, tmp_path, run, lambda: set(), progress, brief),
+        lambda r, a, progress, brief, evidence: real(r, a, tmp_path, run, lambda: set(), progress, brief),
     )
     return commands._work(box, Namespace(agent=None, number=None), Console(quiet=True))
 
