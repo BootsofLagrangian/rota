@@ -3,6 +3,7 @@
 import time
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled
@@ -12,6 +13,7 @@ from rota.engine.monitor import Monitor
 from rota.engine.replay import pack, unpack
 from rota.providers.builtin import benefits_from_usage
 from rota.providers.demo import providers, seed_history
+from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, event_lines, upcoming
 from rota.ui.next_view import attention
 
@@ -111,7 +113,10 @@ def test_coupon_expiry_survives_the_reading_the_snapshot_and_the_replay_copy():
     assert none.expires_at is None
     state = providers()["codex"].collect()
     state.accounts = [replace(state.accounts[0], benefits=(coupon,))]
-    moved, _pool = unpack(pack([state], NOW), NOW + HOUR)
+    text = pack([state], NOW).replace(
+        f"{datetime.fromtimestamp(NOW + DAY):%m/%d %H:%M}", "01/02 03:04"
+    )  # other zone
+    moved, _pool = unpack(text, NOW + HOUR)
     later = moved[0].accounts[0].benefits[0]
     assert later.expires_at == NOW + DAY + HOUR
     assert f"{datetime.fromtimestamp(NOW + DAY + HOUR):%m/%d %H:%M}" in later.value  # text and time agree
@@ -119,11 +124,15 @@ def test_coupon_expiry_survives_the_reading_the_snapshot_and_the_replay_copy():
 
 def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
     mb = Misbilled("codex", "2", (("#1 one@example.test", 42, NOW),), NOW, True)
-    (row,) = attention({"codex": mb}, {}, NOW, 90)
+    old = Stale("codex", NOW, (SimpleNamespace(role="codex"), SimpleNamespace(role="codex")))
+    (row,) = attention({"codex": mb}, {"codex": old}, 90)
     assert row.plain.strip() == "Codex 42 requests from old sessions billed to #1 → restart them"
     assert "@" not in row.plain
     # The records stay after those sessions are gone: nothing is left to restart.
-    assert attention({"codex": mb}, {}, NOW + 2 * HOUR, 90) == []
+    assert attention({"codex": mb}, {}, 90) == []
+    (row,) = attention({}, {"codex": old}, 90)
+    assert row.plain.strip() == "Codex 2 sessions opened before the switch → restart them"
+    assert attention({}, {"agy": Stale("agy", NOW, old.procs)}, 90) == []
 
 
 async def settle(app, pilot):
@@ -167,6 +176,7 @@ async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path)
         await settle(app, pilot)
         billed = Misbilled("codex", "1", (("#2 two@example.test", 7, time.time()),), time.time(), True)
         app.pulse = Pulse(insights=Insights(misbilled={"codex": billed}))
+        app.stale = {"codex": Stale("codex", time.time(), (SimpleNamespace(role="codex"),))}
         app.arrange()
         await settle(app, pilot)
         text = app.query_one("#next").render().plain

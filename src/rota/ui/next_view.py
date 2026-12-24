@@ -21,7 +21,6 @@ from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 SAME_RESET_S = 120  # windows of one account that reset within this span are one event
 EXPIRES_SOON_S = 48 * 3600
-BILLED_LATELY_S = 30 * 60
 
 
 @dataclass(frozen=True)
@@ -74,33 +73,24 @@ def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
     return sorted(out, key=lambda e: (e.at, e.provider, e.slot))
 
 
-def attention(misbilled: dict, stale: dict, now: float, width: int) -> list[Text]:
-    """Work still going to the login used before a switch: only a restart of those sessions fixes it.
-
-    Billing records outlive the sessions behind them, so they count only while such a session is running or was
-    billed lately."""
-    rows: list[Text] = []
-    for provider in dict.fromkeys([*misbilled, *stale]):
-        row = Text(NAMES.get(provider, provider), style=provider_color(provider))
-        mb = misbilled.get(provider)
-        if (
-            mb is not None
-            and provider not in stale
-            and now - max(t for _, _, t in mb.billed) > BILLED_LATELY_S
-        ):
-            mb = None
-        if mb is not None:
-            total = sum(n for _, n, _ in mb.billed)
-            slots = ", ".join(label.split(" ")[0] for label, _, _ in mb.billed)
-            row.append(f" {total} requests from old sessions billed to {slots}", style=WARN)
-        elif provider == "codex" and provider in stale:  # the others pick up the new login by themselves
-            n = len(stale[provider].procs)
-            row.append(f" {n} session{'s' if n > 1 else ''} opened before the switch", style=WARN)
-        else:
-            continue
-        row.append(" → restart them", style=SOFT)
-        rows.extend(_wrap_alert(row, width))
-    return rows
+def attention(misbilled: dict, stale: dict, width: int) -> list[Text]:
+    """Codex sessions still running on the login used before a switch: only a restart moves them. The other CLIs
+    pick up the new login by themselves. Billing records outlive the sessions behind them, so without a running
+    session there is nothing to act on (account details keep the record)."""
+    old = stale.get("codex")
+    if old is None:
+        return []
+    row = Text(NAMES["codex"], style=provider_color("codex"))
+    mb = misbilled.get("codex")
+    if mb is not None:
+        total = sum(n for _, n, _ in mb.billed)
+        slots = ", ".join(label.split(" ")[0] for label, _, _ in mb.billed)
+        row.append(f" {total} requests from old sessions billed to {slots}", style=WARN)
+    else:
+        n = len(old.procs)
+        row.append(f" {n} session{'s' if n > 1 else ''} opened before the switch", style=WARN)
+    row.append(" → restart them", style=SOFT)
+    return _wrap_alert(row, width)
 
 
 def _when(event: Event, now: float) -> str:
@@ -170,7 +160,6 @@ class NextPanel(Widget):
         rows = attention(
             {p: misbilled[p] for p in providers if misbilled.get(p) is not None},
             {p: app.stale[p] for p in providers if app.stale.get(p) is not None},
-            now,
             width,
         )[: max(0, height - 1)]
         events = upcoming((d for p in providers for d in app.data.get(p, ())), now)
