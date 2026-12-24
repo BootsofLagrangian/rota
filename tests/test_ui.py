@@ -1,3 +1,4 @@
+import sys
 import time
 from dataclasses import replace
 
@@ -1728,3 +1729,52 @@ def test_plan_badge_background_does_not_stretch_to_the_widest_peer():
     line = header_line(peers[1], 100, "full", now, peers=peers)
     painted = [line.plain[s.start : s.end] for s in line.spans if str(s.style) == BADGE_AGY_HIGH]
     assert painted == [" Ultra "]
+
+
+def _agy(gemini, other):
+    from rota.domain.models import Account, ProviderState, Window
+
+    windows = (
+        Window("gemini-weekly", "Gemini weekly", gemini, None, "gemini"),
+        Window("3p-weekly", "Claude/GPT weekly", other, None, "3p"),
+    )
+    account = Account("agy", "1", "one@example.test", "x", True, "ok", time.time(), windows=windows)
+    return ProviderState("agy", "Antigravity", [account])
+
+
+def test_a_hidden_fuller_pool_is_named_on_the_panel(tmp_path):
+    import io
+
+    from rich.console import Console
+
+    from rota.records.history import History
+    from rota.ui.cards import hidden_usage, render_board
+
+    full = _agy(70.4, 0.0)
+    assert hidden_usage(full.accounts, "3p") == "Gemini hidden · 70%"
+    assert hidden_usage(full.accounts, "gemini") == hidden_usage(full.accounts, "all") == ""
+    assert hidden_usage(_agy(10.0, 40.0).accounts, "gemini") == "Claude/GPT hidden · 40%"
+    assert hidden_usage(_agy(0.0, 0.0).accounts, "3p") == ""
+    paper = Console(width=80, record=True, file=io.StringIO())
+    paper.print(render_board([full], History(tmp_path), 80, "3p"))
+    assert "Antigravity  Gemini hidden · 70%" in paper.export_text()
+
+
+def test_legacy_mouse_reports_and_stray_bytes_do_not_end_the_board():
+    from rota.ui.terminal_input import InputDecoder, install
+
+    report = b"\x1b[M\x43\x8a\x30"  # column 106: the bytes of the 2026-12-24 crash
+    decode = InputDecoder().decode
+    assert decode(report) == "" and decode(b"q" + report + b"\x1b[<35;106;16M") == "q\x1b[<35;106;16M"
+    assert decode(report[:4]) == "" and decode(report[4:] + b"k") == "k"  # split between two reads
+    word = "\u4242\u4243".encode()
+    assert decode(word[:2]) + decode(word[2:]) == "\u4242\u4243"
+    assert decode(b"\x8aj") == "j" and decode(b"\x1b[A\x1b") == "\x1b[A\x1b"
+
+    install()
+    if sys.platform == "win32":
+        return
+    from textual.drivers import linux_driver, linux_inline_driver
+
+    for module in (linux_driver, linux_inline_driver):
+        assert module.getincrementaldecoder("utf-8")().decode(report) == ""

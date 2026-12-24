@@ -421,6 +421,19 @@ def request_usage_data(access_token: str) -> dict:
         return json.loads(resp.read().decode())
 
 
+def request_models(access_token: str) -> dict:
+    """The models this login may use, newest first, with their reasoning levels (capabilities.effort)."""
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "anthropic-beta": OAUTH_BETA_HEADER,
+        "anthropic-version": "2023-06-01",
+        "User-Agent": "rota",
+    }
+    req = urllib.request.Request("https://api.anthropic.com/v1/models?limit=100", headers=headers)
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode())
+
+
 def _classify_usage_error(e: Exception) -> tuple[str, float | None]:
     """Map a usage-fetch exception to ``(kind, retry_after_s)``.
 

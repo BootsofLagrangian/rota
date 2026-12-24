@@ -6,7 +6,7 @@ prove the fix. Do not just clear the symptom.
 
 **Start with `rota doctor`** (`--json` for the full findings). It runs the checks in section 2 and says who fixes
 each finding: `rota` (handled automatically), `user` (a person has to act) or `agent` (rota's code needs a change).
-For `agent` findings it offers to hand the work to `claude` or `codex` on a fresh branch in its own worktree
+For `agent` findings it offers to hand the work to `codex`, `claude` or `agy` (`engine/agents.py`) on a fresh branch in its own worktree
 (`~/.cache/rota`), re-runs the tests, lint and identity check itself, and opens a pull request. It never merges.
 When you add a row to section 2, add the matching check to `src/rota/engine/doctor.py` too, so the next person
 gets it automatically.
@@ -52,6 +52,7 @@ Start from the first failure in the log, not the latest. A 429 is often only the
 | An AGY row stays on `lookup failed` (usage error `empty`) after a unified sign-in in agy | The unified sign-in uses another OAuth client. `loadCodeAssist` returns no Code Assist project for it unless the request carries `X-Aicode-Account-Track` (the login's `auth_method`), so there is no quota to ask for | `<store>/agy/usage/<slot>.json` (`"error": "empty"`); `agy -p /quota` still prints quota | `agy_rpc` sends the header. If it breaks again, capture `agy -p /quota` through a local proxy (`mitmdump`, `HTTPS_PROXY`, `SSL_CERT_FILE`) on a copy of the login in a temporary `--gemini_dir`, then delete the capture |
 | A Codex row says `login expired` or `sign in again` on one machine while the same account works on another | Its saved login was copied from the other machine. Codex refresh tokens are single use, so the first renewal on either side kills the other copy | `last_refresh` in each machine's `auth.json` (never print the tokens) | `codex login` on the machine where it fails, then `rota add codex`. Never copy a Codex login between machines |
 | Codex still uses the old account after a switch | The `codex app-server` daemon keeps the login it started with | Details pane: "processes started before the switch" | Aftercare restarts only the daemon registered in `daemon.pid`. Never start a daemon that is not running |
+| The board dies with `UnicodeDecodeError … in _run_input_thread` | The terminal sent a legacy X10 mouse report (`ESC [ M` + 3 raw bytes) and Textual decodes input as strict UTF-8 | the byte and its position in the traceback: position 3–5 is the report | `ui/terminal_input.py` drops such bytes (2026-12-24, Textual 8.2.8) |
 | Pulse dollar amounts look off for a new model | The API price table is old or was never fetched; Pulse no longer shows its age | `rota doctor` (`prices-stale`), `rota prices` | `rota prices update` (the only network fetch, so rota never runs it by itself) |
 
 If none of these match, collect the facts in section 3 and write a new row here once you find the cause.

@@ -95,8 +95,8 @@ def parser():
     )
     doctor.add_argument("--json", action="store_true", help="print the findings as JSON and do nothing else")
     doctor.add_argument("--no-fix", action="store_true", help="report only; never start an agent")
-    doctor.add_argument("--yes", action="store_true", help="start the agent without asking")
-    doctor.add_argument("--agent", choices=["claude", "codex"], help="which coding agent fixes code problems")
+    doctor.add_argument("--yes", action="store_true", help="start the default agent without asking")
+    _agent_flags(doctor)
     report = sub.add_parser(
         "report", parents=[common], help="leave a note in the inbox: a suspicion or a wish"
     )
@@ -115,7 +115,8 @@ def parser():
         "work", parents=[common], help="let an agent take one open note and open a pull request, or ask"
     )
     notes_work.add_argument("number", type=int, nargs="?", help="default: the oldest open note")
-    notes_work.add_argument("--agent", choices=["claude", "codex"])
+    notes_work.add_argument("--yes", action="store_true", help="start the default agent without asking")
+    _agent_flags(notes_work)
     notes_answer = notes_sub.add_parser("answer", parents=[common], help="answer a note's question")
     notes_close = notes_sub.add_parser("close", parents=[common], help="not a problem: never raise it again")
     for command, count in ((notes_answer, "+"), (notes_close, "*")):
@@ -181,6 +182,20 @@ def parser():
     return p
 
 
+def _agent_flags(command) -> None:
+    """Choosing the agent without the picker."""
+    command.add_argument("--agent", choices=["codex", "claude", "agy"], help="who works; skips the picker")
+    command.add_argument("--model", help="a model id of that agent (default: as set in its CLI)")
+    command.add_argument("--effort", help="reasoning level, e.g. high (default: as set in its CLI)")
+    command.add_argument("-m", "--message", help="something the agent should look at or keep in mind")
+
+
+def _pick_agent(vendors, models, purpose):
+    from .ui.agent_picker import pick
+
+    return pick(vendors, models, purpose)
+
+
 def default_data_dir() -> Path:
     """`$XDG_STATE_HOME/rota`; a directory left by the previous name (auth-monitor) is moved over once."""
     state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
@@ -234,6 +249,9 @@ def main(argv=None):
         p.error(str(exc))
     if args.command == "add" and args.demo:
         p.error("add is unavailable in demo mode")
+    if args.command in {"doctor", "notes"} and not getattr(args, "agent", None):
+        if getattr(args, "model", None) or getattr(args, "effort", None):
+            p.error("--model and --effort need --agent")
     if args.command in {"report", "notes"} and args.demo:
         p.error("notes are unavailable in demo mode")
     if (
@@ -323,9 +341,11 @@ def main(argv=None):
                 return 0
             if args.command in {None, "board"}:
                 from .ui import MonitorApp
+                from .ui.terminal_input import install as install_input
 
                 if getattr(args, "update_prices", False) and not args.demo:
                     commands.refresh_stale_prices(monitor, args.data_dir, console)
+                install_input()
                 MonitorApp(
                     monitor,
                     args.demo,
@@ -342,11 +362,11 @@ def main(argv=None):
                     paper.print(render_board(states, monitor.history, width, policy.pool))
                     return paper.export_text()
 
-                return commands.doctor(monitor, args, console, draw, policy.pool)
+                return commands.doctor(monitor, args, console, draw, policy.pool, _pick_agent)
             elif args.command == "report":
                 return commands.report_note(monitor.history, args, console)
             elif args.command == "notes":
-                return commands.notes(monitor, args, console, policy.pool)
+                return commands.notes(monitor, args, console, policy.pool, _pick_agent)
             elif args.command == "list":
                 states = monitor.refresh()
                 if args.json:

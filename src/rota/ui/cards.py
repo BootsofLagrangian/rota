@@ -102,6 +102,18 @@ def shown(account: Account, pool: str = "all") -> Account:
     return account if len(keep) == len(account.windows) else replace(account, windows=tuple(keep))
 
 
+def hidden_usage(accounts, pool: str) -> str:
+    """ "Gemini hidden · 70%" when the pool filter hides a fuller window than any it shows, else "".
+
+    `p` on the board switches the filter in one key, and a quota that jumps from 70% to 0% then reads as a reset."""
+    windows = [w for a in accounts if a.provider == "agy" and not a.disabled for w in a.windows]
+    kept = {id(w) for a in accounts for w in shown(a, pool).windows}
+    most = max((w.used or 0 for w in windows if id(w) not in kept), default=0)
+    if most < 1 or most <= max((w.used or 0 for w in windows if id(w) in kept), default=0):
+        return ""
+    return f"{'Gemini' if pool == '3p' else 'Claude/GPT'} hidden · {most:.0f}%"
+
+
 def build_card(account, history, now, preloaded=None) -> CardData:
     forecasts, samples, early = [], [], []
     lookup = getattr(history, "early_reset", None)
@@ -632,10 +644,13 @@ def render_board(states, history, width=None, pool="all"):
                 lines.extend(card_lines(data, inner, density, now, peers))
             body = join_lines(lines)
         decision = decide(state, Policy(pool=pool), now, history.last_switch(state.provider))
+        title = Text(f" {state.title} ", style=f"bold {color}")
+        if hidden := hidden_usage(state.accounts, pool):
+            title.append(f" {hidden} ", style=WARN)
         parts.append(
             Panel(
                 body,
-                title=Text(f" {state.title} ", style=f"bold {color}"),
+                title=title,
                 title_align="left",
                 subtitle=Text(decision.reason, style=MUTED),
                 subtitle_align="right",

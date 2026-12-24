@@ -11,7 +11,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Static
 
 from ..domain.rotation import decide
-from .cards import AccountCard, card_height, panel_height, shown
+from .cards import AccountCard, card_height, hidden_usage, panel_height, shown
 from .pulse_view import PulsePanel
 from .text import provider_color
 from .theme import DENSITIES, LINE, MIN_INNER, MUTED, PANEL, PANEL_MAX, PULSE_MIN, WARN
@@ -357,6 +357,9 @@ class BoardLayoutMixin:
                     continue
                 density = densities[pid]
                 panel.density = density
+                full = next((s.accounts for s in self.states if s.provider == pid), [])
+                hidden = hidden_usage(full, self.policy.pool)
+                panel.border_title = f" {state.title} " + (f"· {hidden} (p) " if hidden else "")
                 panel.frame(plan.frame)
                 stretch = spare if i == len(ids) - 1 else 0
                 panel.styles.height = heights[pid] + stretch
