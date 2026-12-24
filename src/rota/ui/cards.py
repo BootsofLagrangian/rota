@@ -301,7 +301,8 @@ def header_line(data: CardData, width, density, now, peers=None):
         line = fit(name, name_width)
         if plan_width:
             line.append("  ")
-            badge = Text(f" {b_text} ", style=b_style) if b_text else Text("")
+            # A span, not the base style: the padding up to the widest peer badge must stay uncoloured.
+            badge = Text().append(f" {b_text} ", style=b_style) if b_text else Text("")
             line.append_text(fit(badge, plan_width))
         if active_width:
             line.append("  ")

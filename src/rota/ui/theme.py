@@ -68,6 +68,10 @@ BADGE_CODEX_LITE = "#a6e3d6 on #165752"  # Codex Edu / Team / Plus / Pro- (deep 
 BADGE_CODEX_HIGH = "#d4fff3 on #1b7862"  # Codex Pro (crisp viridian; 256-idx 194 on 29)
 BADGE_AGY_LITE = "#b8ccf0 on #4a5378"  # AGY Ultra- / Pro / Plus (dusk slate-indigo; 256-idx 153 on 60)
 BADGE_AGY_HIGH = "bold #e3eeff on #295a96"  # AGY Ultra (deep celestial cobalt; 256-idx 195 on 24)
+BADGE_AGY_STARTER = "#b4c0d8 on #33425f"  # AGY Starter, no paid plan (faded slate; 256-idx bg 59)
+BADGE_AGY_SPECIAL = (
+    "bold #efe6ff on #6b46a8"  # AGY Special, quota granted without a plan (violet; 256-idx bg 61)
+)
 BADGE_APEX = "bold #fff0ad on #9e7316"  # $500 Pro+ crown (warm champagne on antique gold; 256-idx 229 on 136)
 BADGE_STD = "#e4e4e4 on #3b3e45"  # Fallback neutral pill (256-idx 254 on 237)
 BADGE_HIGH = BADGE_AGY_HIGH
@@ -101,5 +105,6 @@ def plan_badge(provider: str, plan: str | None) -> tuple[str, str]:
     if provider == "codex":
         return label, BADGE_CODEX_HIGH if label == "Pro" else BADGE_CODEX_LITE
     if provider == "agy":
-        return label, BADGE_AGY_HIGH if label == "Ultra" else BADGE_AGY_LITE
+        styles = {"Ultra": BADGE_AGY_HIGH, "Special": BADGE_AGY_SPECIAL, "Starter": BADGE_AGY_STARTER}
+        return label, styles.get(label, BADGE_AGY_LITE)
     return label, BADGE_STD
