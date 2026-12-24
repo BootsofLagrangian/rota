@@ -42,6 +42,7 @@ class Benefit:
     label: str
     value: str
     source: str = "provider"
+    expires_at: float | None = None  # when (the first of) it is lost, for facts that expire
 
 
 @dataclass(frozen=True)

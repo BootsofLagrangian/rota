@@ -119,7 +119,7 @@ Never a popup.
 - Two facts with different subjects go in two rows. Do not join them in one sentence that implies one causes
   the other.
 
-**Words.** One word, one meaning, everywhere: card header, details pane, info dialog, `rota list`.
+**Words.** One word, one meaning, everywhere: card header, Next, account details, `rota list`.
 
 | Word | Means only |
 |---|---|
@@ -132,5 +132,5 @@ Never a popup.
 | ahead of pace | a window is being used faster than an even spread to its reset |
 | new tokens | input, output and cache writes: everything except cache reads |
 
-Do not show raw codes (`relogin_required`, `http-401`) or internal jargon on the board. Put them in the details
-pane, after the plain sentence.
+Do not show raw codes (`relogin_required`, `http-401`) or internal jargon on the board. Put them in
+account details, after the plain sentence.

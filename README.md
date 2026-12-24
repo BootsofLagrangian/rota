@@ -223,12 +223,13 @@ computed per account and window and never converted into tokens or requests:
 5. `~ ?` when the observation is older than five minutes, the query failed, the reset time is unknown or the
    samples are too few; `> @` when the next reset is expected first.
 
-The details pane lists why a number is missing, how many intervals were used and the last two hours of usage.
+Account details (`i`) say why a number is missing.
 This is a safety-margined hint, not a guarantee or a confidence interval. Rotation does not use it.
 
 ## Pulse panel
 
-Columns cap at 58–72 cells when 38 or more cells remain for the **Pulse** panel; on any terminal size, pressing `u` (or clicking `Pulse` in the toolbar) opens a dedicated full-board Pulse view, while the top bar keeps a live `+$today · $API (×)` value ticker and urgent alert pill.
+Providers sit side by side as long as the cards keep a readable bar. When the rows left under the cards are enough,
+**Next** and **Pulse** share them; on a shorter terminal Pulse takes its own column if 38 or more cells remain. On any terminal size, pressing `u` (or clicking `Pulse` in the toolbar) opens a dedicated full-board Pulse view, while the top bar keeps a live `+$today · $API (×)` value ticker and urgent alert pill.
 
 | Section | Content |
 | --- | --- |
@@ -239,11 +240,20 @@ Columns cap at 58–72 cells when 38 or more cells remain for the **Pulse** pane
 
 When rows run short, sections drop from the bottom of that list; alerts stay and fall back to one line each.
 
-Cards and the details pane gain three more lines:
+## Next panel
+
+What happens next across every account on the board, in time order: resets of windows in use, windows that reach 100%
+before their reset at the recent pace (`~`), and coupon expiries. Windows of one account that reset together share a
+row, and `+3 later` counts what did not fit. Above them, one row per provider whose old sessions still use the login from
+before a switch. Facts about a single account are in its details (`i`).
+
+## Account insights
+
+Account details (`i`) add three lines when they apply:
 
 - **Binding** — which window binds first. From the last week: `weekly window · one full 5h window uses 20% of the weekly window · 0.5 full 5h windows left (0.25/day until the weekly reset)`.
 - **Chain** — how long rotating through every account of a provider lasts at the current EWMA rate, the first 5h reset, and whether there is a blackout gap.
-- **Billing** (Codex) — requests **billed to the previous login after a switch**. Codex loads `auth.json` into memory at start and never re-reads it, so sessions created by `codex` processes or an app-server daemon that predate the switch keep billing the old account. The ledger stores each request's `session_meta.creator_account_id` and compares it with the account ids stored per slot: `196 Codex requests since the switch at 19:17 were billed to #1 …, not the active #2 → restart those CLIs`. Claude Code transcripts carry no account id, so this is Codex-only.
+- **Billing** (Codex) — requests **billed to the previous login after a switch**. Codex loads `auth.json` into memory at start and never re-reads it, so sessions created by `codex` processes or an app-server daemon that predate the switch keep billing the old account. The ledger stores each request's `session_meta.creator_account_id` and compares it with the account ids stored per slot: `196 Codex requests since the switch at 19:17 were billed to #1 …, not the active #2 → restart …`. Claude Code transcripts carry no account id, so this is Codex-only.
 
 ### Switch aftercare
 
@@ -261,8 +271,8 @@ Whatever triggers a switch (board, auto rotation, `rota switch`), the post-switc
 - **Antigravity** applies the new login from its next session; pre-switch processes are counted.
 
 The result is one status line (`Account switched · Codex app-server daemon restarted (was pid 274675) · 2 Codex
-processes started before the switch still hold the previous login until restarted`) plus a `Processes` line in the
-details pane while such processes remain. No toasts. `--no-aftercare` disables it; demo mode and non-Linux hosts
+processes started before the switch still hold the previous login until restarted`) plus a `Processes` line in
+account details, and for Codex a row in Next, while such processes remain. No toasts. `--no-aftercare` disables it; demo mode and non-Linux hosts
 skip it quietly. The board never edits Codex or Claude configuration.
 
 ### How the ledger works, and its limits
@@ -337,7 +347,7 @@ refresh or an account switch. The demo simulates removal without touching real a
 | Item | Behaviour |
 | --- | --- |
 | Claude / Codex / AGY | per-account usage bars, time to reset and local clock per window |
-| Antigravity | the **Gemini 5h and weekly** windows agy's `/usage` shows, plus the Claude/GPT 5h and weekly pools. Claude/GPT appears on the card only when it carries usage or `p` selects it; the details pane always lists everything |
+| Antigravity | the **Gemini 5h and weekly** windows agy's `/usage` shows, plus the Claude/GPT 5h and weekly pools. Claude/GPT appears on the card only when it carries usage or `p` selects it; account details always list everything |
 | Reset coupons | count and first expiry returned by the provider; **read-only**, never spent |
 | Credits | balance, included credits and limit status as returned |
 | Extra usage | used / limit and currency, kept apart from API balances |

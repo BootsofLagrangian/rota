@@ -103,7 +103,7 @@ class History:
     def _note_early_reset(db, account: str, window: str, observed: float, used: float, prev) -> None:
         """A window whose usage fell back before its advertised reset time was reset off-schedule (a provider
         clearing limits after an incident, a reset coupon, a plan change). Keep the event: the card marks the
-        cycle it started and the details pane says when it was due."""
+        cycle it started and account details say when it was due."""
         prev_observed, prev_used, prev_reset = prev
         if not (
             prev_used >= RESET_DROP

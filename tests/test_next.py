@@ -1,0 +1,137 @@
+"""The Next panel and the layout that puts it, and Pulse, under cards laid side by side."""
+
+import time
+from dataclasses import replace
+
+from rota.domain.forecast import Estimate
+from rota.domain.insights import Insights, Misbilled
+from rota.domain.models import Account, Benefit, Window
+from rota.domain.pulse import Pulse
+from rota.engine.monitor import Monitor
+from rota.engine.replay import pack, unpack
+from rota.providers.builtin import benefits_from_usage
+from rota.providers.demo import providers, seed_history
+from rota.ui import AccountCard, CardData, MonitorApp, event_lines, upcoming
+from rota.ui.next_view import attention
+
+NOW = 1_800_000_000.0
+HOUR, DAY = 3600.0, 86400.0
+
+
+def card(slot, *windows, benefits=(), forecasts=None, **kw):
+    a = Account(
+        "codex",
+        slot,
+        f"{slot}@example.test",
+        f"id-{slot}",
+        status="ok",
+        observed_at=NOW,
+        windows=windows,
+        benefits=benefits,
+        **kw,
+    )
+    return CardData(a, forecasts or tuple(Estimate(None, "?") for _ in windows), tuple(() for _ in windows))
+
+
+def test_events_are_in_time_order_across_accounts_and_leave_out_unused_windows():
+    cards = [
+        card(
+            "1",
+            Window("weekly", "Weekly", 40.0, NOW + 2 * DAY),
+            Window("fable", "Fable", 8.0, NOW + 2 * DAY + 30),
+        ),
+        card(
+            "2",
+            Window("fiveHour", "5 hour", 0.0, NOW + HOUR),  # idle: nothing comes back at its reset
+            Window("weekly", "Weekly", 90.0, NOW + 3 * DAY),
+            forecasts=(Estimate(None, "?"), Estimate(120, "Growing")),
+            benefits=(Benefit("Reset coupons", "2 available", expires_at=NOW + DAY),),
+        ),
+        card("3", Window("weekly", "Weekly", 50.0, NOW + HOUR), disabled=True),
+        card("4", benefits=(Benefit("Reset coupons", "0 available", expires_at=NOW + HOUR),)),
+        card("5", Window("weekly", "Weekly", 50.0, NOW - 1)),
+    ]
+    assert [(e.slot, e.what, e.urgent, e.rough) for e in upcoming(cards, NOW)] == [
+        ("2", "Weekly at 100%", True, True),
+        ("2", "first of 2 coupons expires", True, False),
+        ("1", "Weekly, Fable reset", False, False),
+        ("2", "Weekly resets", False, False),
+    ]
+
+
+def test_a_window_that_resets_before_it_fills_is_only_a_reset():
+    data = card("1", Window("weekly", "Weekly", 90.0, NOW + HOUR), forecasts=(Estimate(120, "Growing"),))
+    assert [e.what for e in upcoming([data], NOW)] == ["Weekly resets"]
+
+
+def test_event_rows_fit_every_width_and_say_what_is_left_out():
+    cards = [card(str(i), Window("weekly", "Weekly", 10.0 + i, NOW + i * DAY)) for i in range(1, 9)]
+    events = upcoming(cards, NOW)
+    for width in (24, 40, 64, 120, 230):
+        lines = event_lines(events, width, 4, NOW)
+        assert len(lines) <= 4 and all(line.cell_len == width for line in lines), width
+    narrow = "\n".join(line.plain for line in event_lines(events, 64, 4, NOW))
+    assert "+5 later" in narrow and "#3" in narrow and "#4" not in narrow
+    wide = "\n".join(line.plain for line in event_lines(events, 230, 4, NOW))
+    assert "later" not in wide and all(f"#{i} " in wide for i in range(1, 9))
+    assert "Nothing resets" in event_lines([], 40, 4, NOW)[0].plain
+
+
+def test_coupon_expiry_survives_the_reading_the_snapshot_and_the_replay_copy():
+    (coupon,) = benefits_from_usage({"resetCredits": {"available": 1, "earliestExpiresAt": NOW + DAY}})
+    assert coupon.expires_at == NOW + DAY
+    (none,) = benefits_from_usage({"resetCredits": {"available": 1}})
+    assert none.expires_at is None
+    state = providers()["codex"].collect()
+    state.accounts = [replace(state.accounts[0], benefits=(coupon,))]
+    moved, _pool = unpack(pack([state], NOW), NOW + HOUR)
+    assert moved[0].accounts[0].benefits[0].expires_at == NOW + DAY + HOUR
+
+
+def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
+    mb = Misbilled("codex", "2", (("#1 one@example.test", 42, NOW),), NOW, True)
+    (row,) = attention({"codex": mb}, {}, 90)
+    assert row.plain.strip() == "Codex 42 requests from old sessions billed to #1 → restart them"
+    assert "@" not in row.plain
+
+
+async def settle(app, pilot):
+    await pilot.pause()
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+async def test_wide_board_puts_every_provider_side_by_side_with_next_and_pulse_below(tmp_path):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(238, 50)) as pilot:
+        await settle(app, pilot)
+        assert app.plan.columns == (("claude",), ("codex",), ("agy",))
+        assert app.plan.density == "full" and app.plan.pulse_below and not app.plan.pulse
+        below, board = app.query_one("#below"), app.query_one("#board")
+        assert below.region.y == board.region.bottom  # directly under the cards, no gap between
+        assert app.query_one("#next").size.width and app.query_one("#pulse-below").display
+
+        # A short terminal gives its rows to the cards.
+        await pilot.resize_terminal(80, 20)
+        await settle(app, pilot)
+        assert not app.query_one("#below").display and len(app.query(AccountCard)) == 10
+
+
+async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(120, 60)) as pilot:
+        await settle(app, pilot)
+        billed = Misbilled("codex", "1", (("#2 two@example.test", 7, time.time()),), time.time(), True)
+        app.pulse = Pulse(insights=Insights(misbilled={"codex": billed}))
+        app.arrange()
+        await settle(app, pilot)
+        text = app.query_one("#next").render().plain
+        assert "7 requests from old sessions billed to #2" in text and "example.test" not in text
+        assert "resets" in text
+        await pilot.click("#filter-claude")  # a filter shows only that provider's events
+        await settle(app, pilot)
+        text = app.query_one("#next").render().plain
+        assert "Codex" not in text and "Claude #" in text

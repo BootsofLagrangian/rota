@@ -225,7 +225,7 @@ def card_height(account, density, inner=80):
         return 1 + (math.ceil(n / 2) if dense_pairs(inner) else n)
     if density == "compact":
         return 1 + max(1, n)
-    rows = len(card_benefits(account))  # plan/coverage facts live in the details pane
+    rows = len(card_benefits(account))  # plan/coverage facts live in account details
     return 1 + max(1, n) + rows  # roomy and full: one row per coupon / credit fact
 
 
@@ -477,7 +477,7 @@ def dense_chunk(data: CardData, index, width, now, columns=None):
 def micro_lines(data: CardData, width, now, peers=None) -> list[Text]:
     """One line per account when the terminal is tiny: marker, slot, name, then `5h 92% 7d 71%` with the
     usage colours and the !/x status marks doing the work the bars do elsewhere. Active is the filled marker, stale the
-    dotted one, API keys the diamond; the plan badge and countdowns live in the details pane."""
+    dotted one, API keys the diamond; the plan badge and countdowns live in account details."""
     a, color = data.account, data.color
     fresh = a.fresh(now)
     marker = "●" if a.active else "◇" if a.api_key else "◌" if not fresh else "○"

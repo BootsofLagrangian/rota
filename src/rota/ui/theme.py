@@ -57,6 +57,8 @@ MIN_INNER = {"full": 66, "roomy": 44, "compact": 44, "dense": 24, "micro": 16}
 MICRO_NAME = 12  # longest account name on a one-line micro card
 PANEL_MAX = 72  # beyond this a panel column only stretches whitespace; the surplus becomes the Pulse column
 PULSE_MIN = 38
+COMFORT_INNER = 54  # a card this wide shows every column with a bar of ten cells or more
+BELOW_PULSE_WIDTH = 110  # from this width Next and Pulse fit side by side under the cards
 BLOCKS = "▁▂▃▄▅▆▇█"
 
 

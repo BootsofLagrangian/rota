@@ -77,4 +77,7 @@ def _moved(a: Account, shift: float) -> Account:
     windows = tuple(
         w if w.resets_at is None else replace(w, resets_at=w.resets_at + shift) for w in a.windows
     )
-    return replace(a, windows=windows, **times)
+    benefits = tuple(
+        b if b.expires_at is None else replace(b, expires_at=b.expires_at + shift) for b in a.benefits
+    )
+    return replace(a, windows=windows, benefits=benefits, **times)

@@ -39,8 +39,10 @@ from .dialogs import (
     _toolbar_button,
 )
 from .layout import BoardLayoutMixin, Plan, ProviderPanel
+from .next_view import NextPanel
 from .panes import BoardPanesMixin
-from .theme import ACCENT, BG, FG, LINE, MUTED, OK, PANEL, RAISED, TRACK
+from .pulse_view import PulsePanel
+from .theme import ACCENT, BG, FG, MUTED, OK, PANEL, RAISED
 
 
 class BoardScreen(_CopyScreenMixin, Screen):
@@ -68,8 +70,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
     #board {{ height: auto; padding: 0 1; overflow-y: auto; scrollbar-size-vertical: 1; }}
     #board .column {{ width: 1fr; height: auto; margin-right: 1; }}
     #board .column.-last {{ margin-right: 0; }}
-    #details {{ display: none; height: 6; margin: 0 1; padding: 0 1; border: round {LINE};
-               border-title-color: {MUTED}; border-subtitle-color: {TRACK}; }}
+    #below {{ display: none; margin: 0 1; }}
+    #below NextPanel {{ width: 1fr; height: 100%; }}
+    #below PulsePanel {{ width: 1fr; height: 100%; margin-left: 1; }}
     #status {{ height: 1; padding: 0 1; color: {MUTED}; }}
     Toast {{ width: auto; max-width: 64; padding: 0 2; margin-top: 0; background: {RAISED}; color: {FG};
              border-left: outer {OK}; }}
@@ -158,7 +161,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             yield _toolbar_button("auto OFF", id="auto")
             yield _toolbar_button("AGY pool ALL", id="pool")
         yield Horizontal(id="board")
-        yield Static(id="details")
+        with Horizontal(id="below"):
+            yield NextPanel(id="next")
+            yield PulsePanel(id="pulse-below")
         yield Static(id="status")
         yield Footer()
 
@@ -199,7 +204,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             card.refresh()
         self.update_top()
         self.update_status()
-        self.update_details()
+        self.update_below()
 
     def copy_and_announce(self, text: str) -> None:
         if not text:
@@ -372,10 +377,10 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         if self.pulse_panel is not None:
             self.pulse_panel.refresh()
         self.update_top()
-        self.update_details()  # Binding / Chain / my-rhythm lines come from the insights
+        self.arrange()  # the row under the cards is as tall as its content
 
     async def scan_processes(self, now):
-        """Processes that predate each provider's last switch; shown in the details pane, never as a toast."""
+        """Processes that predate each provider's last switch; shown in Next and in account details, never as a toast."""
         providers = [s.provider for s in self.states]
         try:
             switches, stale = await asyncio.to_thread(self.monitor.stale_holders, providers)
@@ -385,7 +390,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             self.stale = {}
 
     # Layout (visible_states … apply_styles) lives in BoardLayoutMixin (layout.py); the selection highlight,
-    # top line, status line and details pane live in BoardPanesMixin (panes.py).
+    # top line, status line and the row under the cards live in BoardPanesMixin (panes.py).
 
     # ── selection ──
     def visual_provider_order(self) -> list[str]:
@@ -403,7 +408,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.selected_key = key
         self._last_selected_by_provider[self.cards[key].data.account.provider] = key
         self.update_selection()
-        self.update_details()
+        self.update_below()
         self.update_status()
         self.cards[key].scroll_visible()
 
@@ -545,7 +550,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             self.build_data()
         self.run_worker(self.refresh_pulse(), exclusive=True, group="pulse")
         self.arrange()
-        self.update_details()
+        self.update_below()
 
     def action_auto(self):
         self.auto = not self.auto
@@ -603,7 +608,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
                 preloaded = samples_map(now) if samples_map is not None else None
                 full_card = build_card(account, self.monitor.history, now, preloaded=preloaded)
                 self._full_data[account.key] = full_card
-            self.push_screen(AccountInfoDialog(account, full_card, pulse=self.pulse))
+            self.push_screen(
+                AccountInfoDialog(account, full_card, pulse=self.pulse, notes=self.account_notes(account))
+            )
 
     @work
     async def action_credit_cap(self, from_modal: bool = False):

@@ -16,11 +16,19 @@ from textual.widgets import Button, Input, Static
 
 from ..domain import credits as codex_credits
 from ..domain import plans as codex_plans
-from ..domain.models import Account
+from ..domain.models import Account, is_short_key, is_weekly_key
 from .benefits import INTERNAL_META_LABELS, append_codex_credit_guide
 from .cards import _inactive_ultra_five_hour, current_forecast, early_mark, idle_window_clock, reset_clock
 from .clipboard import clean_selected_text
-from .text import countdown, forecast_text, provider_color, status_label, window_trend_text
+from .text import (
+    countdown,
+    forecast_text,
+    pace,
+    provider_color,
+    rhythm_mark,
+    status_label,
+    window_trend_text,
+)
 from .theme import (
     ACCENT,
     BENEFIT_LABEL,
@@ -150,11 +158,12 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
         Binding("c", "edit_cap", "Cap", show=False),
     ]
 
-    def __init__(self, account, data=None, pulse=None):
+    def __init__(self, account, data=None, pulse=None, notes=()):
         super().__init__()
         self.account = account
         self.data = data
         self._pulse = pulse
+        self.notes = list(notes)
 
     def body_text(self):
         a = self.account
@@ -224,6 +233,17 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
             reset = f" · resets {reset_clock(window.resets_at)}" if window.resets_at else ""
             idle_note = " (idle · starts on use)" if idle_window_clock(a, window, now) else ""
             body.append(f"{window.label}: {used}{reset}{idle_note}\n", style=SOFT)
+            frac = pace(a, window, now)
+            if frac is not None and window.used is not None:
+                gap = window.used - frac * 100
+                body.append(
+                    f"  pace {frac * 100:.0f}% ({round(gap) or 0:+d} points",
+                    style=WARN if gap > 10 else MUTED,
+                )
+                mine = rhythm_mark(a, window, now, self.data.rhythm) if self.data is not None else None
+                if mine is not None and abs(mine - frac) >= 0.03:
+                    body.append(f" · your rhythm {mine * 100:.0f}%", style=MUTED)
+                body.append(")\n", style=WARN if gap > 10 else MUTED)
             if self.data is not None:
                 result = current_forecast(self.data, index, now)
                 body.append("  ")
@@ -245,6 +265,21 @@ class AccountInfoDialog(_CopyScreenMixin, ModalScreen):
                         f" · was {event[2]:.0f}% used · historical observation\n",
                         style=MUTED,
                     )
+        weekly_only = any(is_weekly_key(w.key) for w in a.windows) and not any(
+            is_short_key(w.key) for w in a.windows
+        )
+        if weekly_only and a.plan == "Ultra":
+            body.append(
+                "5 hour: no 5-hour window reported · not capped on Ultra (weekly limits govern)\n",
+                style=MUTED,
+            )
+        elif weekly_only:
+            body.append("5 hour: no 5-hour window reported · weekly limits shown\n", style=MUTED)
+        if self.notes:
+            body.append("\nLogin and rotation\n", style="bold")
+            for note in self.notes:
+                body.append_text(note)
+                body.append("\n")
 
         ins = getattr(pulse, "insights", None)
         b_ins = ins.bindings.get(a.key) if ins is not None else None

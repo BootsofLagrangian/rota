@@ -81,8 +81,8 @@ class PulsePanel(Widget):
                   border-title-color: {PULSE_GOLD}; border-title-style: bold; border-subtitle-color: {MUTED}; }}
     """
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         self.border_title = " Pulse "
 
     def render(self):
@@ -97,15 +97,20 @@ class PulsePanel(Widget):
         height = max(3, self.content_size.height or 20)
         if data is None:
             return Text("Collecting…", style=MUTED)
+        return join_lines(self.body_lines(data, width, height))
+
+    @staticmethod
+    def body_lines(data, width: int, height: int) -> list[Text]:
+        """The panel's rows for this size: two columns when both halves stay readable, else one."""
         now = time.time()
-        if full_view and width >= 88 and height >= 10:
+        if width >= 88 and height >= 10:
             left_w = max(44, (width - 3) * 56 // 100)
             right_w = max(34, width - left_w - 3)
             compact_left = left_w < 48 or height < 14
             left_lines = _stack_pulse_blocks(
                 [
-                    ("now", self._now_variants(data, left_w, now)),
-                    ("money", self._money_variants(data, left_w, compact_left)),
+                    ("now", PulsePanel._now_variants(data, left_w, now)),
+                    ("money", PulsePanel._money_variants(data, left_w, compact_left)),
                 ],
                 data,
                 left_w,
@@ -114,7 +119,7 @@ class PulsePanel(Widget):
             right_lines = _stack_pulse_blocks(
                 [
                     ("days", None),
-                    ("rhythm", [self.section_rhythm(data, right_w)]),
+                    ("rhythm", [PulsePanel.section_rhythm(data, right_w)]),
                 ],
                 data,
                 right_w,
@@ -127,20 +132,19 @@ class PulsePanel(Widget):
                 l_part = fit(left_lines[idx] if idx < len(left_lines) else Text(""), left_w)
                 r_part = fit(right_lines[idx] if idx < len(right_lines) else Text(""), right_w)
                 combined.append(l_part + sep + r_part)
-            return join_lines(combined)
+            return combined
         compact = width < 48 or height < 14
-        lines = _stack_pulse_blocks(
+        return _stack_pulse_blocks(
             [
-                ("now", self._now_variants(data, width, now)),
-                ("money", self._money_variants(data, width, compact)),
+                ("now", PulsePanel._now_variants(data, width, now)),
+                ("money", PulsePanel._money_variants(data, width, compact)),
                 ("days", None),
-                ("rhythm", [self.section_rhythm(data, width)]),
+                ("rhythm", [PulsePanel.section_rhythm(data, width)]),
             ],
             data,
             width,
             height,
         )
-        return join_lines(lines)
 
     @staticmethod
     def _now_variants(data, width, now):
