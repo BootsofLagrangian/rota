@@ -495,7 +495,7 @@ def test_a_failed_drawing_costs_neither_the_repair_nor_its_notes(tmp_path):
         Report(), "claude", tmp_path, NoDrawing(), lambda: set(), lambda m: None, brief="x", evidence="{}"
     )
     assert result.ok and result.pr_url and "could not be drawn" in result.proof
-    assert "Not checked" in result.notes[0].body
+    assert result.notes == [] and "Not checked" in result.log[-1]
 
 
 @pytest.mark.parametrize(
@@ -509,8 +509,7 @@ def test_a_failed_drawing_costs_neither_the_repair_nor_its_notes(tmp_path):
     ],
 )
 def test_nothing_private_is_copied_into_the_repository(tmp_path, line, pushed):
-    brief = """Seen by the user: the user joined a programme for scientists in October
-the user joined a programme for scientists in October
+    brief = """**Seen:** The plan looks odd. the user joined a programme for scientists in October.
 
 ```
 the quoted legend line may be repeated in code
@@ -529,6 +528,16 @@ the quoted legend line may be repeated in code
     run, copy = Copying(), '{"label": "aaaaaaa7@example.test"}'
     result = doctor_fix.fix(Report(), "claude", tmp_path, run, lambda: set(), lambda m: None, brief, copy)
     assert result.ok is pushed and any(c[:2] == ["git", "push"] for c in run.calls) is pushed
+
+
+def test_saved_credentials_of_any_shape_count_as_identities(tmp_path, monkeypatch):
+    monkeypatch.setattr("rota.system.datadir.cc_root", lambda: tmp_path)
+    monkeypatch.setattr("rota.system.datadir.agy_root", lambda: tmp_path / "none")
+    saved = {
+        "tokens": {"refresh_token": "opaque.4242/4242+4242424242", "expires": "2026-12-24T00:00:00.000Z"}
+    }
+    (tmp_path / "account-1.json").write_text(json.dumps(saved))
+    assert doctor_fix._identities() == {"opaque.4242/4242+4242424242"}
 
 
 def test_replay_does_not_move_the_old_state_directory(tmp_path, monkeypatch, capsys):

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .doctor import Report, sanitize
@@ -131,7 +131,7 @@ Do this:
 
 
 def _identities() -> set[str]:
-    """This machine's account emails and the cached Claude client id: none may appear in the diff."""
+    """This machine's account emails, saved credentials and the cached Claude client id: none may appear in the diff."""
     from ..system.datadir import agy_root, cc_root
 
     found: set[str] = set()
@@ -144,6 +144,9 @@ def _identities() -> set[str]:
             except OSError:
                 continue
             found.update(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text))
+            found.update(
+                re.findall(r'"[^"]*(?:token|secret|api_?key)[^"]*"\s*:\s*"([^"\s]{20,})"', text, re.I)
+            )
             if f.name == "claude-client.json":
                 try:
                     cid = json.loads(text).get("last_client_id")
@@ -235,7 +238,9 @@ def _real(work: Path, note: Note, boards: list[str], runner) -> bool:
 def _copied(public: str, brief: str, evidence: str, boards: list[str]) -> bool:
     """Does what would be published repeat the private note or the user's board? Code the note quotes may."""
     prose = re.sub(r"```.*?```|<!--.*?-->", "", brief, flags=re.S)
-    private = [x for x in map(str.strip, prose.splitlines()) if len(x) >= 40]
+    prose = re.sub(r"\*\*[^*\n]*\*\*|^\s*(?:[-*>#]+|Comment:)\s*", "", prose, flags=re.M)  # labels and markup
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", prose)
+    private = [x.strip(" .!?") for x in sentences if len(x.strip()) >= 30]
     rows = [x.strip() for b in boards for x in b.splitlines() if x.startswith("│")]
     private += [x for x in rows if len(x) >= 30 and re.search(r"\d", x)]
     private += re.findall(r'"label": "([^"]{8,})"', evidence)
@@ -332,13 +337,10 @@ def _fix_in(
         result.proof = compare(before, draw(work, evidence, runner))
     boards = list(before.values())
     for note in notes:
-        # Without a drawing there is nothing to hold a note against: keep it and say so.
         if _real(work, note, boards, runner):
             result.notes.append(note)
         elif evidence and len(before) < len(DRAW_WIDTHS):
-            result.notes.append(
-                replace(note, body=note.body + "\n\n(Not checked: the board could not be drawn.)")
-            )
+            result.log.append(f"Not checked, so not filed: {note.title} (the board could not be drawn)")
         else:
             result.log.append(f"Not a note: {note.title} (its proof is not in the code or on the board)")
     return result

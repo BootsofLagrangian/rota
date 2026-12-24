@@ -14,7 +14,7 @@ gets it automatically.
 **Not sure it is a fault?** Leave a note instead of a fix: `rota report "…"`. Notes are issues in the user's
 private repository (`rota notes setup`), so finding and repairing stay separate. Look at `rota notes` before you
 start: the symptom may already be explained ("not a problem") or taken. `rota doctor` leaves notes by itself for
-what its agent finds odd (`engine/doctor_look.py`), but only with proof quoted from the real board and after a second
+what its agent finds odd (`engine/doctor_look.py`), but only with proof quoted from the real board, its readings or rota's log, and after a second
 agent failed to refute it. Hold your own notes to that: development work only, seen on the real thing, quoted.
 False alarm that was by design? Add a line to `BY_DESIGN` there. Judge display changes on a masked copy of the real
 board, before and after: `rota list --replay FILE --width 80` (`engine/replay.py`). Agents misread spacing beside bar
