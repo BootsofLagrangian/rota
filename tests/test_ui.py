@@ -1508,6 +1508,8 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
         BAD,
         BADGE_AGY_HIGH,
         BADGE_AGY_LITE,
+        BADGE_AGY_SPECIAL,
+        BADGE_AGY_STARTER,
         BADGE_APEX,
         BADGE_CLAUDE_HIGH,
         BADGE_CLAUDE_LITE,
@@ -1531,11 +1533,13 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
     assert plan_badge("codex", "Edu") == ("Edu", BADGE_CODEX_LITE)
     assert plan_badge("agy", "Ultra") == ("Ultra", BADGE_AGY_HIGH)
     assert plan_badge("agy", "Ultra Lite") == ("Ultra-", BADGE_AGY_LITE)
+    assert plan_badge("agy", "Special") == ("Special", BADGE_AGY_SPECIAL)
+    assert plan_badge("agy", "Starter") == ("Starter", BADGE_AGY_STARTER)
     assert plan_badge("claude", "Ultra") == ("Ultra", BADGE_CLAUDE_HIGH)
     assert plan_badge("claude", "Max") == ("Max", BADGE_CLAUDE_LITE)
     assert plan_badge("claude", "Pro") == ("Pro", BADGE_CLAUDE_LITE)
 
-    # All 7 family/crown badge tokens must map to 7 distinct 8-bit pill backgrounds strictly `!= PANEL`!
+    # All 9 family/crown badge tokens must map to 9 distinct 8-bit pill backgrounds strictly `!= PANEL`!
     panel_8bit = Style.parse(f"on {PANEL}").bgcolor.downgrade(ColorSystem.EIGHT_BIT).number
     all_badge_tokens = (
         BADGE_CLAUDE_LITE,
@@ -1544,11 +1548,13 @@ def test_compact_tier_badges_preserve_alignment_and_distinct_styles():
         BADGE_CODEX_HIGH,
         BADGE_AGY_LITE,
         BADGE_AGY_HIGH,
+        BADGE_AGY_SPECIAL,
+        BADGE_AGY_STARTER,
         BADGE_APEX,
     )
     bg_8bit = [Style.parse(st).bgcolor.downgrade(ColorSystem.EIGHT_BIT).number for st in all_badge_tokens]
     assert all(idx != panel_8bit for idx in bg_8bit)
-    assert len(set(bg_8bit)) == 7
+    assert len(set(bg_8bit)) == 9
 
     # CVD-safe redundant bar glyph textures (<70% `━`, 70–89% `═`, ≥90% `▓` + underlined `%`)
     assert "━" in bar(42, 12).plain and "═" not in bar(42, 12).plain
@@ -1708,3 +1714,17 @@ def test_payoff_line_never_shows_a_negative_amount():
     )
     assert line(500.0, 1_100.0) == "Plans pay off after $600 more · ~10.9 days at this pace"
     assert line(0.0, 1_100.0) is None and line(500.0, 0.0) is None
+
+
+def test_plan_badge_background_does_not_stretch_to_the_widest_peer():
+    from rota.domain.models import Account
+    from rota.ui import BADGE_AGY_HIGH, CardData, header_line
+
+    now = 1_800_000_000.0
+    peers = [
+        CardData(Account("agy", slot, slot, f"{slot}@example.test", plan=plan, observed_at=now), (), ())
+        for slot, plan in (("1", "Special"), ("2", "Ultra"))
+    ]
+    line = header_line(peers[1], 100, "full", now, peers=peers)
+    painted = [line.plain[s.start : s.end] for s in line.spans if str(s.style) == BADGE_AGY_HIGH]
+    assert painted == [" Ultra "]

@@ -615,3 +615,20 @@ def test_quota_and_plan_lookups_carry_the_track(backend, monkeypatch):
     provider.insight("1", time.time(), force=True)
     assert tracks and all(t == "consumer" for _, t in tracks)
     assert {"loadCodeAssist", "retrieveUserQuotaSummary", "fetchAvailableModels"} <= {p for p, _ in tracks}
+
+
+@pytest.mark.parametrize(
+    ("tier_id", "override", "plan"),
+    [
+        ("free-tier", True, "Special"),
+        ("free-tier", False, "Starter"),
+        ("free-tier", None, "Starter"),
+        ("g1-ultra-tier", True, "Ultra"),  # a real subscription wins over the override
+    ],
+)
+def test_free_tier_with_granted_quota_is_told_apart(tier_id, override, plan):
+    info = {"paidTier": {"id": tier_id, "name": "Antigravity Starter Quota"}}
+    if override is not None:
+        info["hasConsumerEntitlementOverride"] = override
+    (benefit,) = AgyProvider._describe(info)
+    assert benefit.value.split(" (")[0] == plan

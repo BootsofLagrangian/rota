@@ -10,6 +10,7 @@
      - **Codex**: Viridian / Teal (`#4fd1b5`)
      - **Antigravity**: Celestial Cobalt (`#7fb3ff`)
    - Plan badges (`Edu`, `Pro`, `Max`, `Ultra`, `Ultra-`) use **lightness/saturation steps of their own provider's hue** (`BADGE_<FAMILY>_LITE` vs `BADGE_<FAMILY>_HIGH`) rather than dead monochrome grey pills or cross-cutting rainbow colors.
+   - Antigravity logins without a subscription step outside the paid scale: `Starter` is a faded slate (`BADGE_AGY_STARTER`), `Special` (quota granted by Google) a violet (`BADGE_AGY_SPECIAL`).
    - Only outlier `$500/month` (`Pro+`) receives the cross-family **Antique Crown Gold** (`BADGE_APEX = "bold #fff0ad on #9e7316"`).
 
 2. **Orthogonal Identity vs. Status Channels + Color-Vision Deficiency (CVD) Redundancy**

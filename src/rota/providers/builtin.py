@@ -637,7 +637,15 @@ class AgyProvider:
             badge = GOOGLE_TIERS.get(tier_id) or str(paid.get("name") or "").replace(
                 "Google AI ", ""
             ).replace("Google One ", "")
-            parts.append(f"{badge} ({tier_id})" if tier_id else badge)
+            note = tier_id
+            if tier_id == "free-tier":
+                # No subscription. Accounts Google granted quota to directly (seen 2026-12-24 on one in its
+                # free top-tier programme for scientists) also carry hasConsumerEntitlementOverride. The
+                # reply does not say how much was granted, so the badge claims no paid tier.
+                granted = info.get("hasConsumerEntitlementOverride") is True
+                badge = "Special" if granted else "Starter"
+                note = "free-tier, quota granted by Google" if granted else tier_id
+            parts.append(f"{badge} ({note})" if note else badge)
         if isinstance(tier, dict) and (tier.get("name") or tier.get("id")):
             parts.append(f"Code Assist tier: {tier.get('id') or tier.get('name')}")
         if parts:

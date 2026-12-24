@@ -82,6 +82,8 @@ reading price overrides written under the old ones.
 Codex's OAuth tokens identify `$500/month` Pro Max accounts via `chatgpt_plan_type: "promax"` (**Pro+** gold badge
 on cards, `Pro $500` in details) and regular Pro via `pro` (**Pro**, `$200/month` default), while Education accounts
 appear as **Edu** and Antigravity's `$100` Ultra Lite tier appears as **Ultra-** so card headers stay tightly aligned.
+An Antigravity login without a subscription reads **Starter**, or **Special** when Google granted it quota directly
+(`hasConsumerEntitlementOverride`, for example its free programme for scientists).
 Speed-tier catalog flags (`ultrafast`) are available on `sol` models for standard Pro plans and are never used to
 guess subscription prices.
 
