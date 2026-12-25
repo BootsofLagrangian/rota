@@ -401,10 +401,10 @@ class BoardLayoutMixin:
                 panel.styles.height = heights[pid] + stretch
                 decision = decide(state, self.policy, now, self._cached_last_switch(pid))
                 footer = panel_footer(
-                    self.data.get(pid, ()),
+                    [self._full_data[a.key] for a in full if a.key in self._full_data],
                     decision,
                     now,
-                    plan.inner - 2,
+                    plan.inner - 4,  # the border's own padding and the spaces added below
                     reason=density not in {"dense", "micro"} or plan.cols == 1,
                 )
                 panel.border_subtitle = Text(" ") + footer + Text(" ") if footer.plain else ""

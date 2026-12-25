@@ -161,7 +161,7 @@ def test_a_full_window_says_when_the_account_holds_a_coupon():
 
     assert whats(Benefit("Reset coupons", "1 available")) == ["Weekly at 100% ⟲1", "Weekly resets"]
     assert whats(Benefit("Reset coupons", "1 available"), 100.0, None) == ["Weekly resets ⟲1"]
-    assert whats(Benefit("Reset coupons", "3 available", expires_at=NOW - 1))[0] == "Weekly at 100% ⟲2"
+    assert whats(Benefit("Reset coupons", "3 available", expires_at=NOW - 1))[0] == "Weekly at 100% ⟲"
     gone = Benefit("Reset coupons", "1 available", expires_at=NOW - 1)
     assert (
         whats(gone) == whats(Benefit("Reset coupons", "0 available")) == ["Weekly at 100%", "Weekly resets"]
@@ -222,7 +222,7 @@ async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path)
 
 
 def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():
-    weekly = Window("weekly", "Weekly", 0.0, NOW + 2 * DAY)
+    weekly = Window("weekly", "Weekly", 0.0, NOW + 7 * DAY)  # unused since, so its reset time drifts
     short = Window("fiveHour", "5 hour", 0.0, NOW + HOUR)
     event = (NOW - HOUR, NOW + 2 * DAY, 79.3)
     gift = [
@@ -240,6 +240,7 @@ def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():
     assert full.endswith(f" · #1 was 79%, #2 was 17% · {stay.reason}")
     assert panel_footer(gift, stay, NOW, 45).plain.endswith(f"{at} · Usage 2%")
     assert panel_footer(gift, stay, NOW, 34).plain.endswith(at)
+    assert panel_footer(gift, stay, NOW, 22).plain == "Early reset detected"
     assert panel_footer(gift, move, NOW, 34).plain == move.reason  # a pending switch matters more
     assert panel_footer(gift, stay, NOW + 26 * HOUR, 90).plain == stay.reason
 
@@ -251,3 +252,24 @@ def test_the_legend_never_parts_a_symbol_from_its_meaning():
         assert " · ".join(lines) == " · ".join(legend_lines(1000))
     assert any("! >=95%" in line for line in legend_lines(80))
     assert "┃ time passed" in " · ".join(legend_lines(80))
+
+
+async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(tmp_path):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        now = time.time()
+        for data in app._full_data.values():
+            if data.account.provider == "agy":
+                data.early = tuple((now - HOUR, now + DAY, 60.0) for _ in data.account.windows)
+        app.data["agy"] = [replace(d, early=()) for d in app.data["agy"]]
+        app.apply_styles(app.plan, app.visible_states())
+        for size in ((80, 24), (140, 40), (238, 50)):
+            await pilot.resize_terminal(*size)
+            await pilot.pause(0.2)
+            rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
+            said = [r for r in rows if "Early reset detected" in r]
+            assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size

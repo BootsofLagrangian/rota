@@ -159,7 +159,7 @@ def early_mark(window, event, now):
 
 
 def early_reset_news(cards, now) -> tuple[str, str]:
-    """("Early reset detected 08:53", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows
+    """(" 08:53", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows
     emptied before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
     coupon and a plan change look the same, so no cause is named."""
     seen, was = 0.0, {}
@@ -168,8 +168,8 @@ def early_reset_news(cards, now) -> tuple[str, str]:
         if a.disabled:
             continue
         for w, event in zip(a.windows, data.early):
-            event = None if is_short_key(w.key) else early_mark(w, event, now)
-            if event and 0 <= now - event[0] <= RESET_NEWS_S:
+            # By age alone: an unused window's reset time drifts, which would end its cycle within minutes.
+            if event and not is_short_key(w.key) and 0 <= now - event[0] <= RESET_NEWS_S:
                 seen = max(seen, event[0])
                 was[a.slot] = max(was.get(a.slot, 0), event[2])
     if not was:
@@ -177,22 +177,29 @@ def early_reset_news(cards, now) -> tuple[str, str]:
     at = datetime.fromtimestamp(seen)
     clock = f"{at:%H:%M}" if at.date() == datetime.fromtimestamp(now).date() else f"{at:%m/%d %H:%M}"
     used = ", ".join(f"#{slot} was {_int_pct(v)}%" for slot, v in was.items())
-    return f"Early reset detected {clock}", used
+    return f" {clock}", used
 
 
 def panel_footer(cards, decision, now, width, reason=True) -> Text:
-    """The line on a panel's lower border: early reset news for a day, then the rotation state. Too narrow for
+    """The line on a panel's lower border (`cards` unfiltered, so that a hidden pool's reset still counts): early reset news for a day, then the rotation state. Too narrow for
     both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
-    news, used = early_reset_news(cards, now)
+    clock, used = early_reset_news(cards, now)
+    news = f"Early reset detected{clock}" if clock else ""
     state = decision.reason if reason else ""
     if not news:
         return Text(state, style=MUTED)
-    for parts in ((news, used, state), (news, state), (news, state.split(" · ")[0]), (news,)):
+    for parts in (
+        (news, used, state),
+        (news, state),
+        (news, state.split(" · ")[0]),
+        (news,),
+        (news[: -len(clock)],),
+    ):
         parts = [p for p in parts if p]
         if len(" · ".join(parts)) <= width:
             if decision.target and state and state not in parts:
                 break
-            line = Text(news, style=OK)
+            line = Text(parts[0], style=OK)
             line.append("".join(f" · {p}" for p in parts[1:]), style=MUTED)
             return line
     return Text(state, style=MUTED)
@@ -695,7 +702,7 @@ def render_board(states, history, width=None, pool="all"):
     header.append("   Claude · Codex · Antigravity", style=MUTED)
     parts = [header]
     for state in states:
-        color, peers = provider_color(state.provider), []
+        color, full = provider_color(state.provider), []
         if state.error:
             body = Text(state.error, style=WARN)
         elif not state.accounts:
@@ -703,6 +710,7 @@ def render_board(states, history, width=None, pool="all"):
         else:
             lines = []
             peers = [build_card(shown(a, pool), history, now, preloaded=preloaded) for a in state.accounts]
+            full = [build_card(a, history, now, preloaded=preloaded) for a in state.accounts]
             for i, data in enumerate(peers):
                 if i and density == "full":
                     lines.append(Text(""))
@@ -717,7 +725,7 @@ def render_board(states, history, width=None, pool="all"):
                 body,
                 title=title,
                 title_align="left",
-                subtitle=panel_footer(peers, decision, now, inner - 2),
+                subtitle=panel_footer(full, decision, now, inner - 4),
                 subtitle_align="right",
                 border_style=color,
                 box=box.ROUNDED,

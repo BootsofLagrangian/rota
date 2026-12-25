@@ -37,14 +37,18 @@ class Event:
     rough: bool = False  # an estimate, marked with the board's `~`
 
 
-def _coupons(account, now: float) -> int:
-    """Reset coupons still held. The reading names only the first expiry, so one is taken off once it passes."""
+def _coupon_mark(account, now: float) -> str:
+    """ " ⟲2" while the account holds two reset coupons. The reading names only the first expiry and several may
+    share it, so once that passes the number is unknown until the next reading: " ⟲" alone."""
     for b in account.benefits:
         if b.label == "Reset coupons":
-            count = b.value.split(" ")[0]
-            gone = b.expires_at is not None and b.expires_at <= now
-            return max(0, int(count) - gone) if count.isdigit() else 0
-    return 0
+            count, sign = b.value.split(" ")[0], f" {GLYPH['Reset coupons']}"
+            if not count.isdigit() or int(count) == 0:
+                return ""
+            if b.expires_at is None or b.expires_at > now:
+                return sign + count
+            return sign if int(count) > 1 else ""
+    return ""
 
 
 def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
@@ -59,8 +63,7 @@ def upcoming(cards: Iterable[CardData], now: float) -> list[Event]:
             continue
         resets: list[tuple[float, list[str], float]] = []
         roomy = plan_badge(a.provider, a.plan)[0] in ROOMY_PLANS
-        coupons = _coupons(a, now)
-        mark = f" {GLYPH['Reset coupons']}{coupons}" if coupons else ""
+        mark = _coupon_mark(a, now)
         for i, w in enumerate(a.windows):
             if not w.used or w.resets_at is None or w.resets_at <= now:
                 continue
