@@ -62,6 +62,7 @@ Auto rotation is **off** by default.
 | `r` | Force an immediate refresh across providers (throttled for 20 s against rapid repeats) |
 | `a` | Auto rotation on/off, applied to all providers from the next refresh |
 | `u` | Toggle full-board [Pulse](#pulse-panel) usage and API-equivalent value view on any terminal size |
+| `g` | [Running now](#running-now-panel): tree and graph → tree only → hidden, remembered across runs. Calls keep being counted while it is hidden |
 | `p` | Antigravity pool (Gemini / 3p / all): what rotation looks at and which windows the AGY card shows. Defaults to `gemini` and remembers your last choice; `all` shows Gemini always and Claude/GPT only once they carry usage. When the hidden pool is fuller than what is shown, the panel title says so (`Gemini hidden · 70%`) |
 | `f` | Cycle the filter (All → Claude → Codex → AGY), remembered across runs |
 | `n` | Save the current login or sign in to another account |

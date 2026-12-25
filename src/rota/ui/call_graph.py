@@ -135,8 +135,8 @@ def _slanted(canvas, top, low, down: int, up: int, colors, left: bool) -> None:
         if forward:
             head = min(low[0] + len(low[2]) - 1, max(low[0], head))
         else:  # the arrowheads from both sides stay apart under the top node
-            centre = top[0] + len(top[2]) / 2
-            head = min(head, centre - 2) if left else max(head, centre + 1)
+            centre, end = top[0] + len(top[2]) / 2, top[0] + len(top[2]) - 1
+            head = max(top[0], min(head, centre - 2)) if left else max(min(head, end), centre + 1)
         head = int(head)
         heads.append((head, tip, "▼" if forward else "▲", f"bold {color}"))
         from_right = forward == left  # the side on which the line arrives at its arrowhead

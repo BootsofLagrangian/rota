@@ -46,6 +46,7 @@ from .running_view import RunningPanel
 from .theme import ACCENT, BG, FG, MUTED, OK, PANEL, RAISED
 
 AGENT_SCAN_S = 5
+RUNNING_MODES = {"graph": "tree and graph", "tree": "tree only", "off": "hidden"}
 
 
 class BoardScreen(_CopyScreenMixin, Screen):
@@ -90,6 +91,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         ("s", "switch", "Switch"),
         ("a", "auto", "Auto"),
         Binding("u", "toggle_pulse", "Pulse"),
+        Binding("g", "running", "Graph"),
         ("p", "pool", "AGY pool"),
         ("f", "cycle_filter", "Filter"),
         ("n", "enroll", "Add account"),
@@ -138,7 +140,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse_panel = None
         self.pulse_view: bool = False
         self.agents: Running | None = monitor.demo_running if demo else None
-        self.shows_running = self.agents is not None if demo else monitor.sees_agents
+        self.sees_agents = self.agents is not None if demo else monitor.sees_agents
+        saved = None if demo else monitor.history.get_pref("running_panel")
+        self.running_mode = saved if saved in RUNNING_MODES else "graph"
         self._looking = False
         self.stale: dict[str, aftercare.Stale] = {}  # provider → processes that predate its last switch
         self._layout_lock = asyncio.Lock()
@@ -182,7 +186,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.refresh_data()
         self.set_interval(self.interval, self.refresh_data)
         self.set_interval(30, self.tick)
-        if self.shows_running and not self.demo:
+        if self.sees_agents and not self.demo:  # also while hidden: the calls keep being counted
             self.look_for_agents()
             self.set_interval(AGENT_SCAN_S, self.look_for_agents)
 
@@ -201,7 +205,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         if seen == self.agents:
             return
         self.agents = seen
-        if self.plan is not None and self.plan.below:
+        if self.shows_running and self.plan is not None and self.plan.below:
             self.arrange()
             self.query_one("#running").refresh()
 
@@ -489,6 +493,26 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             return
         self.pulse_view = not self.pulse_view
         self.arrange()
+
+    @property
+    def shows_running(self) -> bool:
+        return self.sees_agents and self.running_mode != "off"
+
+    def action_running(self):
+        """Tree and graph → tree only → hidden, remembered across runs."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        if not self.sees_agents:
+            self.status("Running now needs a process list, which this system does not offer")
+            return
+        modes = list(RUNNING_MODES)
+        self.running_mode = modes[(modes.index(self.running_mode) + 1) % len(modes)]
+        if not self.demo:
+            self.monitor.history.set_pref("running_panel", self.running_mode)
+        self.arrange()
+        self.update_below()
+        room = "" if not self.shows_running or self.plan.below else " · no room for it at this terminal size"
+        self.status(f"Running now: {RUNNING_MODES[self.running_mode]}{room}")
 
     def action_jump_provider(self, target: str):
         if isinstance(self.screen, ModalScreen):

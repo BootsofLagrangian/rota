@@ -146,6 +146,40 @@ async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_pat
         assert "Antigravity  notes" in text and "web" not in text and "Codex" not in text
 
 
+async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monkeypatch):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    seen = monitor.demo_running
+    monkeypatch.setattr(Monitor, "sees_agents", True)
+    monkeypatch.setattr(monitor, "running", lambda now: seen)
+    monkeypatch.setattr(monitor, "stale_holders", lambda names: ({}, {}))
+    app = MonitorApp(monitor)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await settle(app, pilot)
+        panel, pulse = app.query_one("#running"), app.query_one("#pulse-below")
+        assert "Calls · 7 days" in panel.render().plain and pulse.display
+        half = pulse.size.width
+        await pilot.press("g")
+        await settle(app, pilot)
+        text = panel.render().plain
+        assert "Calls" not in text and "Claude  web" in text and "tree only" in app.message
+        await pilot.press("g")
+        await settle(app, pilot)
+        assert not panel.display and pulse.display and pulse.size.width > half + 40  # Pulse takes the row
+        assert monitor.history.get_pref("running_panel") == "off"
+    again = MonitorApp(monitor)
+    async with again.run_test(size=(150, 60)) as pilot:
+        await settle(again, pilot)
+        assert not again.query_one("#running").display
+        await pilot.press("g")
+        await settle(again, pilot)
+        assert "Calls · 7 days" in again.query_one("#running").render().plain
+        await pilot.resize_terminal(80, 20)
+        await pilot.press("g")
+        await settle(again, pilot)
+        assert "no room" in again.message
+
+
 async def test_the_demo_never_looks_at_real_processes(tmp_path, monkeypatch):
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
@@ -399,6 +433,9 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
                         assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), (
                             f"{case}\n{text}"
                         )  # nothing touches them
+                        for m in re.finditer("▲", rows[1]):  # under the name of the top node
+                            name = re.search("● (Claude|GPT|Gemini)", rows[0])
+                            assert name.start() <= m.start() < name.end(), f"{case}\n{text}"
                         for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
                             assert "↻" in text, f"{case}\n{text}"
     for width, height in ((20, 9), (45, 9), (62, 4), (62, 1)):

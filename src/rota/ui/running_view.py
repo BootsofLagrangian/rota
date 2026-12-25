@@ -5,6 +5,8 @@ sessions themselves. Sessions that are open but idle are counted, not listed."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from rich.text import Text
 from textual.widget import Widget
 
@@ -175,7 +177,10 @@ class RunningPanel(Widget):
             {p: app.stale[p] for p in providers if app.stale.get(p) is not None},
             width,
         )[: max(0, height - 1)]
-        return rows + running_lines(only(app.agents, app.filter), width, height - len(rows))
+        running = only(app.agents, app.filter)
+        if running is not None and app.running_mode != "graph":
+            running = replace(running, calls=(), own=())
+        return rows + running_lines(running, width, height - len(rows))
 
     def render(self):
         running = only(self.app.agents, self.app.filter)
