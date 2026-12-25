@@ -15,6 +15,7 @@ from rota.providers.builtin import benefits_from_usage
 from rota.providers.demo import providers, seed_history
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, event_lines, upcoming
+from rota.ui.cards import legend_lines, panel_footer
 from rota.ui.next_view import attention
 
 NOW = 1_800_000_000.0
@@ -55,7 +56,7 @@ def test_events_are_in_time_order_across_accounts_and_leave_out_unused_windows()
         card("5", Window("weekly", "Weekly", 50.0, NOW - 1)),
     ]
     assert [(e.slot, e.what, e.urgent, e.rough) for e in upcoming(cards, NOW)] == [
-        ("2", "Weekly at 100%", True, True),
+        ("2", "Weekly at 100% ⟲2", True, True),
         ("2", "first of 2 coupons expires", True, False),
         ("1", "Weekly, Fable reset", False, False),
         ("2", "Weekly resets", False, False),
@@ -135,6 +136,38 @@ def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
     assert attention({}, {"agy": Stale("agy", NOW, old.procs)}, 90) == []
 
 
+def test_five_hour_windows_on_roomy_plans_show_only_when_they_matter():
+    def slots(plan, used, minutes=None):
+        data = card(
+            "1",
+            Window("fiveHour", "5 hour", used, NOW + 2 * HOUR),
+            forecasts=(Estimate(minutes, "?"),),
+            plan=plan,
+        )
+        return [e.what for e in upcoming([data], NOW)]
+
+    for plan in ("Ultra", "Special", "Max 20x"):
+        assert slots(plan, 50.0) == []
+        assert slots(plan, 92.0) == ["5 hour resets"]
+        assert slots(plan, 50.0, minutes=30) == ["5 hour at 100%", "5 hour resets"]
+    assert slots("Edu", 50.0) == slots("Pro", 50.0) == slots("", 50.0) == ["5 hour resets"]
+
+
+def test_a_full_window_says_when_the_account_holds_a_coupon():
+    def whats(coupon, used=60.0, minutes=60):
+        window = Window("weekly", "Weekly", used, NOW + DAY)
+        data = card("1", window, forecasts=(Estimate(minutes, "?"),), benefits=(coupon,))
+        return [e.what for e in upcoming([data], NOW)]
+
+    assert whats(Benefit("Reset coupons", "1 available")) == ["Weekly at 100% ⟲1", "Weekly resets"]
+    assert whats(Benefit("Reset coupons", "1 available"), 100.0, None) == ["Weekly resets ⟲1"]
+    assert whats(Benefit("Reset coupons", "3 available", expires_at=NOW - 1))[0] == "Weekly at 100% ⟲"
+    gone = Benefit("Reset coupons", "1 available", expires_at=NOW - 1)
+    assert (
+        whats(gone) == whats(Benefit("Reset coupons", "0 available")) == ["Weekly at 100%", "Weekly resets"]
+    )
+
+
 async def settle(app, pilot):
     await pilot.pause()
     await app.workers.wait_for_complete()
@@ -186,3 +219,57 @@ async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path)
         await settle(app, pilot)
         text = app.query_one("#next").render().plain
         assert "Codex" not in text and "Claude #" in text
+
+
+def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():
+    weekly = Window("weekly", "Weekly", 0.0, NOW + 7 * DAY)  # unused since, so its reset time drifts
+    short = Window("fiveHour", "5 hour", 0.0, NOW + HOUR)
+    event = (NOW - HOUR, NOW + 2 * DAY, 79.3)
+    gift = [
+        replace(card("1", short, weekly), early=((NOW - HOUR, NOW + HOUR, 90.0), event)),
+        replace(card("2", weekly), early=((NOW - 2 * HOUR, NOW + 2 * DAY, 17.0),)),
+        replace(card("3", weekly), early=(None,)),
+        replace(card("4", weekly, disabled=True), early=(event,)),
+        card("5", weekly),  # a card built without history
+    ]
+    stay = SimpleNamespace(reason="Usage 2% · below the 90% threshold", target=None)
+    move = SimpleNamespace(reason="Usage 95% · switch to #2", target="2")
+    at = f"{datetime.fromtimestamp(NOW - HOUR):%H:%M}"
+    full = panel_footer(gift, stay, NOW, 110).plain
+    assert full.startswith("Early reset detected ") and at in full
+    assert full.endswith(f" · #1 was 79%, #2 was 17% · {stay.reason}")
+    assert panel_footer(gift, stay, NOW, 45).plain.endswith(f"{at} · Usage 2%")
+    assert panel_footer(gift, stay, NOW, 34).plain.endswith(at)
+    assert panel_footer(gift, stay, NOW, 22).plain == "Early reset detected"
+    assert panel_footer(gift, move, NOW, 34).plain == move.reason  # a pending switch matters more
+    assert panel_footer(gift, stay, NOW + 26 * HOUR, 90).plain == stay.reason
+
+
+def test_the_legend_never_parts_a_symbol_from_its_meaning():
+    for width in (30, 60, 80, 120, 200):
+        lines = legend_lines(width)
+        assert all(len(line) <= width for line in lines)
+        assert " · ".join(lines) == " · ".join(legend_lines(1000))
+    assert any("! >=95%" in line for line in legend_lines(80))
+    assert "┃ time passed" in " · ".join(legend_lines(80))
+
+
+async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(tmp_path):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        now = time.time()
+        for data in app._full_data.values():
+            if data.account.provider == "agy":
+                data.early = tuple((now - HOUR, now + DAY, 60.0) for _ in data.account.windows)
+        app.data["agy"] = [replace(d, early=()) for d in app.data["agy"]]
+        app.apply_styles(app.plan, app.visible_states())
+        for size in ((80, 24), (140, 40), (238, 50)):
+            await pilot.resize_terminal(*size)
+            await pilot.pause(0.2)
+            rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
+            said = [r for r in rows if "Early reset detected" in r]
+            assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size

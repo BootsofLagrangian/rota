@@ -29,14 +29,15 @@ from .text import (
     pace,
     percent,
     provider_color,
-    rhythm_mark,
     status_label,
     usage_color,
     window_label,
     window_length,
     window_trend_text,
 )
-from .theme import BAD, BENEFIT_LABEL, BG, FG, MICRO_NAME, MIN_INNER, MUTED, RATIO, SOFT, WARN, plan_badge
+from .theme import BAD, BENEFIT_LABEL, BG, FG, MICRO_NAME, MIN_INNER, MUTED, OK, RATIO, SOFT, WARN, plan_badge
+
+RESET_NEWS_S = 24 * 3600  # how long an early reset stays on the panel
 
 
 # ── card model & renderers ─────────────────────────────────────────────────────
@@ -45,7 +46,7 @@ class CardData:
     account: Account
     forecasts: tuple[Estimate, ...]
     samples: tuple[tuple[tuple[float, float], ...], ...]
-    rhythm: list[float] | None = None  # 168 hour-of-week weights for the rhythm pace tick
+    rhythm: list[float] | None = None  # 168 hour-of-week weights, for account details
     early: tuple[tuple[float, float, float] | None, ...] = ()  # per window: latest off-schedule reset
     built_at: float | None = None  # when the forecasts were made; their minutes count from here
 
@@ -155,6 +156,53 @@ def early_mark(window, event, now):
         return None
     start = (window.resets_at if window.resets_at else now) - cycle_len(window)
     return event if event[0] >= start - 900 else None
+
+
+def early_reset_news(cards, now) -> tuple[str, str]:
+    """(" 08:53", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows
+    emptied before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
+    coupon and a plan change look the same, so no cause is named."""
+    seen, was = 0.0, {}
+    for data in cards:
+        a = data.account
+        if a.disabled:
+            continue
+        for w, event in zip(a.windows, data.early):
+            # By age alone: an unused window's reset time drifts, which would end its cycle within minutes.
+            if event and not is_short_key(w.key) and 0 <= now - event[0] <= RESET_NEWS_S:
+                seen = max(seen, event[0])
+                was[a.slot] = max(was.get(a.slot, 0), event[2])
+    if not was:
+        return "", ""
+    at = datetime.fromtimestamp(seen)
+    clock = f"{at:%H:%M}" if at.date() == datetime.fromtimestamp(now).date() else f"{at:%m/%d %H:%M}"
+    used = ", ".join(f"#{slot} was {_int_pct(v)}%" for slot, v in was.items())
+    return f" {clock}", used
+
+
+def panel_footer(cards, decision, now, width, reason=True) -> Text:
+    """The line on a panel's lower border (`cards` unfiltered, so that a hidden pool's reset still counts): early reset news for a day, then the rotation state. Too narrow for
+    both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
+    clock, used = early_reset_news(cards, now)
+    news = f"Early reset detected{clock}" if clock else ""
+    state = decision.reason if reason else ""
+    if not news:
+        return Text(state, style=MUTED)
+    for parts in (
+        (news, used, state),
+        (news, state),
+        (news, state.split(" · ")[0]),
+        (news,),
+        (news[: -len(clock)],),
+    ):
+        parts = [p for p in parts if p]
+        if len(" · ".join(parts)) <= width:
+            if decision.target and state and state not in parts:
+                break
+            line = Text(parts[0], style=OK)
+            line.append("".join(f" · {p}" for p in parts[1:]), style=MUTED)
+            return line
+    return Text(state, style=MUTED)
 
 
 def reset_text(window, now, long=False):
@@ -434,7 +482,7 @@ def window_line(data: CardData, index, width, density, now, columns=None):
     columns = columns or quota_columns((data,), width, density, now)
     line = fit(Text(window_label(w), style=MUTED), columns.label)
     line.append(" ")
-    line.append_text(bar(w.used, columns.bar, pace(a, w, now), rhythm_mark(a, w, now, data.rhythm)))
+    line.append_text(bar(w.used, columns.bar, pace(a, w, now)))
     line.append(" ")
     line.append_text(percent(w.used, decimals=columns.decimals))
     marker = warning_marker(a, w, now)
@@ -463,7 +511,7 @@ def dense_chunk(data: CardData, index, width, now, columns=None):
     columns = columns or quota_columns((data,), width, "dense", now)
     chunk = fit(Text(window_label(w, dense=True), style=MUTED), columns.label)
     chunk.append(" ")
-    chunk.append_text(bar(w.used, columns.bar, pace(a, w, now), rhythm_mark(a, w, now, data.rhythm)))
+    chunk.append_text(bar(w.used, columns.bar, pace(a, w, now)))
     chunk.append(" ")
     chunk.append_text(percent(w.used))
     marker = warning_marker(a, w, now)
@@ -618,6 +666,29 @@ class AccountCard(Widget):
 
 
 # ── one-shot rendering for `rota list` ────────────────────────────────
+LEGEND = (
+    "@ reset",
+    "~ rough time to 100%",
+    "> @ safe past reset",
+    "▸/▸▸/▸▸▸ activity",
+    "┃ time passed",
+    "! >=95%",
+    "x 100%",
+)
+
+
+def legend_lines(width: int) -> list[str]:
+    """The legend, broken only between entries so that a symbol stays beside its meaning."""
+    lines = [LEGEND[0]]
+    for entry in LEGEND[1:]:
+        longer = f"{lines[-1]} · {entry}"
+        if Text(longer).cell_len <= width:
+            lines[-1] = longer
+        else:
+            lines.append(entry)
+    return lines
+
+
 def render_board(states, history, width=None, pool="all"):
     width = width or Console().width
     inner = width - 4
@@ -631,7 +702,7 @@ def render_board(states, history, width=None, pool="all"):
     header.append("   Claude · Codex · Antigravity", style=MUTED)
     parts = [header]
     for state in states:
-        color = provider_color(state.provider)
+        color, full = provider_color(state.provider), []
         if state.error:
             body = Text(state.error, style=WARN)
         elif not state.accounts:
@@ -639,6 +710,7 @@ def render_board(states, history, width=None, pool="all"):
         else:
             lines = []
             peers = [build_card(shown(a, pool), history, now, preloaded=preloaded) for a in state.accounts]
+            full = [build_card(a, history, now, preloaded=preloaded) for a in state.accounts]
             for i, data in enumerate(peers):
                 if i and density == "full":
                     lines.append(Text(""))
@@ -653,17 +725,12 @@ def render_board(states, history, width=None, pool="all"):
                 body,
                 title=title,
                 title_align="left",
-                subtitle=Text(decision.reason, style=MUTED),
+                subtitle=panel_footer(full, decision, now, inner - 4),
                 subtitle_align="right",
                 border_style=color,
                 box=box.ROUNDED,
                 padding=(0, 1),
             )
         )
-    parts.append(
-        Text(
-            "@ reset · ~ rough time to 100% · > @ safe past reset · ▸/▸▸/▸▸▸ activity · ! >=95% · x 100%",
-            style=MUTED,
-        )
-    )
+    parts.append(Text("\n".join(legend_lines(width)), style=MUTED))
     return Group(*parts)

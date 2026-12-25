@@ -87,7 +87,8 @@ Compatibility contracts and rota changes:
   dropped in 0.5.0. Live keychain adapters remain platform-specific (macOS Keychain service `rota`); Linux tests simulate macOS keychain timeout/degraded behavior. Physical
   macOS/Windows stores and live authentication were not exercised by this port's automated checks.
 
-Reset coupons are shown only when returned by the provider. No AGY coupon or API-billing lookup has been
+Reset coupons are shown only when returned by the provider. AGY banked resets are read from the quota
+summary (names from agy 1.6.4; none seen in a real reply yet). No AGY API-billing lookup has been
 reverse-engineered.
 
 ## Account management in rota 0.4.0

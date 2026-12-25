@@ -20,6 +20,7 @@ from __future__ import annotations
 import time
 import urllib.error
 
+from rota.domain.models import number, timestamp
 from rota.providers.agy.credentials import parse_rfc3339
 
 from .rpc import agy_rpc as _call
@@ -50,7 +51,13 @@ def fetch(token: str, project: str | None = None, track: str | None = None) -> d
                     last = UsageError("empty", f"{host}: no project in loadCodeAssist")
                     break
                 resp = _call(host, "/v1internal:retrieveUserQuotaSummary", {"project": proj}, token, track)
-                return {"ts": time.time(), "project": proj, "host": host, "groups": normalize(resp)}
+                return {
+                    "ts": time.time(),
+                    "project": proj,
+                    "host": host,
+                    "groups": normalize(resp),
+                    "banked_resets": banked_resets(resp),
+                }
             except urllib.error.HTTPError as e:
                 if e.code == 401:
                     raise UsageError("auth", "access token rejected (401)") from None
@@ -83,6 +90,29 @@ def normalize(resp: dict) -> list[dict]:
         if buckets:
             groups.append({"display_name": g.get("displayName") or "", "buckets": buckets})
     return groups
+
+
+def banked_resets(resp: dict) -> dict | None:
+    """``{"available": n, "earliestExpiresAt": time}`` for resets Google granted, None when it sent none.
+
+    agy 1.6.4 reads ``bankedResets: [{resetId, displayLabel, remainingCount, bucketIds, expireTime, claimable,
+    ineligibleReason}]`` from this reply. The names come from its message definitions: on 2026-12-24 no account
+    seen here had one. A zero count is left out of the JSON. rota only shows them and never claims one."""
+    rows, now = resp.get("bankedResets"), time.time()
+    available, expiries = 0, []
+    for r in rows if isinstance(rows, list) else ():
+        if not isinstance(r, dict):
+            continue
+        count, at = int(number(r.get("remainingCount")) or 0), r.get("expireTime")
+        expires = timestamp(at) if isinstance(at, str) else None
+        if count < 1 or (expires is not None and expires <= now):
+            continue
+        available += count
+        if expires is not None:
+            expiries.append((expires, at))
+    if not available:
+        return None
+    return {"available": available, "earliestExpiresAt": min(expiries)[1] if expiries else None}
 
 
 def windows(reading: dict | None) -> dict[str, dict]:
