@@ -249,9 +249,11 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ○ idle  Codex 3 · Antigravity 2
 
 Calls · 7 days
-Claude      ─┬─ 14 ─▶ Codex
-             └─  3 ─▶ Antigravity
-Antigravity ───  6 ─▶ Claude
+                       ● opus-5-6 ↻ 12 ────── 31 ▶ ● haiku-5-5
+                  ⢀⣀⣤⠶⠟⠋⠉ ↗    ↖  ⠉⠙⠒⠦⢤ 3
+              ⣀⣤⡴ 14 ⢀⣀⠤⠖⠊⠉     ⠉⠑⠒⠤⢄⣀⡀ ⠉⠙⠒⠢⠤⣀⡀
+         ↙⣠⡴⠾⠛⠉  2 ⠔⠚⠉                ⠉⠑⠒⠦ 6  ⠈⠉⠒⠲⠤⣀↘
+ ● gpt-6.3-astra ◀ 4 ───────────────────── 1 ▶ ● gem-4-carbon
 ```
 
 The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
@@ -260,9 +262,16 @@ process that runs several sessions says `3 threads`; which of them started which
 Above the tree, one row when old Codex sessions still use the login from before a switch.
 
 rota lists processes every five seconds (a few milliseconds each) and reads only parent links, working directories and the
-names of the session files they hold: no transcript and no command line. **Calls** counts each agent process that another
-agent started, from the day this version first ran. A call shorter than about five seconds can be missed, and an agent
-started inside `tmux` or detached from its caller has no edge. Linux and WSL only; elsewhere Pulse takes the space.
+names of the session files they hold: no transcript and no command line. Linux and WSL only; elsewhere Pulse takes the
+space.
+
+**Calls** shows which model called which: models are the nodes, each arrow carries its count, and `↻ 12` counts calls to
+the same model. An arrow is bright while such a call runs. Subagents of Claude Code come from the token ledger, so their
+last seven days are there from the start. Calls between CLIs are counted from the day this version first ran; one shorter
+than about five seconds can be missed, and an agent started inside `tmux` or detached from its caller has no arrow. A
+node says `Codex` instead of a model until the ledger has read the session, and for good when the session keeps no
+transcript (`claude --no-session-persistence`); its spending is unknown too. Calls that do not fit the picture are summed
+up in the title.
 
 ## Account insights
 

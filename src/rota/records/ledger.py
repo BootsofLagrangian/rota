@@ -662,6 +662,14 @@ class Ledger:
                 (since,),
             ).fetchall()
 
+    def models_since(self, since: float) -> list[tuple[str, str, str, float]]:
+        """(provider, transcript, model, output tokens) since that hour."""
+        with self.history.connect() as db:
+            return db.execute(
+                "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
+                (int(since // 3600),),
+            ).fetchall()
+
     def spend_since(self, since: float) -> list[tuple[str, str, float]]:
         """(provider, transcript, USD at API prices) of the requests newer than `since`.
 

@@ -43,6 +43,7 @@ class Monitor:
         self.ledger = Ledger(self.history, roots={} if not ledger else None, prices=self.prices)
         self.directory = directory
         self.mutex = threading.RLock()
+        self._models = (0.0, None)  # (read at, which model each session ran on)
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -221,7 +222,12 @@ class Monitor:
             return None
         self.history.note_calls(running.new_calls(found, now))
         spend = self.ledger.spend_since(now - running.SPEND_WINDOW_S)
-        return running.build(found, spend, self.history.calls_since(now - running.CALLS_WINDOW_S))
+        week = now - running.CALLS_WINDOW_S
+        read_at, models = self._models
+        if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
+            models = running.Models(self.ledger.models_since(week))
+            self._models = (now, models)
+        return running.build(found, spend, self.history.calls_since(week), models)
 
     def stale_holders(self, providers: list[str]):
         """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""

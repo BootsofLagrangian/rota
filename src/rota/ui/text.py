@@ -79,6 +79,10 @@ def model_provider(model: str) -> str:
     return ""
 
 
+def short_model(model: str) -> str:
+    return model.replace("claude-", "").replace("gemini-", "gem-")
+
+
 def usage_color(used, *, for_bar: bool = False):
     if used >= 90:
         return BAD

@@ -1,21 +1,22 @@
-"""The Running now panel: the agents at work, drawn as a call tree, and who calls whom over the week.
+"""The Running now panel: the agents at work, drawn as a call tree, and which model calls which over the week.
 
 The cards say how full each account is and Pulse what the month was worth; this is the only place that shows the
 sessions themselves. Sessions that are open but idle are counted, not listed."""
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 from rich.text import Text
 from textual.widget import Widget
 
 from ..domain.running import Node, Running
+from .call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
 from .cards import join_lines
 from .pulse_view import _wrap_alert
 from .text import fit, money, provider_color
 from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
 
+SIDE_BY_SIDE = 100  # from this width the graph stands beside the tree
+GRAPH_MAX, GRAPH_ROWS = 66, 10
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 
 
@@ -73,58 +74,48 @@ def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
     return out
 
 
-def call_lines(calls, width: int, height: int) -> list[Text]:
-    """Who called whom in the last seven days: one edge per pair with its count, or one line when rows are short."""
-    if not calls or height < 1:
-        return []
-    by_caller = defaultdict(list)
-    for caller, callee, n in calls:
-        by_caller[caller].append((n, callee))
-    groups = sorted(by_caller.items(), key=lambda g: -sum(n for n, _ in g[1]))
-    if len(calls) + 1 > height:
-        row = Text("Calls · 7 days  ", style=MUTED)
-        for i, (n, caller, callee) in enumerate(sorted(((n, a, b) for a, b, n in calls), reverse=True)):
-            row.append(" · " if i else "", style=MUTED)
-            row.append(_name(caller), style=provider_color(caller))
-            row.append(" → ", style=MUTED)
-            row.append(_name(callee), style=provider_color(callee))
-            row.append(f" {n}", style=FG)
-        return [fit(row, width)]
-    lines = [Text("Calls · 7 days", style=f"bold {FG}")]
-    digits = max(len(str(n)) for _, _, n in calls)
-    pad = max(len(_name(c)) for c in by_caller)
-    for caller, edges in groups:
-        edges.sort(reverse=True)
-        for i, (n, callee) in enumerate(edges):
-            row = fit(Text(_name(caller) if i == 0 else "", style=provider_color(caller)), pad)
-            fork = "─" if len(edges) == 1 else "┬" if i == 0 else "└" if i == len(edges) - 1 else "├"
-            row.append(f" {'─' if i == 0 else ' '}{fork}─ ", style=MUTED)
-            row.append(f"{n:>{digits}}", style=FG)
-            row.append(" ─▶ ", style=MUTED)
-            row.append(_name(callee), style=provider_color(callee))
-            lines.append(fit(row, width))
-    return lines
-
-
 def running_lines(running: Running | None, width: int, height: int) -> list[Text]:
+    """The tree and, beside it on a wide panel or else under it, the graph of calls."""
     if running is None:
         return [Text("Collecting…", style=MUTED)]
+    if not running.calls:
+        return _work_lines(running, width, height)
+    if width >= SIDE_BY_SIDE:
+        right = min(GRAPH_MAX, width * 55 // 100)
+        left = width - right - 3
+        tree = _work_lines(running, left, height)
+        graph = graph_lines(running.calls, running.live, right, min(height, GRAPH_ROWS))
+        blank = Text("")
+        return [
+            fit(tree[i] if i < len(tree) else blank, left)
+            + Text(" │ ", style=LINE)
+            + (graph[i] if i < len(graph) else blank)
+            for i in range(max(len(tree), len(graph)))
+        ]
+    tree = _work_lines(running, width, height)
+    spare = height - len(tree) - 1
+    if spare >= MIN_HEIGHT:
+        return [*tree, Text(""), *graph_lines(running.calls, running.live, width, min(spare, GRAPH_ROWS))]
+    if height >= 2 * MIN_HEIGHT and width >= MIN_WIDTH:  # too little for both in full: the tree gives way
+        graph = graph_lines(running.calls, running.live, width, MIN_HEIGHT)
+        return [*_work_lines(running, width, height - len(graph)), *graph]
+    if spare >= 0:
+        return [*tree, *graph_lines(running.calls, running.live, width, 1)]
+    return tree
+
+
+def _work_lines(running: Running, width: int, height: int) -> list[Text]:
+    """The trees at work, then how many sessions are open but idle."""
     idle = []
     if running.idle:
         idle = [Text("○ idle  " + " · ".join(f"{_name(p)} {n}" for p, n in running.idle), style=MUTED)]
     tree = tree_lines(running.roots, width)
     if not tree and not idle:
         tree = [Text("No agent is running", style=MUTED)]
-    # The tree matters most, then the idle count, then the calls: their one-line form, or edges if rows allow.
     room = height - len(idle)
     if len(tree) > room:
         tree = tree[: max(0, room - 1)] + [Text(f"+{len(tree) - max(0, room - 1)} more", style=MUTED)]
-    lines = [fit(line, width) for line in (*tree, *idle)][:height]
-    left = height - len(lines)
-    calls = call_lines(running.calls, width, left - 1 if left - 1 > len(running.calls) else min(left, 1))
-    if len(calls) > 1:
-        lines.append(Text(""))
-    return lines + calls
+    return [fit(line, width) for line in (*tree, *idle)][:height]
 
 
 def only(running: Running | None, provider: str) -> Running | None:
@@ -134,7 +125,8 @@ def only(running: Running | None, provider: str) -> Running | None:
     return Running(
         tuple(r for r in running.roots if provider in r.providers()),
         tuple(i for i in running.idle if i[0] == provider),
-        tuple(c for c in running.calls if provider in c[:2]),
+        tuple(c for c in running.calls if provider in (c[0][0], c[1][0])),
+        running.live,
         tuple(o for o in running.open if o[0] == provider),
     )
 

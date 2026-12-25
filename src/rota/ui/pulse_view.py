@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.widget import Widget
 
 from .cards import join_lines
-from .text import ago, bar, countdown, fit, model_provider, money, provider_color, split_bar
+from .text import ago, bar, countdown, fit, model_provider, money, provider_color, short_model, split_bar
 from .theme import (
     ALERT_BAD,
     ALERT_OK,
@@ -234,7 +234,7 @@ class PulsePanel(Widget):
                 mp = model_provider(m)
                 if mp:
                     detail.append("● ", style=provider_color(mp))
-                short_m = m.replace("claude-", "").replace("gemini-", "gem-")
+                short_m = short_model(m)
                 detail.append(f"{short_m} ", style=SOFT)
                 detail.append(money(c), style=FG)
             lines.append(fit(detail, width))

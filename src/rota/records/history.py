@@ -40,12 +40,13 @@ class History:
                 CREATE TABLE IF NOT EXISTS resets (
                     account TEXT, window TEXT, at REAL, scheduled REAL, used_before REAL,
                     PRIMARY KEY (account, window, at));
-                CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT);
+                CREATE TABLE IF NOT EXISTS calls (
+                    key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT, callee_session TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
 
-        self._noted_calls: set[str] = set()
+        self._noted_calls: set[tuple] = set()
         self._backfill_resets()
 
     def _backfill_resets(self):
@@ -127,19 +128,25 @@ class History:
         )
 
     def note_calls(self, calls) -> None:
-        """Remember agents started by another agent: (key, time, caller, callee). A key is one process, so a call
-        counts once however often, and from however many boards, it is seen."""
-        new = [c for c in calls if c[0] not in self._noted_calls]
+        """Remember agents started by another agent: (key, time, caller, callee, their sessions). A key is one
+        process, so a call counts once however often, and from however many boards, it is seen. A session that was
+        not open yet at the first look is filled in later."""
+        new = [c for c in calls if c not in self._noted_calls]
         if not new:
             return
         with self.connect() as db:
-            db.executemany("INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?)", new)
-        self._noted_calls.update(c[0] for c in new)
+            db.executemany(
+                "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "caller_session = coalesce(nullif(caller_session, ''), excluded.caller_session), "
+                "callee_session = coalesce(nullif(callee_session, ''), excluded.callee_session)",
+                new,
+            )
+        self._noted_calls.update(new)
 
-    def calls_since(self, since: float) -> list[tuple[str, str, int]]:
+    def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
         with self.connect() as db:
             return db.execute(
-                "SELECT caller, callee, count(*) FROM calls WHERE at >= ? GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2",
+                "SELECT caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
                 (since,),
             ).fetchall()
 
