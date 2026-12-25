@@ -16,6 +16,7 @@ from .theme import FG, MUTED, PANEL
 
 MIN_WIDTH, MIN_HEIGHT = 46, 5
 MAX_ROWS = 9
+BETWEEN = 18  # cells that stay free between the two lower nodes
 NODES = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
 TITLE = "Calls · 7 days"
 DOTS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))  # braille bit of each (row, column) in a cell
@@ -59,47 +60,68 @@ class _Canvas:
         return out
 
 
-def _own_calls(own, node: str, room: int, most: int) -> str:
-    """`↻ haiku-5-5 31 · opus-5-6 12 · +4`: the family's own models by count, as many as fit."""
+def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:
+    """`↻ haiku-5-5 31 · opus-5-6 12 · +4`: the family's own models by count, as many as fit. `before` puts them
+    on the other side of the node: `31 haiku-5-5 ↻`."""
     models = [(m, n) for family, m, n in own if family == node]
     for shown in range(min(most, len(models)), -1, -1):
         rest = sum(n for _, n in models[shown:])
         parts = [f"{short_model(m)} {n}" for m, n in models[:shown]]
         if rest:
             parts.append(f"+{rest}" if shown else str(rest))
-        text = " ↻ " + " · ".join(parts)
+        text = " · ".join(parts) + " ↻ " if before else " ↻ " + " · ".join(parts)
         if len(text) <= room:
             return text if parts else ""
     return ""
 
 
+def _weight(n: int, rows: int) -> float:
+    """Thickness of a line in braille dots: 1 for a single call, the most that the height allows from 100 calls."""
+    most = max(2.0, (rows - 2) * 0.75)
+    return 1 + (most - 1) * min(1.0, math.log10(max(1, n)) / 2)
+
+
+def _across(weight: float) -> list[float]:
+    """Where to put the strands of a line that thick, measured from its middle."""
+    strands = max(1, round(weight * 2) - 1)
+    return [(i - (strands - 1) / 2) / 2 for i in range(strands)]
+
+
 def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) -> None:
-    """Two nodes on one row: `◀ 4 ───── 14 ▶`, each number beside the arrowhead it belongs to."""
+    """Two nodes on one row: `◀ 4 ⠒⠒⠒⠶⠶⠶ 14 ▶`. Each number stands at the arrowhead it belongs to, and so does the
+    half of the line that has its caller's colour."""
     head = f"◀ {back} " if back else ""
     tail = f" {forth} ▶" if forth else ""
-    line = "─" * max(0, end - start - len(head) - len(tail))
     canvas.put(start, y, head, f"bold {colors[1]}")
-    canvas.put(start + len(head), y, line, colors[0] if forth else colors[1])
-    canvas.put(start + len(head) + len(line), y, tail, f"bold {colors[0]}")
+    canvas.put(end - len(tail), y, tail, f"bold {colors[0]}")
+    first, last = 2 * (start + len(head)), 2 * (end - len(tail))
+    middle = (first + last) // 2 if forth and back else last if back else first
+    for x in range(first, last):
+        n, color = (back, colors[1]) if x < middle else (forth, colors[0])
+        thick = min(4, round(_weight(n, 7)))
+        for dot in range(thick):
+            canvas.dot(x, 4 * y + (4 - thick) // 2 + dot, color)
 
 
-def _slanted(canvas, top, low, down: int, up: int, colors, heavy: float) -> None:
-    """The top node and one below it; opposite directions run side by side."""
+def _slanted(canvas, top, low, down: int, up: int, colors) -> None:
+    """The top node and one below it; opposite directions run side by side, each as thick as its count says."""
     left = low[0] < top[0]
     x0 = (top[0] + len(top[2]) / 2 + (-3 if left else 3)) * 2
     y0 = 4.0 * top[1] + 5
     x1 = (low[0] + len(low[2]) / 2 + (2 if left else -2)) * 2
     y1 = 4.0 * low[1] - 2
     length = math.hypot(x1 - x0, y1 - y0) or 1.0
-    nx, ny = (y1 - y0) / length, (x0 - x1) / length  # across the line, towards the outside on the right
+    nx, ny = (y1 - y0) / length, (x0 - x1) / length  # across the line, outwards on the right
     if left:
         nx, ny = -nx, -ny
-    both = 2.6 if down and up else 0.0
-    for count, side, color, forward in ((down, both, colors[0], True), (up, -both, colors[1], False)):
+    rows = low[1] - top[1] + 1
+    for count, side, color, forward in ((down, 1, colors[0], True), (up, -1, colors[1], False)):
         if not count:
             continue
-        ax, ay, bx, by = x0 + nx * side, y0 + ny * side, x1 + nx * side, y1 + ny * side
-        for offset in (0.0, 0.9) if count >= heavy else (0.0,):
+        weight = _weight(count, rows)
+        away = side * (1.6 + weight / 2) if down and up else 0.0
+        ax, ay, bx, by = x0 + nx * away, y0 + ny * away, x1 + nx * away, y1 + ny * away
+        for offset in _across(weight):
             for i in range(int(length * 2) + 1):
                 t = i / (length * 2)
                 y = ay + (by - ay) * t + ny * offset
@@ -107,11 +129,14 @@ def _slanted(canvas, top, low, down: int, up: int, colors, heavy: float) -> None
                     canvas.dot(ax + (bx - ax) * t + nx * offset, y, color)
         tip = (bx, by) if forward else (ax, ay)
         arrow = ("↙" if left else "↘") if forward else ("↗" if left else "↖")
-        canvas.put(int(tip[0] // 2), int(tip[1] // 4), arrow, f"bold {color}")
+        canvas.put(
+            int(tip[0] // 2), min(low[1] - 1, max(top[1] + 1, int(tip[1] // 4))), arrow, f"bold {color}"
+        )
         text = f" {count} "
-        t = 0.5 if not both else 0.42 if side > 0 else 0.58
+        t = 0.5 if not away else 0.42 if side > 0 else 0.58
         cx, cy = ax + (bx - ax) * t, ay + (by - ay) * t
-        canvas.put(round(cx / 2 - len(text) / 2), int(cy // 4), text, f"bold {FG}")
+        row = min(low[1] - 1, max(top[1] + 1, int(cy // 4)))
+        canvas.put(round(cx / 2 - len(text) / 2), row, text, f"bold {FG}")
 
 
 def _one_line(calls, own, width: int) -> Text:
@@ -154,9 +179,16 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
     # Centred, or as far to the left as its own calls need.
     x = min((width - len(name)) // 2, width - len(name) - len(beside[top]))
     at = {top: (max(left, x), 0, name)}  # {node: (left cell, row, name)}
+    # The lower two keep their own calls on the outside, and enough distance for the lines between them.
+    room = width - 2 - sum(len(NODES[node]) for node in below) - BETWEEN
+    for node in below[1:]:  # the right one leaves the left one what it needs, up to half
+        need = len(_own_calls(own, below[0], room, 1, before=True))
+        beside[node] = _own_calls(own, node, room - min(need, room // 2), 1)
+        room -= len(beside[node])
+    for node in below[:1]:
+        beside[node] = _own_calls(own, node, room, 1, before=True)
     for i, node in enumerate(below):
-        beside[node] = _own_calls(own, node, 24, 1)
-        x = width - 2 - len(NODES[node]) - len(beside[node]) if i else 2
+        x = 1 + len(beside[node]) if not i else width - 1 - len(NODES[node]) - len(beside[node])
         at[node] = (x, rows - 1, NODES[node])
 
     def color(caller: str, callee: str) -> str:
@@ -165,15 +197,15 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
 
     for node, (x, y, name) in at.items():
         canvas.put(x, y, name, f"bold {provider_color(node)}")
-        canvas.put(x + len(name), y, beside[node], color(node, node))
+        outer = node == next(iter(below), None)
+        canvas.put(x - len(beside[node]) if outer else x + len(name), y, beside[node], color(node, node))
     if len(below) == 2:
         a, b = below
         forth, back = count.get((a, b), 0), count.get((b, a), 0)
         if forth or back:
-            start = at[a][0] + len(NODES[a]) + len(beside[a]) + 1
+            start = at[a][0] + len(NODES[a]) + 1
             _level(canvas, start, at[b][0] - 1, rows - 1, forth, back, (color(a, b), color(b, a)))
-    heavy = max([*count.values(), 1]) / 3
     for node in below:
         down, up = count.get((top, node), 0), count.get((node, top), 0)
-        _slanted(canvas, at[top], at[node], down, up, (color(top, node), color(node, top)), heavy)
+        _slanted(canvas, at[top], at[node], down, up, (color(top, node), color(node, top)))
     return canvas.lines()

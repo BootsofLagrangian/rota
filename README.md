@@ -252,12 +252,13 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ○ idle  Codex 3 · Antigravity 2
 
 Calls · 7 days           ● Claude ↻ haiku-5-5 31 · opus-5-6 12
-                    ⣀⣤⡶⠛⠉ ↗    ↖⣀⠈⠙⠲⢤⣀
-                14 ⠟⠋⠁ ⣀⠴⠚⠉    ⠈⠉⠻⠶⣤⣀⡈⠉⠒ 3
-            ⢀⣠⣴⠾⠋⠁ ⣀⡤⠒⠋             ⠉⠛⠶⣦⣄⡀⠉⠒⠦⣄⡀
-         ⣀⣤⠾⠛⠉ 2 ⠖⠊⠁                    ⠉⠛⠳ 6 ⠉⠓⠦⢄⡀
-     ↙⣤⡶⠟⠉⠁⢀⣠⠴⠚⠁                            ⠈⠙⠳⢦⣤⡀⠈⠑⠢⢤↘
-  ● GPT ◀ 4 ─────────────────────────────────── 1 ▶ ● Gemini
+                   ⢀⣤⣶⡿⠟⠋⠁↗    ↖⣀⠉⠛⠷⢦⣄⣀
+                14 ⠿⠋⠁⣀⣤⠶⠛⠉    ⠘⠛⠷⣶⣤⣀⠉⠙⠻⢶ 3
+           ⢀⣠⣴⣾⠿⠋⠉⣀⣤⠶⠛⠉            ⠉⠛⠿⢶⣦⣄⡈⠙⠛⠷⣦⣄⡀
+       ⢀⣠⣴⣾⠿⠛ 2 ⠶⠛⠉                    ⠈⠙⠻⢷ 6 ⠉⠛⠳⣦⣤⣀
+    ↙⣴⣾⠿⠛⠉⢀⣠⠶⠚⠉                             ⠉⠛⠿⣶⣤⣀⡈⠙⠻⠶⣤↘
+     ⠉⢀⣠⠴⠞⠉⠁                                    ⠉⠛⠻⢷⣦⣄⡈⠉
+ ● GPT ◀ 4 ⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ 1 ▶ ● Gemini
 ```
 
 The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
@@ -269,7 +270,8 @@ rota lists processes every five seconds (a few milliseconds each) and reads only
 names of the session files they hold: no transcript and no command line. Linux and WSL only; elsewhere Pulse takes the
 space.
 
-**Calls** shows who called whom: each arrow carries its count and has its caller's colour, bright while such a call runs.
+**Calls** shows who called whom: each arrow carries its count, grows thicker with it, and has its caller's colour, bright while
+such a call runs.
 The top seat goes to whoever
 calls the others most. A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
 stand beside it by model: `↻ haiku-5-5 31`. Subagents of Claude Code come from the token ledger, so their last seven days

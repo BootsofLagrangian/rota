@@ -281,11 +281,11 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
         assert rows[0].startswith("Calls · 7 days ") and rows[0].endswith(
             "● Claude ↻ haiku-5-5 31 · opus-5-6 12"
         )
-        assert re.fullmatch(r"  ● GPT ↻ gpt-6.1-terra 5 ◀ 4 ─+ 1 ▶ ● Gemini", rows[-1])
+        assert re.fullmatch(r" gpt-6.1-terra 5 ↻ ● GPT ◀ 4 [⠁-⣿]+ 1 ▶ ● Gemini", rows[-1])
         middle = "\n".join(rows[1:-1])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
         assert all(arrow in middle for arrow in "↙↗↖↘")
-        assert not re.search("[⠁-⣿]", rows[0] + rows[-1])  # no line runs into a name
+        assert not re.search("[⠁-⣿]", rows[0])  # no line runs into a name
         # Each number stands left or right of the centre, on the side of the node that it concerns.
         side = {m[0]: m.start() < 27 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
         assert side == {"14": True, "2": True, "3": False, "6": False}
@@ -303,6 +303,38 @@ def test_the_graph_draws_only_who_takes_part():
     for size in ((MIN_WIDTH - 1, 9), (62, MIN_HEIGHT - 1)):
         (short,) = picture(CALLS[:1], OWN[:1], (), *size)
         assert short.startswith("Calls · 7 days  Claude ↻ haiku-5-5 31 · Clau")
+
+
+def test_own_calls_stand_outside_and_never_squeeze_the_lines():
+    own = [("claude", "claude-opus-5-6", 3), ("claude", "claude-haiku-5-5", 3), ("codex", "gpt-6.1-terra", 5)]
+    low = picture([("agy", "codex", 9)], own[:2])[-1]
+    assert low.startswith(" opus-5-6 3 · +3 ↻ ● Claude ") and low.endswith("● GPT")
+    for width in (46, 62, 66):
+        low = picture([("agy", "codex", 9)], own, width=width)[-1]
+        assert re.fullmatch(r" .*\d ↻ ● Claude {18,}● GPT ↻ .*\d", low), low
+
+
+def test_a_line_is_as_thick_as_its_count():
+    def dots(n, height=9):
+        rows = picture([("agy", "codex", n)], height=height)[1:-1]
+        return sum((ord(c) - 0x2800).bit_count() for row in rows for c in row if "⠁" <= c <= "⣿")
+
+    for height in (5, 7, 9):
+        sizes = [dots(n, height) for n in (1, 10, 100)]
+        assert sizes[0] < sizes[1] < sizes[2], (height, sizes)
+    assert dots(100) == pytest.approx(dots(999), rel=0.1)  # as thick as it gets
+
+
+def test_many_alike_calls_share_a_row():
+    codex = [Node("codex", f"job-{i}", i == 0, 0.5) for i in range(8)]
+    parent = Node("codex", "lead", True, calls=(Node("claude", "x", True),))
+    run = Running((Node("agy", "paper", True, 1.0, calls=(*codex, parent)),))
+    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    assert text[1].startswith("├─▶ ● Codex ×8  1 working") and text[1].endswith("$4.0")
+    assert text[2].startswith("└─▶ ● Codex  lead") and len(text) == 4
+    assert "×" not in "".join(
+        x.plain for x in running_lines(Running((replace(run.roots[0], calls=(*codex[:2],)),)), 60, 9)
+    )
 
 
 def test_the_top_seat_goes_to_whoever_calls_the_others_most():

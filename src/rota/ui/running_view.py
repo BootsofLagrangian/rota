@@ -44,6 +44,16 @@ def attention(misbilled: dict, stale: dict, width: int) -> list[Text]:
     return _wrap_alert(row, width)
 
 
+def _alike(calls: tuple[Node, ...]) -> tuple[list[list[Node]], list[Node]]:
+    """Three or more plain calls to the same CLI share one row (`Codex ×8`); the rest keep their own."""
+    plain: dict[str, list[Node]] = {}
+    for c in calls:
+        if not c.calls and not c.subagents:
+            plain.setdefault(c.provider, []).append(c)
+    many = [group for group in plain.values() if len(group) >= 3]
+    return many, [c for c in calls if not any(c is x for group in many for x in group)]
+
+
 def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
     """One row per agent, joined by edges from caller to callee, with its own spending on the right."""
     out: list[Text] = []
@@ -61,8 +71,17 @@ def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
         if n.threads > 1:
             row.append(f"  {n.threads} threads", style=MUTED)
         add(row, n.usd)
-        last = len(n.calls) + bool(n.subagents) - 1
-        for i, child in enumerate(n.calls):
+        many, single = _alike(n.calls)
+        last = len(many) + len(single) + bool(n.subagents) - 1
+        for i, group in enumerate(many):
+            color = provider_color(group[0].provider)
+            working = sum(c.busy for c in group)
+            row = Text(stem + ("└─▶ " if i == last else "├─▶ "), style=MUTED)
+            row.append("● " if working else "○ ", style=color)
+            row.append(f"{_name(group[0].provider)} ×{len(group)}", style=f"bold {color}")
+            row.append(f"  {working} working" if working else "  idle", style=SOFT)
+            add(row, sum(c.usd for c in group))
+        for i, child in enumerate(single, len(many)):
             draw(child, stem + ("└─▶ " if i == last else "├─▶ "), stem + ("    " if i == last else "│   "))
         if n.subagents:
             row = Text(stem + "└─▶ ", style=MUTED)
