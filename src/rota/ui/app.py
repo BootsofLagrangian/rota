@@ -318,7 +318,6 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             tuple(full_card.samples[i] for i in idx),
             rhythm=full_card.rhythm,
             early=tuple(full_card.early[i] for i in idx) if full_card.early else (),
-            built_at=full_card.built_at,
         )
 
     def build_data(self):

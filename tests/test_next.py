@@ -48,30 +48,18 @@ def test_events_are_in_time_order_across_accounts_and_leave_out_unused_windows()
             "2",
             Window("fiveHour", "5 hour", 0.0, NOW + HOUR),  # idle: nothing comes back at its reset
             Window("weekly", "Weekly", 90.0, NOW + 3 * DAY),
-            forecasts=(Estimate(None, "?"), Estimate(120, "Growing")),
+            forecasts=(Estimate(None, "?"), Estimate(120, "Growing")),  # an estimate is not an event
             benefits=(Benefit("Reset coupons", "2 available", expires_at=NOW + DAY),),
         ),
         card("3", Window("weekly", "Weekly", 50.0, NOW + HOUR), disabled=True),
         card("4", benefits=(Benefit("Reset coupons", "0 available", expires_at=NOW + HOUR),)),
         card("5", Window("weekly", "Weekly", 50.0, NOW - 1)),
     ]
-    assert [(e.slot, e.what, e.urgent, e.rough) for e in upcoming(cards, NOW)] == [
-        ("2", "Weekly at 100% ⟲2", True, True),
-        ("2", "first of 2 coupons expires", True, False),
-        ("1", "Weekly, Fable reset", False, False),
-        ("2", "Weekly resets", False, False),
+    assert [(e.slot, e.what, e.urgent) for e in upcoming(cards, NOW)] == [
+        ("2", "first of 2 coupons expires", True),
+        ("1", "Weekly, Fable reset", False),
+        ("2", "Weekly resets", False),
     ]
-
-
-def test_a_window_that_resets_before_it_fills_is_only_a_reset():
-    data = card("1", Window("weekly", "Weekly", 90.0, NOW + HOUR), forecasts=(Estimate(120, "Growing"),))
-    assert [e.what for e in upcoming([data], NOW)] == ["Weekly resets"]
-
-
-def test_an_estimate_stays_at_its_clock_time_while_the_card_ages():
-    data = card("1", Window("weekly", "Weekly", 90.0, NOW + DAY), forecasts=(Estimate(5, "Growing"),))
-    data.built_at = NOW
-    assert upcoming([data], NOW)[0].at == upcoming([data], NOW + 240)[0].at == NOW + 300
 
 
 def test_grouped_resets_take_the_earliest_time_and_percentages_never_round_to_a_limit():
@@ -149,23 +137,19 @@ def test_five_hour_windows_on_roomy_plans_show_only_when_they_matter():
     for plan in ("Ultra", "Special", "Max 20x"):
         assert slots(plan, 50.0) == []
         assert slots(plan, 92.0) == ["5 hour resets"]
-        assert slots(plan, 50.0, minutes=30) == ["5 hour at 100%", "5 hour resets"]
+        assert slots(plan, 50.0, minutes=30) == []
     assert slots("Edu", 50.0) == slots("Pro", 50.0) == slots("", 50.0) == ["5 hour resets"]
 
 
 def test_a_full_window_says_when_the_account_holds_a_coupon():
-    def whats(coupon, used=60.0, minutes=60):
-        window = Window("weekly", "Weekly", used, NOW + DAY)
-        data = card("1", window, forecasts=(Estimate(minutes, "?"),), benefits=(coupon,))
+    def whats(count, used=100.0, expires_at=None):
+        coupon = Benefit("Reset coupons", f"{count} available", expires_at=expires_at)
+        data = card("1", Window("weekly", "Weekly", used, NOW + DAY), benefits=(coupon,))
         return [e.what for e in upcoming([data], NOW)]
 
-    assert whats(Benefit("Reset coupons", "1 available")) == ["Weekly at 100% ⟲1", "Weekly resets"]
-    assert whats(Benefit("Reset coupons", "1 available"), 100.0, None) == ["Weekly resets ⟲1"]
-    assert whats(Benefit("Reset coupons", "3 available", expires_at=NOW - 1))[0] == "Weekly at 100% ⟲"
-    gone = Benefit("Reset coupons", "1 available", expires_at=NOW - 1)
-    assert (
-        whats(gone) == whats(Benefit("Reset coupons", "0 available")) == ["Weekly at 100%", "Weekly resets"]
-    )
+    assert whats(1) == ["Weekly resets ⟲1"]
+    assert whats(3, expires_at=NOW - 1) == ["Weekly resets ⟲"]  # some are gone, how many is unknown
+    assert whats(1, expires_at=NOW - 1) == whats(0) == whats(1, used=60.0) == ["Weekly resets"]
 
 
 async def settle(app, pilot):
@@ -234,13 +218,12 @@ def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():
     ]
     stay = SimpleNamespace(reason="Usage 2% · below the 90% threshold", target=None)
     move = SimpleNamespace(reason="Usage 95% · switch to #2", target="2")
-    at = f"{datetime.fromtimestamp(NOW - HOUR):%H:%M}"
     full = panel_footer(gift, stay, NOW, 110).plain
-    assert full.startswith("Early reset detected ") and at in full
+    assert full.startswith("Early reset 1h ago · ")
     assert full.endswith(f" · #1 was 79%, #2 was 17% · {stay.reason}")
-    assert panel_footer(gift, stay, NOW, 45).plain.endswith(f"{at} · Usage 2%")
-    assert panel_footer(gift, stay, NOW, 34).plain.endswith(at)
-    assert panel_footer(gift, stay, NOW, 22).plain == "Early reset detected"
+    assert panel_footer(gift, stay, NOW, 45).plain == "Early reset 1h ago · Usage 2%"
+    assert panel_footer(gift, stay, NOW, 20).plain == "Early reset 1h ago"
+    assert panel_footer(gift, stay, NOW - 0.5 * HOUR, 20).plain == "Early reset <1h ago"
     assert panel_footer(gift, move, NOW, 34).plain == move.reason  # a pending switch matters more
     assert panel_footer(gift, stay, NOW + 26 * HOUR, 90).plain == stay.reason
 
@@ -271,5 +254,5 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
             await pilot.resize_terminal(*size)
             await pilot.pause(0.2)
             rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
-            said = [r for r in rows if "Early reset detected" in r]
+            said = [r for r in rows if "Early reset 1h ago" in r]
             assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size

@@ -202,7 +202,7 @@ observed more than five minutes before the advertised reset, is recorded (`reset
 Details (`i`) show `past:` with the observation time and the previous usage and reset time. This is historical
 evidence of a usage drop; its cause is not known. Cards reserve `@` for the next scheduled reset and show no
 lightning symbol for past events. For a day after a weekly window emptied early, the lower border of
-that provider's panel says so beside the usage line: `Early reset detected 08:53 · #1 was 79%`.
+that provider's panel says so beside the usage line: `Early reset 2h ago · #1 was 79%`.
 
 **Accounts without a reported 5-hour window.** Verified Ultra accounts are exempt according to Anthropic's
 plan guide, but missing usage data alone does not establish verification. Some responses omit the short window;
@@ -242,9 +242,9 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 
 ## Next panel
 
-What happens next across every account on the board, in time order: resets of windows in use, windows that reach 100%
-before their reset at the recent pace (`~`), and coupon expiries. On Ultra and Special plans the 5-hour window is listed
-only when it is at 90% or about to fill. `⟲1` after a full window means the account holds a reset coupon. Windows of one account that reset together share a
+What happens next across every account on the board, in time order: resets of windows in use and coupon
+expiries. When a window may fill at the recent pace is an estimate and stays on its card (`~`). On Ultra and Special plans
+the 5-hour window is listed only from 90%. `⟲1` after a full window means the account holds a reset coupon. Windows of one account that reset together share a
 row, and `+3 later` counts what did not fit. Above them, one row per provider whose old sessions still use the login from
 before a switch. Facts about a single account are in its details (`i`).
 

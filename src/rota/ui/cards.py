@@ -48,7 +48,6 @@ class CardData:
     samples: tuple[tuple[tuple[float, float], ...], ...]
     rhythm: list[float] | None = None  # 168 hour-of-week weights, for account details
     early: tuple[tuple[float, float, float] | None, ...] = ()  # per window: latest off-schedule reset
-    built_at: float | None = None  # when the forecasts were made; their minutes count from here
 
     @property
     def color(self):
@@ -130,7 +129,7 @@ def build_card(account, history, now, preloaded=None) -> CardData:
         )
         forecasts.append(estimate(account, w, s, now))
         early.append(lookup(account.key, w.key, now) if lookup else None)
-    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early), built_at=now)
+    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early))
 
 
 def current_forecast(data: CardData, index, now) -> Estimate:
@@ -159,8 +158,8 @@ def early_mark(window, event, now):
 
 
 def early_reset_news(cards, now) -> tuple[str, str]:
-    """(" 08:53", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows
-    emptied before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
+    """("Early reset 2h ago", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows emptied
+    before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
     coupon and a plan change look the same, so no cause is named."""
     seen, was = 0.0, {}
     for data in cards:
@@ -174,17 +173,15 @@ def early_reset_news(cards, now) -> tuple[str, str]:
                 was[a.slot] = max(was.get(a.slot, 0), event[2])
     if not was:
         return "", ""
-    at = datetime.fromtimestamp(seen)
-    clock = f"{at:%H:%M}" if at.date() == datetime.fromtimestamp(now).date() else f"{at:%m/%d %H:%M}"
+    hours = int((now - seen) // 3600)
     used = ", ".join(f"#{slot} was {_int_pct(v)}%" for slot, v in was.items())
-    return f" {clock}", used
+    return f"Early reset {hours or '<1'}h ago", used
 
 
 def panel_footer(cards, decision, now, width, reason=True) -> Text:
-    """The line on a panel's lower border (`cards` unfiltered, so that a hidden pool's reset still counts): early reset news for a day, then the rotation state. Too narrow for
-    both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
-    clock, used = early_reset_news(cards, now)
-    news = f"Early reset detected{clock}" if clock else ""
+    """The line on a panel's lower border: early reset news for a day, then the rotation state. `cards` come
+    unfiltered, so that a hidden pool's reset still counts. Too narrow for both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
+    news, used = early_reset_news(cards, now)
     state = decision.reason if reason else ""
     if not news:
         return Text(state, style=MUTED)
@@ -193,13 +190,12 @@ def panel_footer(cards, decision, now, width, reason=True) -> Text:
         (news, state),
         (news, state.split(" · ")[0]),
         (news,),
-        (news[: -len(clock)],),
     ):
         parts = [p for p in parts if p]
         if len(" · ".join(parts)) <= width:
             if decision.target and state and state not in parts:
                 break
-            line = Text(parts[0], style=OK)
+            line = Text(news, style=OK)
             line.append("".join(f" · {p}" for p in parts[1:]), style=MUTED)
             return line
     return Text(state, style=MUTED)
