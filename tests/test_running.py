@@ -284,7 +284,7 @@ def test_a_call_belongs_to_the_family_of_the_model_not_of_the_cli():
     calls = [("agy", "codex", "c1", ""), ("agy", "agy", "c2", "c2"), ("claude", "claude", "", "gone")]
     run = build([], [], calls, Models(rows))
     assert run.calls == (("claude", "codex", 1),)  # Antigravity running a Claude model
-    assert set(run.own) == {("agy", "gemini-4-carbon", 1), ("claude", "unknown", 1)}
+    assert set(run.own) == {("agy", "gemini-4-carbon", 1), ("claude", "", 1)}
 
 
 CALLS = (("claude", "codex", 14), ("codex", "claude", 2), ("agy", "claude", 6), ("claude", "agy", 3))
@@ -328,6 +328,13 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
         centre = rows[0].index("● Claude") + 4
         side = {m[0]: m.start() < centre for row in rows[1:base] for m in re.finditer(r"\d+", row)}
         assert side == {"14": True, "2": True, "3": False, "6": False}
+
+
+def test_an_own_call_without_a_known_model_only_counts():
+    call, nameless = [("agy", "codex", 7)], ("codex", "", 1)
+    assert picture(call, [nameless])[-1] == " 1 ↻ ● GPT"
+    assert picture(call, [nameless, ("codex", "gpt-6.1-terra", 5)])[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
+    assert picture(call, [nameless], height=1) == ["Calls · 7 days  Gemini → GPT 7 · GPT ↻ 1"]
 
 
 def test_a_direction_without_calls_stays_as_a_faint_lane():

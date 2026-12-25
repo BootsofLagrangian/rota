@@ -66,10 +66,11 @@ class _Canvas:
 
 def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:
     """`↻ haiku-5-5 31 · opus-5-6 12 · +4`: the family's own models by count, as many as fit. `before` puts them
-    on the other side of the node: `31 haiku-5-5 ↻`."""
-    models = [(m, n) for family, m, n in own if family == node]
+    on the other side of the node: `31 haiku-5-5 ↻`. Calls whose model is not known only count."""
+    models = [(m, n) for family, m, n in own if family == node and m]
+    nameless = sum(n for family, m, n in own if family == node and not m)
     for shown in range(min(most, len(models)), -1, -1):
-        rest = sum(n for _, n in models[shown:])
+        rest = nameless + sum(n for _, n in models[shown:])
         parts = [f"{short_model(m)} {n}" for m, n in models[:shown]]
         if rest:
             parts.append(f"+{rest}" if shown else str(rest))
@@ -200,8 +201,8 @@ def _one_line(calls, own, width: int) -> Text:
     for i, (n, a, b, model) in enumerate(sorted(edges, key=lambda e: (-e[0], *e[1:]))):
         row.append(" · " if i else "  ", style=MUTED)
         row.append(NODES[a][2:], style=provider_color(a))
-        row.append(" ↻ " if model else " → ", style=MUTED)
-        row.append(short_model(model) if model else NODES[b][2:], style=provider_color(b))
+        row.append(" ↻" if a == b else " → ", style=MUTED)
+        row.append((model and f" {short_model(model)}") if a == b else NODES[b][2:], style=provider_color(b))
         row.append(f" {n}", style=FG)
     return fit(row, width)
 
