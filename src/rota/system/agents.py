@@ -22,7 +22,8 @@ from pathlib import Path
 
 from . import procs
 
-NAMES = ("claude", "codex", "agy")
+# Process name → provider. Where `agy` is a launcher script, the program itself runs as `agy-bin`.
+NAMES = {"claude": "claude", "codex": "codex", "agy": "agy", "agy-bin": "agy"}
 OWN = "rota"  # what rota starts itself (token renewal, `rota doctor`) works like any agent, but no agent called it
 TOUCHED_S = 180  # a session file written this recently means that the agent is working
 
@@ -118,10 +119,15 @@ def scan(now: float | None = None) -> list[Agent] | None:
 
     out = []
     for pid, (name, _, ticks) in table.items():
-        if name not in NAMES:
+        provider = NAMES.get(name)
+        if provider is None:
             continue
-        sessions, busy = _claude_session(pid, ticks) if name == "claude" else _open_sessions(pid, name, now)
+        sessions, busy = (
+            _claude_session(pid, ticks) if provider == "claude" else _open_sessions(pid, provider, now)
+        )
         place = os.path.basename(_link(f"/proc/{pid}/cwd"))
         started = boot + int(ticks) / hz
-        out.append(Agent(pid, f"{boot_id}:{pid}:{ticks}", name, started, caller(pid), place, sessions, busy))
+        out.append(
+            Agent(pid, f"{boot_id}:{pid}:{ticks}", provider, started, caller(pid), place, sessions, busy)
+        )
     return sorted(out, key=lambda a: a.started)

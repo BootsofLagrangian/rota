@@ -472,23 +472,24 @@ def test_a_call_counts_once_per_process(tmp_path):
 
 @pytest.mark.skipif(not agents.available(), reason="needs /proc")
 def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path):
-    for name, real in (("claude", "sh"), ("rota", "sh"), ("codex", "sleep")):
+    for name, real in (("claude", "sh"), ("rota", "sh"), ("codex", "sleep"), ("agy-bin", "sleep")):
         shutil.copy(Path(shutil.which(real)).resolve(), tmp_path / name)
     if subprocess.run([tmp_path / "codex", "0"]).returncode:
         pytest.skip("sleep is a multi-call binary here")
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)}
-    script = f"{tmp_path}/codex 30 & {tmp_path}/rota -c '{tmp_path}/codex 30 & wait' & wait"
+    script = f"{tmp_path}/codex 30 & {tmp_path}/agy-bin 30 & {tmp_path}/rota -c '{tmp_path}/codex 30 & wait' & wait"
     caller = subprocess.Popen(
         [tmp_path / "claude", "-c", script], cwd=tmp_path, env=env, start_new_session=True
     )
     try:
         for _ in range(50):
             here = [a for a in agents.scan() if a.place == tmp_path.name]
-            if [a.provider for a in here].count("codex") == 2:
+            if sorted(a.provider for a in here) == ["agy", "claude", "codex", "codex"]:
                 break
             time.sleep(0.1)
         codex = [a.parent for a in here if a.provider == "codex"]
         assert sorted(codex, key=bool) == [None, caller.pid]  # the one started through rota has no caller
+        assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]  # runs as `agy-bin`
         assert all(abs(a.started - time.time()) < 60 for a in here)
         dead = subprocess.Popen([tmp_path / "codex", "0"])  # exited, not reaped yet
         time.sleep(0.3)
