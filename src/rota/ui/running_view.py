@@ -18,7 +18,7 @@ from .text import fit, money, provider_color
 from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
 
 SIDE_BY_SIDE = 100  # from this width the graph stands beside the tree
-GRAPH_MAX, GRAPH_ROWS = 66, 9
+GRAPH_MAX, GRAPH_ROWS = 66, 11
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 
 

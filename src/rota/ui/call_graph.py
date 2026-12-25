@@ -1,8 +1,9 @@
 """Who calls whom, drawn as a graph: Claude, GPT and Gemini as nodes, calls as arrows with their count.
 
 The top seat goes to whoever calls the others most; the other two sit below. What a node calls within its
-own family (subagents mostly) stands beside it by model: `↻ haiku-5-5 31`. An arrow has its caller's colour:
-bright while such a call is running, dim when it is only history."""
+own family (subagents mostly) stands beside it by model: `↻ haiku-5-5 31`. Two nodes that
+call each other have a lane per direction, in its caller's colour: bright while such a call is running, dim when
+it is only history, a faint trace when there was none."""
 
 from __future__ import annotations
 
@@ -12,12 +13,13 @@ from rich.color import Color
 from rich.text import Text
 
 from .text import fit, provider_color, short_model
-from .theme import FG, MUTED, PANEL
+from .theme import CAP, FG, MUTED, PANEL
 
 MIN_WIDTH, MIN_HEIGHT = 46, 5
-MAX_ROWS = 9
+MAX_ROWS = 11
+TWO_LANES = 7  # rows from which the two lower nodes get a lane per direction
+BUSY = 50  # calls from which a line is drawn double
 BETWEEN = 18  # cells that stay free between the two lower nodes
-GAP = 4.0  # braille dots between the two lines of a pair
 SHIFT = 4  # cells that the top node may move for its own calls
 NODES = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
 TITLE = "Calls · 7 days"
@@ -77,21 +79,75 @@ def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> st
     return ""
 
 
-def _weight(n: int, rows: int) -> float:
-    """Thickness of a line in braille dots: 1 for a single call, the most that the height allows from 100 calls."""
-    most = max(2.0, (rows - 2) * 0.75)
-    return 1 + (most - 1) * min(1.0, math.log10(max(1, n)) / 2)
+def _strands(n: int) -> int:
+    """How many dots thick a line is: thin, and double once there are BUSY calls. The count says the rest."""
+    return 2 if n >= BUSY else 1
 
 
-def _across(weight: float) -> list[float]:
-    """Where to put the strands of a line that thick, measured from its middle."""
-    strands = max(1, round(weight * 2) - 1)
-    return [(i - (strands - 1) / 2) / 2 for i in range(strands)]
+def _curve(start, corner, end) -> list[tuple[float, float]]:
+    """Points along a line that leaves `start` towards `corner` and arrives at `end` from there."""
+    steps = 4 * int(abs(end[0] - start[0]) + abs(end[1] - start[1])) + 1
+    out = []
+    for i in range(steps + 1):
+        t = i / steps
+        out.append(
+            tuple((1 - t) ** 2 * p + 2 * t * (1 - t) * c + t * t * q for p, c, q in zip(start, corner, end))
+        )
+    return out
+
+
+def _dots(points, offset: float = 0.0) -> list[tuple[int, int]]:
+    """The dots of a one-dot line along `points`, moved sideways by `offset`, without doubled corners."""
+    out: list[tuple[int, int]] = []
+    for (x, y), (x2, y2) in zip(points, points[1:]):
+        length = math.hypot(x2 - x, y2 - y) or 1.0
+        dot = (round(x - (y2 - y) / length * offset), round(y + (x2 - x) / length * offset))
+        if out and dot == out[-1]:
+            continue
+        if len(out) > 1 and abs(dot[0] - out[-2][0]) <= 1 and abs(dot[1] - out[-2][1]) <= 1:
+            out.pop()
+        out.append(dot)
+    return out
+
+
+class _Lane:
+    """One direction between two nodes: its line, its arrowhead and its count. A direction without calls stays
+    as a faint trace beside the one that has some, so that a pair always reads as two lanes."""
+
+    def __init__(self, points, count: int, color: str, head: tuple[int, int, str]):
+        self.points, self.count, self.color, self.head = points, count, color, head
+
+    def draw(self, canvas) -> None:
+        if not self.count:
+            for x, y in _dots(self.points)[::3]:
+                canvas.dot(x, y, CAP)
+            return
+        strands = _strands(self.count)
+        for i in range(strands):
+            for x, y in _dots(self.points, i - (strands - 1) / 2):
+                canvas.dot(x, y, self.color)
+
+    def cells(self) -> set[tuple[int, int]]:
+        return {(x // 2, y // 4) for x, y in _dots(self.points)}
+
+
+def _place_count(canvas, lane: _Lane, others: set[tuple[int, int]]) -> bool:
+    """Write the count on its own line, as near its middle as the names, arrowheads and other lines allow."""
+    text, path = f" {lane.count} ", _dots(lane.points)
+    order = sorted(range(len(path)), key=lambda i: abs(i - len(path) // 2))
+    for taken in ({*canvas.text, *others}, canvas.text):
+        for i in order:
+            x, y = path[i][0] // 2 - len(text) // 2, path[i][1] // 4
+            cells = [(x + k, y) for k in range(len(text))]
+            if x >= 0 and x + len(text) <= canvas.width and not any(c in taken for c in cells):
+                canvas.put(x, y, text, f"bold {FG}")
+                return True
+    return False
 
 
 def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) -> None:
-    """Two nodes on one row: `◀ 4 ⠒⠒⠒⠶⠶⠶ 14 ▶`. Each number stands at the arrowhead it belongs to, and so does the
-    half of the line that has its caller's colour."""
+    """Both directions between two nodes on one row, for a graph too low for two lanes: `◀ 4 ⠤⠤⠤⠤⠤ 14 ▶`. Each half
+    of the line has its caller's colour."""
     head = f"◀ {back} " if back else ""
     tail = f" {forth} ▶" if forth else ""
     canvas.put(start, y, head, f"bold {colors[1]}")
@@ -100,66 +156,41 @@ def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) 
     middle = (first + last) // 2 if forth and back else last if back else first
     for x in range(first, last):
         n, color = (back, colors[1]) if x < middle else (forth, colors[0])
-        thick = min(4, round(_weight(n, 7)))
-        for dot in range(thick):
-            canvas.dot(x, 4 * y + (4 - thick) // 2 + dot, color)
+        for dot in range(_strands(n)):
+            canvas.dot(x, 4 * y + 2 - dot, color)
 
 
-def _slanted(canvas, top, low, down: int, up: int, colors, left: bool) -> None:
-    """The top node and one below it: one line per direction, as thick as its count says, so that two lines mean
-    calls both ways. `▼` and `▲` sit right at the node that is called, with nothing drawn around them."""
-    rows = low[1] - top[1] + 1
-    both = bool(down and up)
-    x0 = (top[0] + len(top[2]) / 2 + (-1 if left else 1) * (2 if both else 1)) * 2
-    x1 = (low[0] + len(low[2]) / 2) * 2
-    y0, y1 = 4.0 * top[1] + 4, 4.0 * low[1]
-    length = math.hypot(x1 - x0, y1 - y0) or 1.0
-    # Across the line, outwards: away from the other lower node.
-    nx, ny = (y1 - y0) / length, (x0 - x1) / length
-    if left:
-        nx, ny = -nx, -ny
-    heads = []
-    for count, side, color, forward in ((down, 1, colors[0], True), (up, -1, colors[1], False)):
-        if not count:
-            continue
-        weight = _weight(count, rows) * (0.7 if both else 1)
-        away = side * (GAP + weight) / 2 if both else 0.0
-        ax, ay, bx, by = x0 + nx * away, y0 + ny * away, x1 + nx * away, y1 + ny * away
+def _beside(a, b, y: int, forth: int, back: int, colors) -> list[_Lane]:
+    """The lanes between the two lower nodes: one bends over the row of the names, the other under it."""
+    left, right = a[0] + len(a[2]), b[0] - 1
+    first, last = 2 * left + 2, 2 * right - 4
+    over = _curve((first, 4 * y + 3), ((first + last) / 2, 4 * y - 3), (last, 4 * y + 3))
+    tip = left - 2
+    first, last = 2 * (b[0] + 1), 2 * (tip + 2)
+    under = _curve((first, 4 * y + 4), ((first + last) / 2, 4 * y + 10), (last, 4 * y + 4))
+    return [
+        _Lane(over, forth, colors[0], (right - 1, y, "▶")),
+        _Lane(under, back, colors[1], (tip, y + 1, "▲")),
+    ]
 
-        def column(row: int, ax=ax, ay=ay, bx=bx, by=by) -> float:
-            """Where the line crosses that row, in cells."""
-            return (ax + (bx - ax) * min(1.15, max(-0.15, (4 * row + 2 - ay) / ((by - ay) or 1)))) / 2
 
-        tip = low[1] - 1 if forward else top[1] + 1
-        head = column(tip)
-        if forward:
-            head = min(low[0] + len(low[2]) - 1, max(low[0], head))
-        else:  # the arrowheads from both sides stay apart under the top node
-            centre, end = top[0] + len(top[2]) / 2, top[0] + len(top[2]) - 1
-            head = max(top[0], min(head, centre - 2)) if left else max(min(head, end), centre + 1)
-        head = int(head)
-        heads.append((head, tip, "▼" if forward else "▲", f"bold {color}"))
-        from_right = forward == left  # the side on which the line arrives at its arrowhead
-        for offset in _across(weight):
-            for i in range(-int(length * 0.3), int(length * 2.3) + 1):
-                t = i / (length * 2)
-                x, y = ax + (bx - ax) * t + nx * offset, ay + (by - ay) * t + ny * offset
-                cell, row = round(x) // 2, round(y) // 4
-                if not top[1] < row < low[1] or (
-                    row == tip and not (cell > head + 1 if from_right else cell < head - 1)
-                ):
-                    continue  # never into the rows of the names, nor next to or past the arrowhead
-                canvas.dot(x, y, color)
-        # Opposite counts one row apart, each on its own side of the pair: none covers a part of another.
-        row = top[1] + (rows - 1) // 2 + (1 if both and not forward else 0)
-        text, x = f" {count} ", column(row)
-        if not both:
-            x -= len(text) / 2
-        elif forward == left:  # to the left of its line
-            x -= len(text) - 1
-        canvas.put(round(x), row, text, f"bold {FG}")
-    for x, row, arrow, style in heads:
-        canvas.put(x - 1, row, f" {arrow} ", style)
+def _slanted(top, low, down: int, up: int, colors, left: bool) -> list[_Lane]:
+    """The lanes between the top node and one below it. Each leaves its caller sideways and arrives straight at
+    the node that is called: down on the outside to a `▼` above that node, up on the inside to a `▲` under it."""
+    width, tip = len(top[2]), low[1] - 1
+    side = -1 if left else 1
+    out = 2 * (top[0] - 1) + 1 if left else 2 * (top[0] + width)
+    into = low[0] + 1 if left else low[0] + len(low[2]) - 2
+    bend = 2 * into + (1 if left else 0)
+    outer = _curve((out, 4 * top[1] + 5), (bend, 4 * top[1] + 5), (bend, 4 * tip - 1))
+    centre = top[0] + ((width - 1) // 2 - 1 if left else width // 2 + 1)
+    out = 2 * (low[0] + len(low[2])) if left else 2 * (low[0] - 1) + 1
+    bend = 2 * centre + (0 if left else 1)
+    inner = _curve((out - side, 4 * tip + 2), (bend, 4 * tip + 2), (bend, 4 * top[1] + 8))
+    return [
+        _Lane(outer, down, colors[0], (into, tip, "▼")),
+        _Lane(inner, up, colors[1], (centre, top[1] + 1, "▲")),
+    ]
 
 
 def _one_line(calls, own, width: int) -> Text:
@@ -195,6 +226,8 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
     if width < MIN_WIDTH or (below and height < MIN_HEIGHT):
         return [_one_line(calls, own, width)]
     rows = min(height, MAX_ROWS) if below else 1
+    across = len(below) == 2 and (count.get((below[0], below[1])) or count.get((below[1], below[0])))
+    base = rows - 2 if across and rows >= TWO_LANES else rows - 1  # the row of the lower names
     canvas = _Canvas(width, rows)
     canvas.put(0, 0, TITLE, f"bold {FG}")
     at, beside = {}, {}  # {node: (left cell, row, name)}, {node: its own calls}
@@ -204,10 +237,10 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
         need = len(_own_calls(own, below[0], room, 1, before=True))
         beside[node] = _own_calls(own, node, room - min(need, room // 2), 1)
         room -= len(beside[node])
-        at[node] = (width - 1 - len(NODES[node]) - len(beside[node]), rows - 1, NODES[node])
+        at[node] = (width - 1 - len(NODES[node]) - len(beside[node]), base, NODES[node])
     for node in below[:1]:
         beside[node] = _own_calls(own, node, room, 1, before=True)
-        at[node] = (1 + len(beside[node]), rows - 1, NODES[node])
+        at[node] = (1 + len(beside[node]), base, NODES[node])
     # The top one stands midway between them, a little to the left when its own calls need the room.
     name = NODES[top]
     middle = (width - len(name)) // 2
@@ -227,14 +260,27 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
         canvas.put(x, y, name, f"bold {provider_color(node)}")
         outer = node == next(iter(below), None)
         canvas.put(x - len(beside[node]) if outer else x + len(name), y, beside[node], color(node, node))
-    if len(below) == 2:
+    lanes = []
+    if across:
         a, b = below
-        forth, back = count.get((a, b), 0), count.get((b, a), 0)
-        if forth or back:
-            start = at[a][0] + len(NODES[a]) + 1
-            _level(canvas, start, at[b][0] - 1, rows - 1, forth, back, (color(a, b), color(b, a)))
+        forth, back, colors = count.get((a, b), 0), count.get((b, a), 0), (color(a, b), color(b, a))
+        if base < rows - 1:
+            lanes += _beside(at[a], at[b], base, forth, back, colors)
+        else:
+            _level(canvas, at[a][0] + len(NODES[a]) + 1, at[b][0] - 1, base, forth, back, colors)
     for node in below:
         down, up = count.get((top, node), 0), count.get((node, top), 0)
-        colors = (color(top, node), color(node, top))
-        _slanted(canvas, at[top], at[node], down, up, colors, left=node == below[0])
+        if down or up:
+            colors = (color(top, node), color(node, top))
+            lanes += _slanted(at[top], at[node], down, up, colors, left=node == below[0])
+    used = [lane for lane in lanes if lane.count]
+    for lane in sorted(lanes, key=lambda lane: lane.count):
+        lane.draw(canvas)
+    for lane in used:
+        x, y, arrow = lane.head
+        canvas.put(x - 1, y, f" {arrow} ", f"bold {lane.color}")
+    for lane in used:
+        others = set().union(*(other.cells() for other in lanes if other is not lane))
+        if not _place_count(canvas, lane, others):
+            return [_one_line(calls, own, width)]
     return canvas.lines()

@@ -253,13 +253,16 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ○ idle  Codex 3 · Antigravity 2
 
 Calls · 7 days           ● Claude ↻ haiku-5-5 31 · opus-5-6 12
-                   ⢀⣀⣴⠾⠛⠉  ▲  ▲  ⠈⠙⠳⢦⣄⡀
-                ⣀⣴⠶⠛⠉ ⢀⣠⠔⠚⠁    ⠈⠙⠲⢦⣄⡀ ⠉⠛⠦⣤⣀
-            14 ⠟⠉⠁⢀⣠⠴⠚⠁            ⠈⠙⠓⠦⣄⡀ ⠉⠛⠶ 3
-        ⣀⣤⡶⠟⠋⠁⢀⣀ 2                      ⠉ 6 ⣀ ⠈⠙⠳⢦⣄⡀
-    ⣀⣤⡶⠟⠋⠁ ⣀⠴⠒⠉                             ⠉⠙⠲⢦⣄⡀ ⠉⠛⠶⣤⣀
-  ▼ ⠋⠁ ⣀⠤⠒⠉                                     ⠈⠙⠓⠦⣤⡀ ⠉ ▼
- ● GPT ◀ 4 ⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ 1 ▶ ● Gemini
+             ⢀⣀⡠⠤⠤⠤⠔⠒⠒⠒⠒⠒  ▲  ▲  ⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⣀⣀⡀
+        ⢀ 14 ⠁             ⡇  ⢸               ⠈ 3 ⠤⢄⡀
+      ⡠⠊⠁                 ⢠⠃  ⠘⡄                    ⠈⠑⠤⡀
+    ⡠⠊                    ⡜    ⢣                       ⠈⠢⡀
+   ⡜                    ⢀⠜      ⠑⢄                       ⠈⢆
+  ⢠⠃                  ⡠⠔⠁         ⠑⢄⡀                     ⠘⡄
+  ⢸              ⢀ 2 ⠉              ⠈⠒ 6                   ⡇
+  ▼   ⠠⠤⠤⠤⠤⠤⠒⠒⠒⠉⠉⠁                       ⠉⠉⠑⠒⠒⠒⠤⠤⠤⠤⠤⠄      ▼
+ ● GPT ⣀⣀⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉ 1 ⠉⠉⠉⠉⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⣀⣀ ▶ ● Gemini
+    ▲ ⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⢄⣀⣀⣀⣀⣀⣀⣀⣀ 4 ⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠊⠉⠁
 ```
 
 The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
@@ -271,10 +274,10 @@ rota lists processes every five seconds (a few milliseconds each) and reads only
 names of the session files they hold: no transcript and no command line. Linux and WSL only; elsewhere Pulse takes the
 space.
 
-**Calls** shows who called whom, one line per direction, with `▼` or `▲` at the node that was called: each arrow carries its count, grows thicker with it, and has its caller's colour, bright while
-such a call runs.
-The top seat goes to whoever
-calls the others most. A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
+**Calls** shows who called whom. A pair of nodes has two lanes, one per direction: a line in its caller's colour that ends in an
+arrowhead at the node that was called and carries its count, bright while such a call runs, double from 50 calls. A faint
+dotted lane means no calls that way. The top seat goes to whoever calls the others most.
+A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
 stand beside it by model: `↻ haiku-5-5 31`. Subagents of Claude Code come from the token ledger, so their last seven days
 are there from the start. Calls between CLIs are counted from the day this version first ran; one shorter than about five
 seconds can be missed, and an agent started inside `tmux` or detached from its caller has no arrow. A session that keeps
