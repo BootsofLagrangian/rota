@@ -2,7 +2,7 @@
 
 The layout is planned from the terminal size on every resize: provider panels are arranged in as many
 columns as the width allows, then the richest card density (full → compact → dense) that still fits every
-account on screen is chosen, and whatever height is left over goes to Next and Pulse under the cards.
+account on screen is chosen, and whatever height is left over goes to Running now and Pulse under the cards.
 
 The board lives in submodules; this package re-exports every name the former single-file `rota.ui`
 defined, so `from rota.ui import ...` keeps working:
@@ -16,7 +16,7 @@ defined, so `from rota.ui import ...` keeps working:
 - dialogs: modal screens
 - layout: provider panels, Plan, masonry and BoardLayoutMixin
 - panes: selection, top line, status line, row under the cards (BoardPanesMixin)
-- next_view: the Next panel, coming resets and expiries across accounts
+- running_view: the Running now panel, the agents at work as a call tree
 - app: MonitorApp and BoardScreen
 """
 
@@ -103,7 +103,6 @@ from .layout import (
     ProviderPanel,
     stack_panels,
 )
-from .next_view import NextPanel, event_lines, upcoming
 from .panes import (
     BoardPanesMixin,
 )
@@ -111,6 +110,7 @@ from .pulse_view import (
     PulsePanel,
     _stack_pulse_blocks,
 )
+from .running_view import RunningPanel, running_lines
 from .text import (
     _int_pct,
     _is_short_window,
@@ -187,9 +187,8 @@ from .theme import (
 )
 
 __all__ = [
-    "NextPanel",
-    "event_lines",
-    "upcoming",
+    "RunningPanel",
+    "running_lines",
     "ACCENT",
     "ALERT_BAD",
     "ALERT_OK",

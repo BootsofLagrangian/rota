@@ -662,6 +662,20 @@ class Ledger:
                 (since,),
             ).fetchall()
 
+    def spend_since(self, since: float) -> list[tuple[str, str, float]]:
+        """(provider, transcript, USD at API prices) of the requests newer than `since`."""
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT provider, source, model, sum(input), sum(output), sum(cache_read), sum(cache_write) "
+                "FROM recent_requests WHERE ts >= ? GROUP BY 1, 2, 3",
+                (since,),
+            ).fetchall()
+        spent: dict[tuple[str, str], float] = {}
+        for provider, source, model, *tokens in rows:
+            usd = self.prices.cost(model, *(t or 0 for t in tokens)) or 0.0
+            spent[provider, source] = spent.get((provider, source), 0.0) + usd
+        return [(p, s, usd) for (p, s), usd in spent.items()]
+
     def requests_by_account(self, provider: str, since: float):
         """(account_id or None, request count, last ts) per login that made requests for `provider` since `since`."""
         with self.history.connect() as db:

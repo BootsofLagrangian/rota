@@ -43,6 +43,7 @@ class Monitor:
         self.ledger = Ledger(self.history, roots={} if not ledger else None, prices=self.prices)
         self.directory = directory
         self.mutex = threading.RLock()
+        self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
         try:
@@ -203,8 +204,27 @@ class Monitor:
             credit_prefs=self.credit_prefs,
         )
 
+    @property
+    def sees_agents(self) -> bool:
+        from ..system import agents
+
+        return agents.available()
+
+    def running(self, now: float):
+        """The call tree of the agents running on this machine, or None where processes cannot be listed. Each
+        look also records which agent started which."""
+        from ..domain import running
+        from ..system import agents
+
+        found = agents.scan(now)
+        if found is None:
+            return None
+        self.history.note_calls(running.new_calls(found, now))
+        spend = self.ledger.spend_since(now - running.SPEND_WINDOW_S)
+        return running.build(found, spend, self.history.calls_since(now - running.CALLS_WINDOW_S))
+
     def stale_holders(self, providers: list[str]):
-        """`(last switch per provider, processes that predate it)` for the board's Next panel and account details."""
+        """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""
         from . import aftercare
 
         switches = {p: self.history.last_switch(p) for p in providers}

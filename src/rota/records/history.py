@@ -13,6 +13,7 @@ from ..domain.models import Account
 RESET_DROP = 5.0  # points a window must fall back by to count as a reset
 RESET_MARGIN = 300.0  # seconds before the advertised reset time: earlier than this is off-schedule
 RESET_KEEP = 30 * 86400  # how long off-schedule reset events are retained
+CALLS_KEEP = 30 * 86400
 
 
 class History:
@@ -39,10 +40,12 @@ class History:
                 CREATE TABLE IF NOT EXISTS resets (
                     account TEXT, window TEXT, at REAL, scheduled REAL, used_before REAL,
                     PRIMARY KEY (account, window, at));
+                CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
 
+        self._noted_calls: set[str] = set()
         self._backfill_resets()
 
     def _backfill_resets(self):
@@ -121,6 +124,24 @@ class History:
             "INSERT OR IGNORE INTO resets VALUES (?, ?, ?, ?, ?)",
             (account, window, observed, prev_reset, prev_used),
         )
+
+    def note_calls(self, calls) -> None:
+        """Remember agents started by another agent: (key, time, caller, callee). A key is one process, so a call
+        counts once however often, and from however many boards, it is seen."""
+        new = [c for c in calls if c[0] not in self._noted_calls]
+        if not new:
+            return
+        with self.connect() as db:
+            db.executemany("INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?)", new)
+            db.execute("DELETE FROM calls WHERE at < ?", (max(c[1] for c in new) - CALLS_KEEP,))
+        self._noted_calls.update(c[0] for c in new)
+
+    def calls_since(self, since: float) -> list[tuple[str, str, int]]:
+        with self.connect() as db:
+            return db.execute(
+                "SELECT caller, callee, count(*) FROM calls WHERE at >= ? GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2",
+                (since,),
+            ).fetchall()
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):
         """Record an off-schedule reset directly (demo seeding, imports)."""

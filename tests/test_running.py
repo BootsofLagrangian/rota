@@ -1,22 +1,30 @@
-"""The Next panel and the layout that puts it, and Pulse, under cards laid side by side."""
+"""The Running now panel, and the layout that puts it, and Pulse, under cards laid side by side."""
 
+import os
+import shutil
+import subprocess
 import time
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled
 from rota.domain.models import Account, Benefit, Window
 from rota.domain.pulse import Pulse
+from rota.domain.running import Node, Running, build, new_calls
 from rota.engine.monitor import Monitor
 from rota.engine.replay import pack, unpack
 from rota.providers.builtin import benefits_from_usage
 from rota.providers.demo import providers, seed_history
+from rota.system import agents
 from rota.system.procs import Stale
-from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, event_lines, upcoming
-from rota.ui.cards import legend_lines, panel_footer
-from rota.ui.next_view import attention
+from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
+from rota.ui.cards import benefit_line, legend_lines, panel_footer
+from rota.ui.running_view import attention, call_lines, only
 
 NOW = 1_800_000_000.0
 HOUR, DAY = 3600.0, 86400.0
@@ -37,41 +45,6 @@ def card(slot, *windows, benefits=(), forecasts=None, **kw):
     return CardData(a, forecasts or tuple(Estimate(None, "?") for _ in windows), tuple(() for _ in windows))
 
 
-def test_events_are_in_time_order_across_accounts_and_leave_out_unused_windows():
-    cards = [
-        card(
-            "1",
-            Window("weekly", "Weekly", 40.0, NOW + 2 * DAY),
-            Window("fable", "Fable", 8.0, NOW + 2 * DAY + 30),
-        ),
-        card(
-            "2",
-            Window("fiveHour", "5 hour", 0.0, NOW + HOUR),  # idle: nothing comes back at its reset
-            Window("weekly", "Weekly", 90.0, NOW + 3 * DAY),
-            forecasts=(Estimate(None, "?"), Estimate(120, "Growing")),  # an estimate is not an event
-            benefits=(Benefit("Reset coupons", "2 available", expires_at=NOW + DAY),),
-        ),
-        card("3", Window("weekly", "Weekly", 50.0, NOW + HOUR), disabled=True),
-        card("4", benefits=(Benefit("Reset coupons", "0 available", expires_at=NOW + HOUR),)),
-        card("5", Window("weekly", "Weekly", 50.0, NOW - 1)),
-    ]
-    assert [(e.slot, e.what, e.urgent) for e in upcoming(cards, NOW)] == [
-        ("2", "first of 2 coupons expires", True),
-        ("1", "Weekly, Fable reset", False),
-        ("2", "Weekly resets", False),
-    ]
-
-
-def test_grouped_resets_take_the_earliest_time_and_percentages_never_round_to_a_limit():
-    cards = [
-        card("1", Window("a", "A", 5.0, NOW + 720), Window("b", "B", 99.6, NOW + 600)),
-        card("2", Window("weekly", "Weekly", 0.4, NOW + 660)),
-    ]
-    events = upcoming(cards, NOW)
-    assert [(e.slot, e.at) for e in events] == [("1", NOW + 600), ("2", NOW + 660)]
-    assert " 99%" in event_lines(events, 64, 4, NOW)[0].plain
-
-
 def test_a_panel_measured_for_pulse_draws_all_of_it():
     days = [(d, 5.0) for d in ("Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Today")]
     data = Pulse(api_cost={"claude": 240.0}, today_cost=5.0, daily_cost=days)
@@ -80,19 +53,6 @@ def test_a_panel_measured_for_pulse_draws_all_of_it():
             rows = PulsePanel.rows_needed(data, width, room)
             shown = [x.plain for x in PulsePanel.body_lines(data, width, rows)]
             assert rows <= room and shown == [x.plain for x in PulsePanel.body_lines(data, width, room)]
-
-
-def test_event_rows_fit_every_width_and_say_what_is_left_out():
-    cards = [card(str(i), Window("weekly", "Weekly", 10.0 + i, NOW + i * DAY)) for i in range(1, 9)]
-    events = upcoming(cards, NOW)
-    for width in (24, 40, 64, 120, 230):
-        lines = event_lines(events, width, 4, NOW)
-        assert len(lines) <= 4 and all(line.cell_len == width for line in lines), width
-    narrow = "\n".join(line.plain for line in event_lines(events, 64, 4, NOW))
-    assert "+5 later" in narrow and "#3" in narrow and "#4" not in narrow
-    wide = "\n".join(line.plain for line in event_lines(events, 230, 4, NOW))
-    assert "later" not in wide and all(f"#{i} " in wide for i in range(1, 9))
-    assert "Nothing resets" in event_lines([], 40, 4, NOW)[0].plain
 
 
 def test_coupon_expiry_survives_the_reading_the_snapshot_and_the_replay_copy():
@@ -124,41 +84,13 @@ def test_requests_billed_to_the_old_login_come_first_and_name_the_action():
     assert attention({}, {"agy": Stale("agy", NOW, old.procs)}, 90) == []
 
 
-def test_five_hour_windows_on_roomy_plans_show_only_when_they_matter():
-    def slots(plan, used, minutes=None):
-        data = card(
-            "1",
-            Window("fiveHour", "5 hour", used, NOW + 2 * HOUR),
-            forecasts=(Estimate(minutes, "?"),),
-            plan=plan,
-        )
-        return [e.what for e in upcoming([data], NOW)]
-
-    for plan in ("Ultra", "Special", "Max 20x"):
-        assert slots(plan, 50.0) == []
-        assert slots(plan, 92.0) == ["5 hour resets"]
-        assert slots(plan, 50.0, minutes=30) == []
-    assert slots("Edu", 50.0) == slots("Pro", 50.0) == slots("", 50.0) == ["5 hour resets"]
-
-
-def test_a_full_window_says_when_the_account_holds_a_coupon():
-    def whats(count, used=100.0, expires_at=None):
-        coupon = Benefit("Reset coupons", f"{count} available", expires_at=expires_at)
-        data = card("1", Window("weekly", "Weekly", used, NOW + DAY), benefits=(coupon,))
-        return [e.what for e in upcoming([data], NOW)]
-
-    assert whats(1) == ["Weekly resets ⟲1"]
-    assert whats(3, expires_at=NOW - 1) == ["Weekly resets ⟲"]  # some are gone, how many is unknown
-    assert whats(1, expires_at=NOW - 1) == whats(0) == whats(1, used=60.0) == ["Weekly resets"]
-
-
 async def settle(app, pilot):
     await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
 
 
-async def test_wide_board_puts_every_provider_side_by_side_with_next_and_pulse_below(tmp_path):
+async def test_wide_board_puts_every_provider_side_by_side_with_agents_and_pulse_below(tmp_path):
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
     app = MonitorApp(monitor, demo=True)
@@ -168,7 +100,7 @@ async def test_wide_board_puts_every_provider_side_by_side_with_next_and_pulse_b
         assert app.plan.density == "full" and app.plan.pulse_below and not app.plan.pulse
         below, board = app.query_one("#below"), app.query_one("#board")
         assert below.region.y == board.region.bottom  # directly under the cards, no gap between
-        assert app.query_one("#next").size.width and app.query_one("#pulse-below").display
+        assert app.query_one("#running").size.width and app.query_one("#pulse-below").display
 
         # A short terminal gives its rows to the cards.
         await pilot.resize_terminal(80, 20)
@@ -178,6 +110,7 @@ async def test_wide_board_puts_every_provider_side_by_side_with_next_and_pulse_b
 
 async def test_providers_go_side_by_side_before_pulse_gets_a_column(tmp_path):
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
     app = MonitorApp(monitor, demo=True)
     async with app.run_test(size=(122, 17)) as pilot:
         await settle(app, pilot)
@@ -186,8 +119,9 @@ async def test_providers_go_side_by_side_before_pulse_gets_a_column(tmp_path):
         assert plan.columns == (("claude",), ("codex",)) and plan.below and not plan.pulse
 
 
-async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path):
+async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_path):
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
     app = MonitorApp(monitor, demo=True)
     async with app.run_test(size=(120, 60)) as pilot:
         await settle(app, pilot)
@@ -196,13 +130,130 @@ async def test_next_grows_when_the_pulse_brings_something_to_attend_to(tmp_path)
         app.stale = {"codex": Stale("codex", time.time(), (SimpleNamespace(role="codex"),))}
         app.arrange()
         await settle(app, pilot)
-        text = app.query_one("#next").render().plain
-        assert "7 requests from old sessions billed to #2" in text and "example.test" not in text
-        assert "resets" in text
-        await pilot.click("#filter-claude")  # a filter shows only that provider's events
+        text = app.query_one("#running").render().plain
+        assert (
+            text.startswith("Codex 7 requests from old sessions billed to #2") and "example.test" not in text
+        )
+        assert "Claude  web" in text and "└─▶ 3 subagents" not in text and "● 3 subagents" in text
+        await pilot.click("#filter-agy")
         await settle(app, pilot)
-        text = app.query_one("#next").render().plain
-        assert "Codex" not in text and "Claude #" in text
+        text = app.query_one("#running").render().plain
+        assert "Antigravity  notes" in text and "web" not in text and "Codex" not in text
+
+
+async def test_pulse_has_the_row_alone_where_processes_cannot_be_listed(tmp_path, monkeypatch):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    monitor.demo_running = None
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(100, 68)) as pilot:
+        await settle(app, pilot)
+        assert app.plan.below and app.query_one("#pulse-below").display
+        assert not app.query_one("#running").display
+    monkeypatch.setattr(agents, "available", lambda: False)
+    assert agents.scan() is None and monitor.running(NOW) is None and not monitor.sees_agents
+
+
+def agent(pid, provider, parent=None, sessions=(), busy=False, age=HOUR):
+    return agents.Agent(pid, f"boot:{pid}:1", provider, NOW - age, parent, f"dir{pid}", sessions, busy)
+
+
+def test_the_tree_joins_callers_callees_subagents_and_spending():
+    home = "/home/user/.claude/projects/-x"
+    found = [
+        agent(1, "claude", sessions=("s1",), busy=True),
+        agent(2, "codex", 1, ("/c/sessions/a.jsonl", "/c/sessions/b.jsonl", "/c/sessions/c.jsonl")),
+        agent(3, "claude", 2, busy=None),  # headless: the CLI gives no status
+        agent(4, "agy", sessions=("conv",)),
+        agent(5, "codex", busy=None),
+        agent(6, "claude", 99),  # its caller is gone
+    ]
+    spend = [
+        ("claude", f"{home}/s1.jsonl", 2.0),
+        ("claude", f"{home}/s1/subagents/agent-1.jsonl", 0.5),
+        ("claude", f"{home}/s1/subagents/workflows/w/agent-2.jsonl", 0.25),
+        ("codex", "/c/sessions/a.jsonl", 1.0),
+        ("codex", "/c/sessions/b.jsonl", 0.125),  # c is open but did nothing
+        ("claude", f"{home}/other.jsonl", 9.0),  # no running process holds it
+    ]
+    run = build(found, spend, [("claude", "codex", 3)])
+    leaf = Node("claude", "dir3", True)
+    codex = Node("codex", "dir2", False, 1.0, 1, 0.125, (leaf,))
+    assert run.roots == (Node("claude", "dir1", True, 2.0, 2, 0.75, (codex,)),)
+    assert dict(run.idle) == {"agy": 1, "codex": 1, "claude": 1}
+    assert (run.working, run.total) == (2, 6)
+
+    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    assert text[0].startswith("● Claude  dir1") and text[0].endswith("$2.0")
+    assert text[1].startswith("├─▶ ○ Codex  dir2") and text[2].startswith("│   ├─▶ ● Claude  dir3")
+    assert text[3].startswith("│   └─▶ ● 1 subagent") and text[4].startswith("└─▶ ● 2 subagents")
+    assert text[5] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
+    assert text[-2:] == ["Calls · 7 days", "Claude ─── 3 ─▶ Codex"]
+    assert only(run, "agy").roots == () and only(run, "codex").roots == run.roots
+
+
+def test_running_lines_fit_any_panel():
+    roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 4, 3.0) for _ in range(6))
+    calls = (("claude", "codex", 14), ("claude", "agy", 3), ("agy", "claude", 6))
+    run = Running(roots, (("codex", 3),), calls, 6, 9)
+    for width in (20, 34, 66, 114):
+        for height in range(1, 30):
+            lines = running_lines(run, width, height)
+            assert len(lines) <= height and all(line.cell_len <= width for line in lines), (width, height)
+    short = [line.plain for line in running_lines(run, 66, 5)]
+    assert "+9 more" in short[3] and short[4].startswith("○ idle")
+    assert [x.plain.rstrip() for x in call_lines(calls, 60, 4)][1:] == [
+        "Claude      ─┬─ 14 ─▶ Codex",
+        "             └─  3 ─▶ Antigravity",
+        "Antigravity ───  6 ─▶ Claude",
+    ]
+    assert "Claude → Codex 14 · Antigravity → Claude 6" in call_lines(calls, 90, 1)[0].plain
+    assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
+
+
+def test_a_call_counts_once_per_process(tmp_path):
+    found = [agent(1, "claude"), agent(2, "codex", 1), agent(3, "agy", 1, age=1.0)]  # 3 just forked
+    calls = new_calls(found, NOW)
+    assert calls == [("boot:2:1", NOW - HOUR, "claude", "codex")]
+    first = Monitor(providers(), tmp_path, ledger=False, aftercare=False).history
+    second = Monitor(providers(), tmp_path, ledger=False, aftercare=False).history
+    for history in (first, first, second):  # two looks, and a second board
+        history.note_calls(calls)
+    assert second.calls_since(NOW - DAY) == [("claude", "codex", 1)]
+    assert second.calls_since(NOW) == []
+
+
+@pytest.mark.skipif(not agents.available(), reason="needs /proc")
+def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path):
+    for name, real in (("claude", "sh"), ("rota", "sh"), ("codex", "sleep")):
+        shutil.copy(Path(shutil.which(real)).resolve(), tmp_path / name)
+    if subprocess.run([tmp_path / "codex", "0"]).returncode:
+        pytest.skip("sleep is a multi-call binary here")
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)}
+    script = f"{tmp_path}/codex 30 & {tmp_path}/rota -c '{tmp_path}/codex 30 & wait' & wait"
+    caller = subprocess.Popen(
+        [tmp_path / "claude", "-c", script], cwd=tmp_path, env=env, start_new_session=True
+    )
+    try:
+        for _ in range(50):
+            here = [a for a in agents.scan() if a.place == tmp_path.name]
+            if [a.provider for a in here].count("codex") == 2:
+                break
+            time.sleep(0.1)
+        codex = [a.parent for a in here if a.provider == "codex"]
+        assert sorted(codex, key=bool) == [None, caller.pid]  # the one started through rota has no caller
+        assert all(abs(a.started - time.time()) < 60 for a in here)
+    finally:
+        os.killpg(caller.pid, 9)
+        caller.wait()
+
+
+def test_a_coupon_close_to_its_expiry_turns_amber():
+    def style(value, hours):
+        b = Benefit("Reset coupons", value, expires_at=time.time() + hours * HOUR)
+        return str(benefit_line(b, 10, 60, "full").spans[-1].style)
+
+    assert style("1 available", 30) != style("1 available", 72) == style("0 available", 30)
 
 
 def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():

@@ -229,7 +229,7 @@ This is a safety-margined hint, not a guarantee or a confidence interval. Rotati
 ## Pulse panel
 
 Providers sit side by side as long as the cards keep a readable bar. When the rows left under the cards are enough,
-**Next** and **Pulse** share them; on a shorter terminal Pulse takes its own column if 38 or more cells remain. On any terminal size, pressing `u` (or clicking `Pulse` in the toolbar) opens a dedicated full-board Pulse view, while the top bar keeps a live `+$today · $API (×)` value ticker and urgent alert pill.
+**Running now** and **Pulse** share them; on a shorter terminal Pulse takes its own column if 38 or more cells remain. On any terminal size, pressing `u` (or clicking `Pulse` in the toolbar) opens a dedicated full-board Pulse view, while the top bar keeps a live `+$today · $API (×)` value ticker and urgent alert pill.
 
 | Section | Content |
 | --- | --- |
@@ -240,13 +240,28 @@ Providers sit side by side as long as the cards keep a readable bar. When the ro
 
 When rows run short, sections drop from the bottom of that list; alerts stay and fall back to one line each.
 
-## Next panel
+## Running now panel
 
-What happens next across every account on the board, in time order: resets of windows in use and coupon
-expiries. When a window may fill at the recent pace is an estimate and stays on its card (`~`). On Ultra and Special plans
-the 5-hour window is listed only from 90%. `⟲1` after a full window means the account holds a reset coupon. Windows of one account that reset together share a
-row, and `+3 later` counts what did not fit. Above them, one row per provider whose old sessions still use the login from
-before a switch. Facts about a single account are in its details (`i`).
+```
+● Claude  web                              $1.8
+├─▶ ● Codex  web                           $0.7
+└─▶ ● 3 subagents                          $2.6
+○ idle  Codex 3 · Antigravity 2
+
+Calls · 7 days
+Claude      ─┬─ 14 ─▶ Codex
+             └─  3 ─▶ Antigravity
+Antigravity ───  6 ─▶ Claude
+```
+
+The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
+the last 15 minutes cost at API prices. `●` works, `○` is open but quiet; sessions with nothing going on are only counted.
+Above the tree, one row when old Codex sessions still use the login from before a switch.
+
+rota lists processes every five seconds (a few milliseconds each) and reads only parent links, working directories and the
+names of the session files they hold: no transcript and no command line. **Calls** counts each agent process that another
+agent started, from the day this version first ran. A call shorter than about five seconds can be missed, and an agent
+started inside `tmux` or detached from its caller has no edge. Linux and WSL only; elsewhere Pulse takes the space.
 
 ## Account insights
 
@@ -273,7 +288,7 @@ Whatever triggers a switch (board, auto rotation, `rota switch`), the post-switc
 
 The result is one status line (`Account switched · Codex app-server daemon restarted (was pid 274675) · 2 Codex
 processes started before the switch still hold the previous login until restarted`) plus a `Processes` line in
-account details, and for Codex a row in Next, while such processes remain. No toasts. `--no-aftercare` disables it; demo mode and non-Linux hosts
+account details, and for Codex a row in Running now, while such processes remain. No toasts. `--no-aftercare` disables it; demo mode and non-Linux hosts
 skip it quietly. The board never edits Codex or Claude configuration.
 
 ### How the ledger works, and its limits
@@ -349,7 +364,7 @@ refresh or an account switch. The demo simulates removal without touching real a
 | --- | --- |
 | Claude / Codex / AGY | per-account usage bars, time to reset and local clock per window |
 | Antigravity | the **Gemini 5h and weekly** windows agy's `/usage` shows, plus the Claude/GPT 5h and weekly pools. Claude/GPT appears on the card only when it carries usage or `p` selects it; account details always list everything |
-| Reset coupons | count and first expiry returned by the provider (Antigravity calls them banked resets); **read-only**, never spent |
+| Reset coupons | count and first expiry returned by the provider (Antigravity calls them banked resets), amber within 48 hours of it; **read-only**, never spent |
 | Credits | balance, included credits and limit status as returned |
 | Extra usage | used / limit and currency, kept apart from API balances |
 | API-key accounts | shown with a `◇` marker; API billing balances are not looked up |
@@ -417,8 +432,8 @@ Code's client id is read once from the installed `claude` executable and cached 
 renews its own tokens through `agy` itself.
 
 History lives in `${XDG_STATE_HOME:-~/.local/state}/rota/history.sqlite3` (WAL mode): hashed account
-identities, window usage with observation and reset times, off-schedule reset events, the last switch per
-provider, and the token ledger. Samples older than seven days are deleted. The file is created with mode 0600. No
+identities, window usage with observation and reset times, off-schedule reset events, which CLI started
+which and when (30 days), the last switch per provider, and the token ledger. Samples older than seven days are deleted. The file is created with mode 0600. No
 OAuth token or credential file ever enters this database. Account labels and emails do appear in the board and in
 `list --json`.
 

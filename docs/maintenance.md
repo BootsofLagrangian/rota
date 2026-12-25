@@ -119,7 +119,7 @@ Never a popup.
 - Two facts with different subjects go in two rows. Do not join them in one sentence that implies one causes
   the other.
 
-**Words.** One word, one meaning, everywhere: card header, Next, account details, `rota list`.
+**Words.** One word, one meaning, everywhere: card header, Running now, account details, `rota list`.
 
 | Word | Means only |
 |---|---|

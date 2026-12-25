@@ -37,6 +37,7 @@ from .text import (
 )
 from .theme import BAD, BENEFIT_LABEL, BG, FG, MICRO_NAME, MIN_INNER, MUTED, OK, RATIO, SOFT, WARN, plan_badge
 
+EXPIRES_SOON_S = 48 * 3600  # a coupon this close to its expiry turns amber
 RESET_NEWS_S = 24 * 3600  # how long an early reset stays on the panel
 
 
@@ -290,7 +291,9 @@ def benefit_line(benefit, label_width, width, density, columns=None):
         line.append("  ")
         line.append(benefit.value, style=SOFT)
     else:
-        line.append(benefit.value, style=SOFT)
+        left = None if benefit.expires_at is None else benefit.expires_at - time.time()
+        soon = left is not None and 0 < left <= EXPIRES_SOON_S and not benefit.value.startswith("0")
+        line.append(benefit.value, style=WARN if soon else SOFT)
     return fit(line, width)
 
 

@@ -4,6 +4,7 @@ import time
 from dataclasses import replace
 
 from ..domain.models import Account, Benefit, ProviderState, SwitchResult, Window
+from ..domain.running import Node, Running
 
 PLANS = {"claude": ("Ultra", "Pro", "Ultra"), "codex": ("Pro", "Pro", "Plus"), "agy": ("Ultra", "Pro", "")}
 
@@ -193,4 +194,12 @@ def seed_history(monitor):
             ("codex", "gpt-6-astra", now - minutes_ago * 60, 3_000, 120_000, 0, 1_500, "demo-codex-acct-2")
         )
     monitor.ledger.seed_requests(requests)
+    subs = Node("claude", "web", True, 1.84, 3, 2.61, (Node("codex", "web", True, 0.72),))
+    monitor.demo_running = Running(
+        (subs, Node("agy", "notes", True, 0.31, calls=(Node("claude", "notes", True, 0.45),))),
+        (("codex", 3), ("agy", 2)),
+        (("claude", "codex", 14), ("agy", "claude", 6), ("claude", "agy", 3)),
+        4,
+        9,
+    )
     monitor.history.mark_switch("codex", now - 50 * 60)
