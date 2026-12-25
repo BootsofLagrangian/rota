@@ -24,9 +24,11 @@ from rota.providers.demo import providers, seed_history
 from rota.system import agents
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
+from rota.ui.benefits import spending
 from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
 from rota.ui.running_view import attention
+from rota.ui.text import provider_color
 from rota.ui.theme import WARN
 
 NOW = 1_800_000_000.0
@@ -278,16 +280,14 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
     for height in (5, 6, 8, 9):
         rows = picture(CALLS, OWN, height=height)
         assert len(rows) == height
-        assert rows[0].startswith("Calls · 7 days ") and rows[0].endswith(
-            "● Claude ↻ haiku-5-5 31 · opus-5-6 12"
-        )
+        assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · \+12", rows[0])
         assert re.fullmatch(r" gpt-6.1-terra 5 ↻ ● GPT ◀ 4 [⠁-⣿]+ 1 ▶ ● Gemini", rows[-1])
         middle = "\n".join(rows[1:-1])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
         assert all(arrow in middle for arrow in "↙↗↖↘")
         assert not re.search("[⠁-⣿]", rows[0])  # no line runs into a name
         # Each number stands left or right of the centre, on the side of the node that it concerns.
-        side = {m[0]: m.start() < 27 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
+        side = {m[0]: m.start() < 33 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
         assert side == {"14": True, "2": True, "3": False, "6": False}
 
 
@@ -332,6 +332,11 @@ def test_many_alike_calls_share_a_row():
     text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
     assert text[1].startswith("├─▶ ● Codex ×8  1 working") and text[1].endswith("$4.0")
     assert text[2].startswith("└─▶ ● Codex  lead") and len(text) == 4
+    lead = Node("claude", "web", True, subagents=2, calls=tuple(codex[:3]))
+    row = next(x for x in running_lines(Running((lead,)), 60, 9) if "2 subagents" in x.plain)
+    assert provider_color("claude") in {
+        str(x.style) for x in row.spans
+    }  # not the colour of the calls above it
     assert "×" not in "".join(
         x.plain for x in running_lines(Running((replace(run.roots[0], calls=(*codex[:2],)),)), 60, 9)
     )
@@ -354,13 +359,37 @@ def test_an_alert_colours_only_its_tag():
     assert " on " not in str(row.style) and painted == [" CACHE COLD "]
 
 
-def test_every_graph_fits():
-    for picked in range(64):
-        calls = [c for i, c in enumerate(CALLS) if picked >> i & 1]
-        for own in ((), OWN, OWN[2:], (("agy", "gemini-4-hydrogen-tiered-high", 123456),)):
-            for width, height in ((20, 9), (46, 5), (46, 2), (62, 6), (66, 12), (110, 9)):
-                lines = graph_lines(calls, own, {("claude", "codex")}, width, height)
-                assert len(lines) <= height and all(line.cell_len <= width for line in lines)
+def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
+    names = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
+    low = (
+        ("claude", "claude-haiku-5-5", 31),
+        ("claude", "claude-opus-5-6", 12),
+        ("codex", "gpt-6.1-terra", 5),
+    )
+    low += (("agy", "gemini-4-helium", 8), ("agy", "gemini-4-neon", 2))
+    counts = ((141, 27, 163, 94, 75, 86), (99999,) * 6)
+    for picked in range(1, 64):
+        for numbers in counts:
+            calls = [(a, b, n) for i, ((a, b, _), n) in enumerate(zip(CALLS, numbers)) if picked >> i & 1]
+            here = {name for a, b, _ in calls for name in (a, b)}
+            for own in ((), low[:2], low[2:], low):
+                for width in (46, 55, 62, 77, 99):
+                    for height in (5, 6, 9):
+                        rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
+                        text, case = "\n".join(rows), (calls, own, width, height)
+                        assert len(rows) <= height and all(len(row) <= width for row in rows), case
+                        assert all(names[node] in text for node in here), f"{case}\n{text}"
+                        shown = re.findall(r"\d+", "\n".join(rows[1:-1])) + re.findall(
+                            r"◀ (\d+)|(\d+) ▶", rows[-1]
+                        )
+                        shown = [x if isinstance(x, str) else x[0] or x[1] for x in shown]
+                        assert sorted(shown) == sorted(str(n) for *_, n in calls), f"{case}\n{text}"
+                        assert sum(text.count(a) for a in "↙↘↗↖◀▶") == len(calls), f"{case}\n{text}"
+                        for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
+                            assert "↻" in text, f"{case}\n{text}"
+    for width, height in ((20, 9), (45, 9), (62, 4), (62, 1)):
+        (line,) = graph_lines(CALLS, low, (), width, height)
+        assert line.cell_len <= width
 
 
 def test_a_running_call_is_brighter_than_history():
@@ -488,6 +517,17 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
             rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
             said = [r for r in rows if "Early reset 1h ago" in r]
             assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size
+
+
+def test_a_full_limit_of_one_model_does_not_spend_credits():
+    now, extra = time.time(), (Benefit("Extra usage", "4.20 / 30 USD"),)
+    a = replace(card("1", benefits=extra, active=True).account, provider="claude", observed_at=now)
+    week, fable = (
+        Window("sevenDay", "Weekly", 20.0, now + DAY),
+        Window("scoped:Fable", "Fable", 100.0, now + DAY),
+    )
+    assert spending(replace(a, windows=(week, fable)), now) is None
+    assert spending(replace(a, windows=(replace(week, used=100.0), fable)), now) == "Extra usage"
 
 
 def test_credits_turn_amber_only_while_the_account_in_use_spends_them():

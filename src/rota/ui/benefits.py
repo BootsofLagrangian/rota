@@ -106,7 +106,10 @@ def spending(account: Account, now: float) -> str | None:
     first; once one is full, each further request is paid from the first of these that has something left."""
     if account.provider not in {"claude", "codex"} or not account.active or not account.fresh(now):
         return None
-    if not any((w.used or 0) >= 100 and (w.resets_at is None or w.resets_at > now) for w in account.windows):
+    windows = [
+        w for w in account.windows if not w.key.startswith("scoped:")
+    ]  # one model's limit stops only it
+    if not any((w.used or 0) >= 100 and (w.resets_at is None or w.resets_at > now) for w in windows):
         return None
     values = {b.label: b.value for b in account.benefits if b.source != "meta"}
     if values.get("Credit status") == "limit reached":

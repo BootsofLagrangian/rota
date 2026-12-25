@@ -74,11 +74,11 @@ def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
         many, single = _alike(n.calls)
         last = len(many) + len(single) + bool(n.subagents) - 1
         for i, group in enumerate(many):
-            color = provider_color(group[0].provider)
+            shade = provider_color(group[0].provider)
             working = sum(c.busy for c in group)
             row = Text(stem + ("└─▶ " if i == last else "├─▶ "), style=MUTED)
-            row.append("● " if working else "○ ", style=color)
-            row.append(f"{_name(group[0].provider)} ×{len(group)}", style=f"bold {color}")
+            row.append("● " if working else "○ ", style=shade)
+            row.append(f"{_name(group[0].provider)} ×{len(group)}", style=f"bold {shade}")
             row.append(f"  {working} working" if working else "  idle", style=SOFT)
             add(row, sum(c.usd for c in group))
         for i, child in enumerate(single, len(many)):
