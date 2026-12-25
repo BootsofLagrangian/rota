@@ -143,3 +143,15 @@ def state_from_dict(data: dict) -> ProviderState:
 class SwitchResult:
     switched: bool
     message: str
+
+
+def model_provider(model: str) -> str:
+    """The provider whose family a model belongs to, "" when the name does not say."""
+    low = (model or "").lower()
+    if low.startswith("claude"):
+        return "claude"
+    if low.startswith(("gpt", "codex", "o1", "o3", "o4")):
+        return "codex"
+    if low.startswith(("gemini", "codeium")):
+        return "agy"
+    return ""

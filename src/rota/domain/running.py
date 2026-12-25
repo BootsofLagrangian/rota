@@ -1,0 +1,174 @@
+"""The call tree of the agents running now: who started whom, and what each spent in the last minutes."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+
+from .models import model_provider
+
+Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini; model, "" when not known)
+SPEND_WINDOW_S = 15 * 60
+CALLS_WINDOW_S = 7 * 86400
+SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
+
+
+@dataclass(frozen=True)
+class Node:
+    provider: str
+    place: str
+    busy: bool
+    usd: float = 0.0  # own requests in the last 15 minutes, at API prices
+    threads: int = 1  # sessions in this one process with requests in the last 15 minutes (Codex runs several)
+    subagents: int = 0  # Claude subagents of the session with requests in the last 15 minutes
+    subagents_usd: float = 0.0
+    calls: tuple[Node, ...] = ()
+
+    @property
+    def total(self) -> float:
+        return self.usd + self.subagents_usd + sum(n.total for n in self.calls)
+
+    def providers(self) -> set[str]:
+        return {self.provider}.union(*(n.providers() for n in self.calls))
+
+
+@dataclass(frozen=True)
+class Running:
+    roots: tuple[Node, ...] = ()  # trees with something going on, the busiest first
+    idle: tuple[tuple[str, int], ...] = ()  # (provider, open but idle sessions)
+    calls: tuple[tuple[str, str, int], ...] = ()  # (caller, callee, times) between families, last 7 days
+    own: tuple[tuple[str, str, int], ...] = ()  # (family, model called, times) inside one family
+    live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
+    open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
+
+    @property
+    def working(self) -> int:
+        return sum(w for _, w, _ in self.open)
+
+    @property
+    def total(self) -> int:
+        return sum(n for _, _, n in self.open)
+
+
+def session_of(provider: str, source: str) -> tuple[str, bool]:
+    """(session, is a subagent of it) for the transcript a request was read from."""
+    if provider == "claude":
+        head, sub, _ = source.partition("/subagents/")
+        return head.rsplit("/", 1)[-1].removesuffix(".jsonl"), bool(sub)
+    if provider == "agy":
+        return source.rsplit("/", 1)[-1].removesuffix(".db"), False
+    return source, False
+
+
+def _session(agent) -> str:
+    return agent.sessions[-1] if agent.sessions else ""  # Codex: rollout names start with their time
+
+
+def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]:
+    """(key, time, caller, callee, caller's session, callee's session) of every running agent that another agent
+    started."""
+    by_pid = {a.pid: a for a in agents}
+    return [
+        (a.key, a.started, by_pid[a.parent].provider, a.provider, _session(by_pid[a.parent]), _session(a))
+        for a in agents
+        if a.parent in by_pid and now - a.started >= SETTLED_S
+    ]
+
+
+class Models:
+    """Which model each session, and each Claude subagent, mostly ran on. From (provider, source, model, output
+    tokens) rows."""
+
+    def __init__(self, rows=()):
+        best: dict[tuple[str, str], tuple[float, str]] = {}
+        for provider, source, model, output in rows:
+            if (output or 0) >= best.get((provider, source), (-1.0, ""))[0]:
+                best[provider, source] = (output or 0, model)
+        self._main: dict[tuple[str, str], str] = {}
+        self._subs: dict[str, tuple[str, str]] = {}  # subagent transcript → (its session, model)
+        for (provider, source), (_, model) in best.items():
+            session, is_sub = session_of(provider, source)
+            if is_sub:
+                self._subs[source] = (session, model)
+            else:
+                self._main[provider, session] = model
+        self.subagent_calls = Counter(self.subagent(s) for s in self._subs)
+
+    def of(self, provider: str, session: str) -> Model:
+        model = self._main.get((provider, session), "")
+        return model_provider(model) or provider, model  # Antigravity runs Claude and GPT models too
+
+    def subagent(self, source: str) -> tuple[Model, Model] | None:
+        if source not in self._subs:
+            return None
+        session, model = self._subs[source]
+        return self.of("claude", session), (model_provider(model) or "claude", model)
+
+
+def build(agents, spend, calls=(), models: Models | None = None) -> Running:
+    """`spend` rows are (provider, source, usd) of the last 15 minutes, `calls` rows (caller, callee, caller's
+    session, callee's session) of the last 7 days. Sessions that are open but idle are only counted; a tree stays
+    as long as anything in it works or spent something."""
+    models = models or Models()
+    edges = Counter(models.subagent_calls)
+    for caller, callee, caller_session, callee_session in calls:
+        edges[models.of(caller, caller_session), models.of(callee, callee_session)] += 1
+    between: Counter = Counter()
+    within: Counter = Counter()
+    for (caller, callee), n in edges.items():
+        if caller[0] == callee[0]:
+            within[callee] += n
+        else:
+            between[caller[0], callee[0]] += n
+    by_pid = {a.pid: a for a in agents}
+    live = {
+        (models.of(up.provider, _session(up)), models.of(a.provider, _session(a)))
+        for a in agents
+        if (up := by_pid.get(a.parent)) is not None
+    }
+    sessions = {s for a in agents if a.provider == "claude" for s in a.sessions}
+    live |= {models.subagent(s) for p, s, _ in spend if p == "claude" and session_of(p, s)[0] in sessions}
+    own: dict[tuple[str, str], float] = defaultdict(float)
+    subs: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for provider, source, usd in spend:
+        session, is_sub = session_of(provider, source)
+        if is_sub:
+            subs[provider, session].append(usd)
+        else:
+            own[provider, session] += usd
+    pids = {a.pid for a in agents}
+    below = defaultdict(list)
+    for a in agents:
+        below[a.parent if a.parent in pids else None].append(a)
+
+    def node(a) -> Node:
+        threads = [own[a.provider, s] for s in a.sessions if (a.provider, s) in own]
+        usd = sum(threads)
+        inside = [u for s in a.sessions for u in subs.get((a.provider, s), ())]
+        spent = bool(usd or inside)
+        # A CLI that does not say whether it works: it does if it spent, or if another agent waits for it.
+        busy = a.busy if a.busy is not None else spent or a.parent in pids
+        calls = tuple(node(c) for c in below[a.pid])
+        return Node(a.provider, a.place, busy, usd, max(1, len(threads)), len(inside), sum(inside), calls)
+
+    def alive(n: Node) -> bool:
+        return n.busy or n.total > 0 or any(alive(c) for c in n.calls)
+
+    def size(n: Node) -> list[Node]:
+        return [n, *(x for c in n.calls for x in size(c))]
+
+    trees = [node(a) for a in below[None]]
+    shown = sorted((t for t in trees if alive(t)), key=lambda t: (-t.total, not t.busy))
+    idle = Counter(n.provider for t in trees if not alive(t) for n in size(t))
+    everyone = [n for t in trees for n in size(t)]
+    return Running(
+        tuple(shown),
+        tuple(idle.most_common()),
+        tuple((a, b, n) for (a, b), n in between.most_common()),
+        tuple((family, model or "unknown", n) for (family, model), n in within.most_common()),
+        frozenset((pair[0][0], pair[1][0]) for pair in live if pair),
+        tuple(
+            (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
+            for p in sorted({n.provider for n in everyone})
+        ),
+    )

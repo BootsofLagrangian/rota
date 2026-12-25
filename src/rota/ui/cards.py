@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -17,7 +18,7 @@ from ..domain import insights as insight_rules
 from ..domain.forecast import Estimate, estimate
 from ..domain.models import Account, empty_ultra_window, is_short_key
 from ..domain.rotation import Policy, decide
-from .benefits import brief_parts, card_benefits
+from .benefits import brief_parts, card_benefits, spending
 from .clipboard import clean_selected_text
 from .text import (
     _int_pct,
@@ -35,8 +36,23 @@ from .text import (
     window_length,
     window_trend_text,
 )
-from .theme import BAD, BENEFIT_LABEL, BG, FG, MICRO_NAME, MIN_INNER, MUTED, OK, RATIO, SOFT, WARN, plan_badge
+from .theme import (
+    BAD,
+    BENEFIT_LABEL,
+    BG,
+    FG,
+    GLYPH,
+    MICRO_NAME,
+    MIN_INNER,
+    MUTED,
+    OK,
+    RATIO,
+    SOFT,
+    WARN,
+    plan_badge,
+)
 
+EXPIRES_SOON_S = 48 * 3600  # a coupon this close to its expiry turns amber
 RESET_NEWS_S = 24 * 3600  # how long an early reset stays on the panel
 
 
@@ -48,7 +64,6 @@ class CardData:
     samples: tuple[tuple[tuple[float, float], ...], ...]
     rhythm: list[float] | None = None  # 168 hour-of-week weights, for account details
     early: tuple[tuple[float, float, float] | None, ...] = ()  # per window: latest off-schedule reset
-    built_at: float | None = None  # when the forecasts were made; their minutes count from here
 
     @property
     def color(self):
@@ -130,7 +145,7 @@ def build_card(account, history, now, preloaded=None) -> CardData:
         )
         forecasts.append(estimate(account, w, s, now))
         early.append(lookup(account.key, w.key, now) if lookup else None)
-    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early), built_at=now)
+    return CardData(account, tuple(forecasts), tuple(samples), early=tuple(early))
 
 
 def current_forecast(data: CardData, index, now) -> Estimate:
@@ -159,8 +174,8 @@ def early_mark(window, event, now):
 
 
 def early_reset_news(cards, now) -> tuple[str, str]:
-    """(" 08:53", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows
-    emptied before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
+    """("Early reset 2h ago", "#1 was 79%, #2 was 17%") for a day after a provider's longer windows emptied
+    before they were due, else ("", ""). Only the drop in usage is measured: a gift from the provider, a
     coupon and a plan change look the same, so no cause is named."""
     seen, was = 0.0, {}
     for data in cards:
@@ -174,34 +189,22 @@ def early_reset_news(cards, now) -> tuple[str, str]:
                 was[a.slot] = max(was.get(a.slot, 0), event[2])
     if not was:
         return "", ""
-    at = datetime.fromtimestamp(seen)
-    clock = f"{at:%H:%M}" if at.date() == datetime.fromtimestamp(now).date() else f"{at:%m/%d %H:%M}"
+    hours = int((now - seen) // 3600)
     used = ", ".join(f"#{slot} was {_int_pct(v)}%" for slot, v in was.items())
-    return f" {clock}", used
+    return f"Early reset {hours or '<1'}h ago", used
 
 
 def panel_footer(cards, decision, now, width, reason=True) -> Text:
-    """The line on a panel's lower border (`cards` unfiltered, so that a hidden pool's reset still counts): early reset news for a day, then the rotation state. Too narrow for
-    both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
-    clock, used = early_reset_news(cards, now)
-    news = f"Early reset detected{clock}" if clock else ""
+    """The line on a panel's lower border: early reset news for a day, then the rotation state. `cards` come
+    unfiltered, so that a hidden pool's reset still counts. Too narrow for both, the details go first, then the
+    state shrinks and goes. While a switch is due there is no news at all."""
+    news, used = early_reset_news(cards, now)
     state = decision.reason if reason else ""
-    if not news:
-        return Text(state, style=MUTED)
-    for parts in (
-        (news, used, state),
-        (news, state),
-        (news, state.split(" · ")[0]),
-        (news,),
-        (news[: -len(clock)],),
-    ):
-        parts = [p for p in parts if p]
-        if len(" · ".join(parts)) <= width:
-            if decision.target and state and state not in parts:
-                break
-            line = Text(parts[0], style=OK)
-            line.append("".join(f" · {p}" for p in parts[1:]), style=MUTED)
-            return line
+    if news and not decision.target:
+        for rest in ((used, state), (state,), (state.split(" · ")[0],), ()):
+            tail = "".join(f" · {part}" for part in rest if part)
+            if len(news + tail) <= width:
+                return Text(news, style=OK) + Text(tail, style=MUTED)
     return Text(state, style=MUTED)
 
 
@@ -285,9 +288,26 @@ def label_column(account, density):
     return min(18, max(labels, default=0))
 
 
-def benefit_line(benefit, label_width, width, density, columns=None):
-    """A coupon / credit / plan fact rendered on the same grid as a quota window; `a / b` values get a bar."""
-    line = fit(Text(BENEFIT_LABEL.get(benefit.label, benefit.label), style=MUTED), label_width)
+def expires_soon(benefit) -> bool:
+    left = None if benefit.expires_at is None else benefit.expires_at - time.time()
+    return left is not None and 0 < left <= EXPIRES_SOON_S and not benefit.value.startswith("0")
+
+
+def brief_text(account, text: str) -> Text:
+    """Header facts (`¤ 126 · ⟲ 1`): amber for credits being spent now and for a coupon about to expire."""
+    out = Text(text, style=MUTED)
+    if any(b.label == "Reset coupons" and expires_soon(b) for b in account.benefits):
+        out.highlight_regex(rf"{GLYPH['Reset coupons']} \d+", WARN)
+    if label := spending(account, time.time()):
+        out.highlight_regex(rf"{re.escape(GLYPH[label])} [^·]*[^·\s]", WARN)
+    return out
+
+
+def benefit_line(benefit, label_width, width, density, columns=None, spending=False):
+    """A coupon / credit / plan fact rendered on the same grid as a quota window; `a / b` values get a bar. Amber
+    while the account is `spending` it."""
+    label = Text(BENEFIT_LABEL.get(benefit.label, benefit.label), style=f"bold {WARN}" if spending else MUTED)
+    line = Text() + fit(label, label_width)
     line.append(" ")
     match = RATIO.match(benefit.value)
     if match and float(match.group(2)) > 0:
@@ -301,9 +321,11 @@ def benefit_line(benefit, label_width, width, density, columns=None):
         line.append(" ")
         line.append_text(percent(used, decimals=columns.decimals if columns else False))
         line.append("  ")
-        line.append(benefit.value, style=SOFT)
+        line.append(benefit.value, style=f"bold {WARN}" if spending else SOFT)
     else:
-        line.append(benefit.value, style=SOFT)
+        line.append(
+            benefit.value, style=f"bold {WARN}" if spending else WARN if expires_soon(benefit) else SOFT
+        )
     return fit(line, width)
 
 
@@ -414,7 +436,7 @@ def header_line(data: CardData, width, density, now, peers=None):
             if shown:
                 score = (top, index, -len(shown))
                 if best is None or score < best[0]:
-                    best = (score, candidate, Text(" · ".join(shown), style=MUTED))
+                    best = (score, candidate, brief_text(a, " · ".join(shown)))
         if best is not None:
             _score, candidate, right = best
             return fit(candidate, width - right.cell_len - 2) + Text("  ") + right
@@ -565,13 +587,13 @@ def micro_lines(data: CardData, width, now, peers=None) -> list[Text]:
         line = fit(name, max(0, width - first_width - 1)) + Text(" ") + first
         if parts and width - line.cell_len >= Text(parts[0]).cell_len + 2:
             line.append("  ")
-            line.append(parts[0], style=MUTED)
+            line.append_text(brief_text(a, parts[0]))
     else:
         tail = Text()
         if not a.windows:
             tail.append("API key" if a.api_key else "no quota data", style=MUTED)
         if parts and name.cell_len + 2 + Text(parts[0]).cell_len <= width:
-            tail = Text(parts[0], style=MUTED)
+            tail = brief_text(a, parts[0])
         line = fit(name, width - tail.cell_len - (1 if tail.cell_len else 0))
         if tail.cell_len:
             line.append(" ")
@@ -613,7 +635,9 @@ def card_lines(data: CardData, width, density, now, peers=None) -> list[Text]:
         lines.append(fit(Text(note, style=MUTED), width))
     if shows_benefit_rows(density):
         columns = quota_columns(peers, width, density, now)
-        lines.extend(benefit_line(b, columns.label, width, density, columns) for b in card_benefits(a))
+        now_spent = spending(a, now)
+        for b in card_benefits(a):
+            lines.append(benefit_line(b, columns.label, width, density, columns, b.label == now_spent))
     return lines
 
 

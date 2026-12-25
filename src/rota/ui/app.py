@@ -24,6 +24,7 @@ from ..domain import credits as codex_credits
 from ..domain import plans as codex_plans
 from ..domain.models import ProviderState
 from ..domain.rotation import Policy, decide
+from ..domain.running import Running
 from ..engine import aftercare
 from ..engine.monitor import explain
 from .cards import AccountCard, CardData, build_card, shown
@@ -39,10 +40,13 @@ from .dialogs import (
     _toolbar_button,
 )
 from .layout import BoardLayoutMixin, Plan, ProviderPanel
-from .next_view import NextPanel
 from .panes import BoardPanesMixin
 from .pulse_view import PulsePanel
+from .running_view import RunningPanel
 from .theme import ACCENT, BG, FG, MUTED, OK, PANEL, RAISED
+
+AGENT_SCAN_S = 5
+RUNNING_MODES = {"graph": "tree and graph", "tree": "tree only", "off": "hidden"}
 
 
 class BoardScreen(_CopyScreenMixin, Screen):
@@ -71,7 +75,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
     #board .column {{ width: 1fr; height: auto; margin-right: 1; }}
     #board .column.-last {{ margin-right: 0; }}
     #below {{ display: none; margin: 0 1; }}
-    #below NextPanel {{ width: 1fr; height: 100%; }}
+    #below RunningPanel {{ width: 1fr; height: 100%; }}
     #below PulsePanel {{ width: 1fr; height: 100%; margin-left: 1; }}
     #status {{ height: 1; padding: 0 1; color: {MUTED}; }}
     Toast {{ width: auto; max-width: 64; padding: 0 2; margin-top: 0; background: {RAISED}; color: {FG};
@@ -87,6 +91,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         ("s", "switch", "Switch"),
         ("a", "auto", "Auto"),
         Binding("u", "toggle_pulse", "Pulse"),
+        Binding("g", "running", "Graph"),
         ("p", "pool", "AGY pool"),
         ("f", "cycle_filter", "Filter"),
         ("n", "enroll", "Add account"),
@@ -134,6 +139,11 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse = None
         self.pulse_panel = None
         self.pulse_view: bool = False
+        self.agents: Running | None = monitor.demo_running if demo else None
+        self.sees_agents = self.agents is not None if demo else monitor.sees_agents
+        saved = None if demo else monitor.history.get_pref("running_panel")
+        self.running_mode = saved if saved in RUNNING_MODES else "graph"
+        self._looking = False
         self.stale: dict[str, aftercare.Stale] = {}  # provider → processes that predate its last switch
         self._layout_lock = asyncio.Lock()
         self._layout_gen = 0
@@ -162,7 +172,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             yield _toolbar_button("AGY pool ALL", id="pool")
         yield Horizontal(id="board")
         with Horizontal(id="below"):
-            yield NextPanel(id="next")
+            yield RunningPanel(id="running")
             yield PulsePanel(id="pulse-below")
         yield Static(id="status")
         yield Footer()
@@ -176,6 +186,28 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.refresh_data()
         self.set_interval(self.interval, self.refresh_data)
         self.set_interval(30, self.tick)
+        if self.sees_agents and not self.demo:  # also while hidden: the calls keep being counted
+            self.look_for_agents()
+            self.set_interval(AGENT_SCAN_S, self.look_for_agents)
+
+    @work(exclusive=False)
+    async def look_for_agents(self):
+        """Processes come and go between refreshes, so they are listed every few seconds (a few ms each)."""
+        if self._looking:
+            return
+        self._looking = True
+        try:
+            seen = await asyncio.to_thread(self.monitor.running, time.time())
+        except Exception:
+            return
+        finally:
+            self._looking = False
+        if seen == self.agents:
+            return
+        self.agents = seen
+        if self.shows_running and self.plan is not None and self.plan.below:
+            self.arrange()
+            self.query_one("#running").refresh()
 
     async def show_snapshot(self):
         """Paint the last run's board at once; the live refresh replaces it as soon as it lands."""
@@ -318,7 +350,6 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             tuple(full_card.samples[i] for i in idx),
             rhythm=full_card.rhythm,
             early=tuple(full_card.early[i] for i in idx) if full_card.early else (),
-            built_at=full_card.built_at,
         )
 
     def build_data(self):
@@ -381,7 +412,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.arrange()  # the row under the cards is as tall as its content
 
     async def scan_processes(self, now):
-        """Processes that predate each provider's last switch; shown in Next and in account details, never as a toast."""
+        """Processes that predate each provider's last switch; shown in Running now and in account details, never as a toast."""
+        if self.demo:
+            return
         providers = [s.provider for s in self.states]
         try:
             switches, stale = await asyncio.to_thread(self.monitor.stale_holders, providers)
@@ -460,6 +493,26 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             return
         self.pulse_view = not self.pulse_view
         self.arrange()
+
+    @property
+    def shows_running(self) -> bool:
+        return self.sees_agents and self.running_mode != "off"
+
+    def action_running(self):
+        """Tree and graph → tree only → hidden, remembered across runs."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        if not self.sees_agents:
+            self.status("Running now needs a process list, which this system does not offer")
+            return
+        modes = list(RUNNING_MODES)
+        self.running_mode = modes[(modes.index(self.running_mode) + 1) % len(modes)]
+        if not self.demo:
+            self.monitor.history.set_pref("running_panel", self.running_mode)
+        self.arrange()
+        self.update_below()
+        room = "" if not self.shows_running or self.plan.below else " · no room for it at this terminal size"
+        self.status(f"Running now: {RUNNING_MODES[self.running_mode]}{room}")
 
     def action_jump_provider(self, target: str):
         if isinstance(self.screen, ModalScreen):

@@ -12,8 +12,8 @@ from textual.widgets import Button, Static
 
 from ..domain.rotation import decide
 from .cards import AccountCard, card_height, hidden_usage, panel_footer, panel_height, shown
-from .next_view import NextPanel
 from .pulse_view import PulsePanel
+from .running_view import RunningPanel
 from .text import provider_color
 from .theme import (
     BELOW_PULSE_WIDTH,
@@ -62,7 +62,7 @@ class Plan:
     cols: int
     density: str  # base density every panel can at least use
     board: int  # board region height
-    below: int  # height of the row under the cards: Next, and Pulse beside it (0 = hidden)
+    below: int  # height of the row under the cards: Running now, and Pulse beside it (0 = hidden)
     columns: tuple[tuple[str, ...], ...] = ()  # provider ids stacked per column (masonry)
     heights: tuple[tuple[str, int], ...] = ()  # panel height at the base density
     inner: int = 40  # usable text width inside a panel
@@ -72,14 +72,16 @@ class Plan:
     chrome: int = 4  # rows taken by top line, toolbar, status line and footer (2 when toolbar+footer hide)
     fits: bool = True  # every account is on the board without scrolling
     frame: bool = True  # round frame around each panel; False keeps only the title rule on top
-    pulse_below: bool = False  # Pulse sits beside Next under the cards instead of in its own column
+    pulse_below: bool = False  # Pulse sits under the cards, beside Running now, instead of in its own column
 
 
-def below_row(spare: int, width: int, pulse: int) -> tuple[bool, int]:
-    """(Pulse beside Next, rows available) for the space left under the cards."""
+def below_row(spare: int, width: int, pulse: int, running: bool = True) -> tuple[bool, int]:
+    """(Pulse there, rows available) for the space left under the cards. Without a Running now panel (no process
+    list on this system) Pulse has the row to itself."""
     if spare < 5:
         return False, 0
-    return not pulse and width >= BELOW_PULSE_WIDTH and spare >= 9, spare
+    pulse_fits = not pulse and spare >= 9 and (width >= BELOW_PULSE_WIDTH or not running)
+    return pulse_fits, spare if running or pulse_fits else 0
 
 
 def stack_panels(order, heights, cols):
@@ -194,7 +196,7 @@ class BoardLayoutMixin:
             # cards whose rows lose nothing, put providers side by side, then show Pulse somewhere; Pulse goes
             # under the cards when there is room for all of it, else into its own column.
             def pulse_shown(c):
-                return bool(c[7]) or below_row(avail - c[5], width, 0)[0]
+                return bool(c[7]) or below_row(avail - c[5], width, 0, self.shows_running)[0]
 
             tidy = [c for c in fitting if c[1] <= (0.34 if pulse_shown(c) and len(c[4]) >= 2 else 0.2)]
             tidy = tidy or fitting
@@ -217,7 +219,7 @@ class BoardLayoutMixin:
         fits, _, density, heights, columns, total, inner, pulse_width, _wrapped, col_cap = chosen
         cols = len(columns)
         spare = avail - min(total, avail)
-        pulse_below, room = below_row(spare, width, pulse_width)
+        pulse_below, room = below_row(spare, width, pulse_width, self.shows_running)
         below = self.below_height(width, room, pulse_below) if room else 0
         return Plan(
             cols,
@@ -238,8 +240,9 @@ class BoardLayoutMixin:
 
     def below_height(self, width: int, room: int, pulse: bool) -> int:
         """Rows the area under the cards needs: its content, never more than there is."""
-        inner = (width - 1) // 2 - 4 if pulse else width - 4
-        rows = len(self.query_one(NextPanel).lines(inner, room - 2))
+        running = self.shows_running
+        inner = (width - 1) // 2 - 4 if pulse and running else width - 4
+        rows = len(self.query_one(RunningPanel).lines(inner, room - 2)) if running else 0
         if pulse:
             rows = max(rows, PulsePanel.rows_needed(self.pulse, inner, room - 2) if self.pulse else 7)
         return min(room, rows + 2)
@@ -425,6 +428,7 @@ class BoardLayoutMixin:
         below.styles.height = plan.below
         # Unused rows stay under the last panel, not between the cards and it.
         below.styles.margin = (0, 1, max(0, self.size.height - plan.chrome - plan.board - plan.below), 1)
+        self.query_one("#running").display = self.shows_running
         self.query_one("#pulse-below").display = plan.pulse_below
         for button in self.query("#toolbar Button"):
             if button.id == "all" or button.id.startswith("filter-"):

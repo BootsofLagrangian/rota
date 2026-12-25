@@ -25,5 +25,5 @@
 
 4. **Unified `Pulse` Telemetry Grammar & Zero-Jank Rendering**
    - `PulsePanel` ties top models back to their provider family via colored `●` markers, separates new tokens (`━`) from cache reads (`╍`) using 256-color-safe family tints, renders the 24-hour rhythm on a 3-step sequential thermal ramp (`#5f78a8` -> `#2eb8ac` -> `#f5be41`) with a live `▲` current-hour cursor, and shares semantic alert pills (` SLOW DOWN `, ` BLACKOUT `, ` PRE-WARM `, ` CACHE COLD `) with `#top`; their levels, wording and colors follow the alert conventions in `docs/maintenance.md` §6.
-   - `NextPanel` holds only what the cards cannot show: the order of events across accounts. A fact about one account goes to its card or its details dialog, never to a pane that repeats the selected card.
+   - `RunningPanel` holds only what the cards and Pulse cannot show: the sessions themselves and who started whom. A fact about one account goes to its card or its details dialog, never to a pane that repeats the selected card.
    - Card rendering memoizes per `(CardData, peers, width, density, 15s bucket)` and precomputes full-window `CardData` off the main UI event loop so mouse movement and split-pane `tmux` redraws incur near-zero CPU.

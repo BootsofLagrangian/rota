@@ -662,6 +662,40 @@ class Ledger:
                 (since,),
             ).fetchall()
 
+    def models_since(self, since: float) -> list[tuple[str, str, str, float]]:
+        """(provider, transcript, model, output tokens) since that hour."""
+        with self.history.connect() as db:
+            return db.execute(
+                "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
+                (int(since // 3600),),
+            ).fetchall()
+
+    def spend_since(self, since: float) -> list[tuple[str, str, float]]:
+        """(provider, transcript, USD at API prices) of the requests newer than `since`.
+
+        Request rows keep one cache-write count. How much of it was the dearer 1-hour kind comes from the hourly
+        row of the same transcript, hour by hour: exact unless one hour mixes both kinds."""
+        spent: dict[tuple[str, str], float] = {}
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT provider, source, model, CAST(ts / 3600 AS INTEGER), sum(input), sum(output), "
+                "sum(cache_read), sum(cache_write) FROM recent_requests WHERE ts >= ? GROUP BY 1, 2, 3, 4",
+                (since,),
+            ).fetchall()
+            for provider, source, model, hour, *tokens in rows:
+                tokens_in, out, read, write = (t or 0 for t in tokens)
+                share = 0.0
+                if write:
+                    w5, w1 = db.execute(
+                        "SELECT sum(cache_write_5m), sum(cache_write_1h) FROM token_usage "
+                        "WHERE provider=? AND model=? AND hour=? AND source=?",
+                        (provider, model, hour, source),
+                    ).fetchone()
+                    share = (w1 or 0) / ((w5 or 0) + (w1 or 0) or 1)
+                usd = self.prices.cost(model, tokens_in, out, read, write * (1 - share), write * share)
+                spent[provider, source] = spent.get((provider, source), 0.0) + usd
+        return [(p, s, usd) for (p, s), usd in spent.items()]
+
     def requests_by_account(self, provider: str, since: float):
         """(account_id or None, request count, last ts) per login that made requests for `provider` since `since`."""
         with self.history.connect() as db:

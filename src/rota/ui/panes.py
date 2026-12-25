@@ -179,8 +179,8 @@ class BoardPanesMixin:
         self.query_one("#status", Static).update(fit(left, width))
 
     def update_below(self):
-        """Redraw Next, and Pulse when it sits beside it."""
-        self.query_one("#next").refresh()
+        """Redraw Running now, and Pulse when it sits beside it."""
+        self.query_one("#running").refresh()
         self.query_one("#pulse-below").refresh()
 
     def account_notes(self, a) -> list[Text]:

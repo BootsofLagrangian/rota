@@ -13,6 +13,7 @@ from ..domain.models import Account
 RESET_DROP = 5.0  # points a window must fall back by to count as a reset
 RESET_MARGIN = 300.0  # seconds before the advertised reset time: earlier than this is off-schedule
 RESET_KEEP = 30 * 86400  # how long off-schedule reset events are retained
+CALLS_KEEP = 30 * 86400
 
 
 class History:
@@ -39,10 +40,13 @@ class History:
                 CREATE TABLE IF NOT EXISTS resets (
                     account TEXT, window TEXT, at REAL, scheduled REAL, used_before REAL,
                     PRIMARY KEY (account, window, at));
+                CREATE TABLE IF NOT EXISTS calls (
+                    key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT, callee_session TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
 
+        self._noted_calls: set[tuple] = set()
         self._backfill_resets()
 
     def _backfill_resets(self):
@@ -98,6 +102,7 @@ class History:
                     )
             db.execute("DELETE FROM samples WHERE observed < ?", (now - 7 * 86400,))
             db.execute("DELETE FROM resets WHERE at < ?", (now - RESET_KEEP,))
+            db.execute("DELETE FROM calls WHERE at < ?", (now - CALLS_KEEP,))
 
     @staticmethod
     def _note_early_reset(db, account: str, window: str, observed: float, used: float, prev) -> None:
@@ -121,6 +126,29 @@ class History:
             "INSERT OR IGNORE INTO resets VALUES (?, ?, ?, ?, ?)",
             (account, window, observed, prev_reset, prev_used),
         )
+
+    def note_calls(self, calls) -> None:
+        """Remember agents started by another agent: (key, time, caller, callee, their sessions). A key is one
+        process, so a call counts once however often, and from however many boards, it is seen. A session that was
+        not open yet at the first look is filled in later."""
+        new = [c for c in calls if c not in self._noted_calls]
+        if not new:
+            return
+        with self.connect() as db:
+            db.executemany(
+                "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "caller_session = coalesce(nullif(caller_session, ''), excluded.caller_session), "
+                "callee_session = coalesce(nullif(callee_session, ''), excluded.callee_session)",
+                new,
+            )
+        self._noted_calls.update(new)
+
+    def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
+        with self.connect() as db:
+            return db.execute(
+                "SELECT caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
+                (since,),
+            ).fetchall()
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):
         """Record an off-schedule reset directly (demo seeding, imports)."""
