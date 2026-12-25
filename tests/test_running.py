@@ -284,7 +284,7 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
         assert re.fullmatch(r" gpt-6.1-terra 5 ↻ ● GPT ◀ 4 [⠁-⣿]+ 1 ▶ ● Gemini", rows[-1])
         middle = "\n".join(rows[1:-1])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
-        assert all(arrow in middle for arrow in "↙↗↖↘")
+        assert middle.count("▼") == middle.count("▲") == 2
         assert not re.search("[⠁-⣿]", rows[0])  # no line runs into a name
         # Each number stands left or right of the centre, on the side of the node that it concerns.
         side = {m[0]: m.start() < 33 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
@@ -323,6 +323,17 @@ def test_a_line_is_as_thick_as_its_count():
         sizes = [dots(n, height) for n in (1, 10, 100)]
         assert sizes[0] < sizes[1] < sizes[2], (height, sizes)
     assert dots(100) == pytest.approx(dots(999), rel=0.1)  # as thick as it gets
+
+
+def test_one_line_means_one_way_and_two_lines_mean_both():
+    def lines(row):
+        return len(re.findall("[⠁-⣿]+", row))
+
+    there = picture([("agy", "codex", 219)], height=9)
+    both = picture([("agy", "codex", 219), ("codex", "agy", 140)], height=9)
+    assert {lines(row) for row in there[2:4]} == {1} and {lines(row) for row in both[2:4]} == {2}
+    assert "▲" not in "".join(there) and there[-2].index("▼") in range(there[-1].index("● GPT"), 62)
+    assert "▲" in both[1] and "▼" in both[-2]
 
 
 def test_many_alike_calls_share_a_row():
@@ -384,7 +395,10 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
                         )
                         shown = [x if isinstance(x, str) else x[0] or x[1] for x in shown]
                         assert sorted(shown) == sorted(str(n) for *_, n in calls), f"{case}\n{text}"
-                        assert sum(text.count(a) for a in "↙↘↗↖◀▶") == len(calls), f"{case}\n{text}"
+                        assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
+                        assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), (
+                            f"{case}\n{text}"
+                        )  # nothing touches them
                         for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
                             assert "↻" in text, f"{case}\n{text}"
     for width, height in ((20, 9), (45, 9), (62, 4), (62, 1)):

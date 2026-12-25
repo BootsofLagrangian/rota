@@ -17,6 +17,7 @@ from .theme import FG, MUTED, PANEL
 MIN_WIDTH, MIN_HEIGHT = 46, 5
 MAX_ROWS = 9
 BETWEEN = 18  # cells that stay free between the two lower nodes
+GAP = 4.0  # braille dots between the two lines of a pair
 SHIFT = 4  # cells that the top node may move for its own calls
 NODES = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
 TITLE = "Calls · 7 days"
@@ -105,49 +106,60 @@ def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) 
 
 
 def _slanted(canvas, top, low, down: int, up: int, colors, left: bool) -> None:
-    """The top node and one below it; opposite directions run side by side, each as thick as its count says."""
-    x0 = (top[0] + len(top[2]) / 2 + (-3 if left else 3)) * 2
-    y0 = 4.0 * top[1] + 5
-    x1 = (low[0] + len(low[2]) / 2 + (2 if left else -2)) * 2
-    y1 = 4.0 * low[1] - 2
+    """The top node and one below it: one line per direction, as thick as its count says, so that two lines mean
+    calls both ways. `▼` and `▲` sit right at the node that is called, with nothing drawn around them."""
+    rows = low[1] - top[1] + 1
+    both = bool(down and up)
+    x0 = (top[0] + len(top[2]) / 2 + (-1 if left else 1) * (2 if both else 1)) * 2
+    x1 = (low[0] + len(low[2]) / 2) * 2
+    y0, y1 = 4.0 * top[1] + 4, 4.0 * low[1]
     length = math.hypot(x1 - x0, y1 - y0) or 1.0
-    nx, ny = (y1 - y0) / length, (x0 - x1) / length  # across the line, outwards on the right
+    # Across the line, outwards: away from the other lower node.
+    nx, ny = (y1 - y0) / length, (x0 - x1) / length
     if left:
         nx, ny = -nx, -ny
-    rows = low[1] - top[1] + 1
+    heads = []
     for count, side, color, forward in ((down, 1, colors[0], True), (up, -1, colors[1], False)):
         if not count:
             continue
-        weight = _weight(count, rows)
-        away = side * (1.6 + weight / 2) if down and up else 0.0
+        weight = _weight(count, rows) * (0.7 if both else 1)
+        away = side * (GAP + weight) / 2 if both else 0.0
         ax, ay, bx, by = x0 + nx * away, y0 + ny * away, x1 + nx * away, y1 + ny * away
-        for offset in _across(weight):
-            for i in range(int(length * 2) + 1):
-                t = i / (length * 2)
-                y = ay + (by - ay) * t + ny * offset
-                if 4 * (top[1] + 1) <= round(y) < 4 * low[1]:  # never into the rows of the names
-                    canvas.dot(ax + (bx - ax) * t + nx * offset, y, color)
 
         def column(row: int, ax=ax, ay=ay, bx=bx, by=by) -> float:
             """Where the line crosses that row, in cells."""
-            return (ax + (bx - ax) * min(1.1, max(-0.1, (4 * row + 2 - ay) / ((by - ay) or 1)))) / 2
+            return (ax + (bx - ax) * min(1.15, max(-0.15, (4 * row + 2 - ay) / ((by - ay) or 1)))) / 2
 
-        # Arrowheads take the row next to the node they point at, counts the rows between, opposite counts one row
-        # apart and each on its own side of the pair, so that none covers a part of another.
         tip = low[1] - 1 if forward else top[1] + 1
-        arrow = ("↙" if left else "↘") if forward else ("↗" if left else "↖")
-        x = column(tip)
-        if not forward:  # the arrowheads from both sides stay apart under the top node
+        head = column(tip)
+        if forward:
+            head = min(low[0] + len(low[2]) - 1, max(low[0], head))
+        else:  # the arrowheads from both sides stay apart under the top node
             centre = top[0] + len(top[2]) / 2
-            x = min(x, centre - 2) if left else max(x, centre + 1)
-        canvas.put(int(x), tip, arrow, f"bold {color}")
-        row = top[1] + (rows - 1) // 2 + (1 if away and not forward else 0)
+            head = min(head, centre - 2) if left else max(head, centre + 1)
+        head = int(head)
+        heads.append((head, tip, "▼" if forward else "▲", f"bold {color}"))
+        from_right = forward == left  # the side on which the line arrives at its arrowhead
+        for offset in _across(weight):
+            for i in range(-int(length * 0.3), int(length * 2.3) + 1):
+                t = i / (length * 2)
+                x, y = ax + (bx - ax) * t + nx * offset, ay + (by - ay) * t + ny * offset
+                cell, row = round(x) // 2, round(y) // 4
+                if not top[1] < row < low[1] or (
+                    row == tip and not (cell > head + 1 if from_right else cell < head - 1)
+                ):
+                    continue  # never into the rows of the names, nor next to or past the arrowhead
+                canvas.dot(x, y, color)
+        # Opposite counts one row apart, each on its own side of the pair: none covers a part of another.
+        row = top[1] + (rows - 1) // 2 + (1 if both and not forward else 0)
         text, x = f" {count} ", column(row)
-        if not away:
+        if not both:
             x -= len(text) / 2
         elif forward == left:  # to the left of its line
             x -= len(text) - 1
         canvas.put(round(x), row, text, f"bold {FG}")
+    for x, row, arrow, style in heads:
+        canvas.put(x - 1, row, f" {arrow} ", style)
 
 
 def _one_line(calls, own, width: int) -> Text:
