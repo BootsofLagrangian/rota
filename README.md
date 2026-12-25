@@ -186,7 +186,6 @@ trimming long email domains first so compact plan badges stay anchored before dr
 | --- | --- |
 | `━` / `═` / `▓` / `┄` / `┤` | used fill (`━` `<70%` seafoam-teal, `═` `70–89%` amber, `▓` `≥90%` coral with underlined `%` for CVD accessibility) / remaining / end cap (`┫` when full) |
 | `┃` pace marker | how much of the window has elapsed. Even use ends the fill here; fill to the right means you are ahead of pace |
-| `╎` rhythm tick | the same marker integrated over your own hour-of-week usage of the last 30 days, drawn when it differs by 3 pt or more. A Friday afternoon at 80 % is not "ahead" for someone who rests on weekends |
 | `▸` / `▸▸` / `▸▸▸` | coarse recent quota activity (light / moderate / heavy), scaled to 5-hour vs weekly windows and never negative. Blank when idle (`idle` in details) |
 | `@ 1h59m` | time to the next reset; `@ ?` when unknown. The absolute local reset date/time is available in details (`i`) |
 | `95% !` / `100% x` | current warning state / fully used quota, shown only for fresh observations; no second warning ETA. Micro cards omit the space before the status |
@@ -202,7 +201,8 @@ stay in details so a long date cannot shift a card's columns.
 observed more than five minutes before the advertised reset, is recorded (`resets` table, kept 30 days).
 Details (`i`) show `past:` with the observation time and the previous usage and reset time. This is historical
 evidence of a usage drop; its cause is not known. Cards reserve `@` for the next scheduled reset and show no
-lightning symbol for past events.
+lightning symbol for past events. For a day after a weekly window emptied early, the lower border of
+that provider's panel says so beside the usage line: `Early reset detected 08:53 · #1 was 79%`.
 
 **Accounts without a reported 5-hour window.** Verified Ultra accounts are exempt according to Anthropic's
 plan guide, but missing usage data alone does not establish verification. Some responses omit the short window;

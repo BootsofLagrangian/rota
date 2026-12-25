@@ -22,7 +22,6 @@ from .theme import (
     OK_BAR,
     PANEL,
     PROVIDER_TITLES,
-    RHYTHM_TICK,
     SOFT,
     TRACK,
     WARN,
@@ -164,9 +163,9 @@ def window_trend_text(window, samples, now, width=3, idle=False):
     return trend_text(rate, width=width, idle=idle, short=short)
 
 
-def bar(used, width, mark=None, rhythm=None):
+def bar(used, width, mark=None):
     """Usage bar with CVD-safe color AND redundant glyph texture (`━` <70%, `═` 70–89%, `▓` ≥90%).
-    `mark` (0..1) is the linear pace tick `┃`; `rhythm` (0..1) is your personal weekly rhythm `╎`."""
+    `mark` (0..1) is the pace tick `┃`: how much of the window has passed."""
     width = max(2, width)
     span = width - 1  # last cell is the cap
     if used is None:
@@ -176,9 +175,6 @@ def bar(used, width, mark=None, rhythm=None):
     fill_style = f"bold {BAD}" if used >= 90 else WARN if used >= 70 else OK_BAR
     t = Text(glyph * fill, style=fill_style)
     t.append("┄" * (span - fill), style=TRACK)
-    if rhythm is not None and span >= 8:
-        index = min(span - 1, max(0, round(rhythm * span) - 1))
-        t = t[:index] + Text("╎", style=RHYTHM_TICK) + t[index + 1 :]
     if mark is not None and span >= 5:
         index = min(span - 1, max(0, round(mark * span) - 1))
         tick = Text("┃", style=f"bold {FG}")

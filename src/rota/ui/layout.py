@@ -11,7 +11,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Static
 
 from ..domain.rotation import decide
-from .cards import AccountCard, card_height, hidden_usage, panel_height, shown
+from .cards import AccountCard, card_height, hidden_usage, panel_footer, panel_height, shown
 from .next_view import NextPanel
 from .pulse_view import PulsePanel
 from .text import provider_color
@@ -400,9 +400,14 @@ class BoardLayoutMixin:
                 stretch = spare if i == len(ids) - 1 else 0
                 panel.styles.height = heights[pid] + stretch
                 decision = decide(state, self.policy, now, self._cached_last_switch(pid))
-                panel.border_subtitle = (
-                    f" {decision.reason} " if density not in {"dense", "micro"} or plan.cols == 1 else ""
+                footer = panel_footer(
+                    self.data.get(pid, ()),
+                    decision,
+                    now,
+                    plan.inner - 2,
+                    reason=density not in {"dense", "micro"} or plan.cols == 1,
                 )
+                panel.border_subtitle = Text(" ") + footer + Text(" ") if footer.plain else ""
                 if density == "micro":
                     panel.border_subtitle = ""
                 cards = [c for c in self.cards.values() if c.data.account.provider == pid]

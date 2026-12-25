@@ -10,7 +10,7 @@ FG, SOFT, MUTED = "#e8edf4", "#b4bdcb", "#7d8799"
 TRACK, LINE, CAP = "#303846", "#262e3b", "#455268"
 # CVD-safe status scale (seafoam-teal carries strong blue S-cone signal for Deuteranopia/Protanopia):
 OK_BAR, OK, WARN, BAD = "#2eb8ac", "#3ecf8e", "#f5be41", "#ff5964"
-ACCENT, PULSE_GOLD, RHYTHM_TICK = "#8b95ff", "#f5d487", "#7dc4e4"
+ACCENT, PULSE_GOLD = "#8b95ff", "#f5d487"
 COLORS = {"claude": "#e0825a", "codex": "#4fd1b5", "agy": "#7fb3ff"}
 FAMILY_DIM = {"claude": "#9c523e", "codex": "#165752", "agy": "#4a5378"}
 ALERT_BAD = "bold #ffe4e6 on #87262c"
