@@ -29,7 +29,7 @@ from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
 from rota.ui.running_view import attention
 from rota.ui.text import provider_color
-from rota.ui.theme import WARN
+from rota.ui.theme import CAP, WARN
 
 NOW = 1_800_000_000.0
 HOUR, DAY = 3600.0, 86400.0
@@ -284,7 +284,7 @@ def test_a_call_belongs_to_the_family_of_the_model_not_of_the_cli():
     calls = [("agy", "codex", "c1", ""), ("agy", "agy", "c2", "c2"), ("claude", "claude", "", "gone")]
     run = build([], [], calls, Models(rows))
     assert run.calls == (("claude", "codex", 1),)  # Antigravity running a Claude model
-    assert set(run.own) == {("agy", "gemini-4-carbon", 1), ("claude", "unknown", 1)}
+    assert set(run.own) == {("agy", "gemini-4-carbon", 1), ("claude", "", 1)}
 
 
 CALLS = (("claude", "codex", 14), ("codex", "claude", 2), ("agy", "claude", 6), ("claude", "agy", 3))
@@ -311,18 +311,57 @@ def picture(calls, own=(), live=(), width=62, height=8):
 
 
 def test_the_graph_puts_each_number_on_its_own_arrow():
-    for height in (5, 6, 8, 9):
+    for height in (5, 6, 8, 11):
         rows = picture(CALLS, OWN, height=height)
         assert len(rows) == height
         assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · \+12", rows[0])
-        assert re.fullmatch(r" gpt-6.1-terra 5 ↻ ● GPT ◀ 4 [⠁-⣿]+ 1 ▶ ● Gemini", rows[-1])
-        middle = "\n".join(rows[1:-1])
+        base = -1 if height < 7 else -2  # with the height for it, the lower pair has a lane each way too
+        between = r"◀ 4 [⠁-⣿]+ 1 ▶" if height < 7 else r"[⠁-⣿]+ 1 [⠁-⣿]+ ▶"
+        assert re.fullmatch(rf" gpt-6.1-terra 5 ↻ ● GPT {between} ● Gemini", rows[base])
+        if height >= 7:
+            assert re.fullmatch(r" +▲ [⠁-⣿]+ 4 [⠁-⣿]+", rows[-1])
+        middle = "\n".join(rows[1:base])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
         assert middle.count("▼") == middle.count("▲") == 2
         assert not re.search("[⠁-⣿]", rows[0])  # no line runs into a name
-        # Each number stands left or right of the centre, on the side of the node that it concerns.
-        side = {m[0]: m.start() < 33 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
+        # Each number stands left or right of the top node's middle, on the side of the node that it concerns.
+        centre = rows[0].index("● Claude") + 4
+        side = {m[0]: m.start() < centre for row in rows[1:base] for m in re.finditer(r"\d+", row)}
         assert side == {"14": True, "2": True, "3": False, "6": False}
+
+
+def test_an_own_call_without_a_known_model_only_counts():
+    call, nameless = [("agy", "codex", 7)], ("codex", "", 1)
+    assert picture(call, [nameless])[-1] == " 1 ↻ ● GPT"
+    assert picture(call, [nameless, ("codex", "gpt-6.1-terra", 5)])[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
+    assert picture(call, [nameless], height=1) == ["Calls · 7 days  Gemini → GPT 7 · GPT ↻ 1"]
+
+
+def test_a_direction_without_calls_stays_as_a_faint_lane():
+    def styles(*calls):
+        rows = graph_lines(calls, (), {(a, b) for a, b, _ in calls}, 62, 9)[1:-1]
+        drawn = [(str(x.style), row.plain[x.start]) for row in rows for x in row.spans]
+        text = "".join(row.plain for row in rows)
+        return {style for style, char in drawn if "⠁" <= char <= "⣿"}, text.count("▼"), text.count("▲")
+
+    one, both = styles(("agy", "codex", 7)), styles(("agy", "codex", 7), ("codex", "agy", 3))
+    assert one == ({provider_color("agy"), CAP}, 1, 0)
+    there = picture([("agy", "codex", 219)], height=9)
+    assert there[-2].index("▼") in range(there[-1].index("● GPT"), 62)  # right above the node it calls
+    assert both == ({provider_color("agy"), provider_color("codex")}, 1, 1)
+
+
+def test_lines_stay_thin():
+    def dots(n):
+        rows = graph_lines([("agy", "codex", n)], (), {("agy", "codex")}, 62, 9)[1:-1]
+        bright = [
+            row.plain[x.start] for row in rows for x in row.spans if str(x.style) == provider_color("agy")
+        ]
+        return sum((ord(char) - 0x2800).bit_count() for char in bright)
+
+    assert dots(1) == dots(9)
+    assert dots(100) == dots(999)
+    assert 1.5 < dots(99) / dots(10) < 2.5  # double at most, however many calls
 
 
 def test_the_graph_draws_only_who_takes_part():
@@ -348,28 +387,6 @@ def test_own_calls_stand_outside_and_never_squeeze_the_lines():
         assert re.fullmatch(r" .*\d ↻ ● Claude {18,}● GPT ↻ .*\d", low), low
 
 
-def test_a_line_is_as_thick_as_its_count():
-    def dots(n, height=9):
-        rows = picture([("agy", "codex", n)], height=height)[1:-1]
-        return sum((ord(c) - 0x2800).bit_count() for row in rows for c in row if "⠁" <= c <= "⣿")
-
-    for height in (5, 7, 9):
-        sizes = [dots(n, height) for n in (1, 10, 100)]
-        assert sizes[0] < sizes[1] < sizes[2], (height, sizes)
-    assert dots(100) == pytest.approx(dots(999), rel=0.1)  # as thick as it gets
-
-
-def test_one_line_means_one_way_and_two_lines_mean_both():
-    def lines(row):
-        return len(re.findall("[⠁-⣿]+", row))
-
-    there = picture([("agy", "codex", 219)], height=9)
-    both = picture([("agy", "codex", 219), ("codex", "agy", 140)], height=9)
-    assert {lines(row) for row in there[2:4]} == {1} and {lines(row) for row in both[2:4]} == {2}
-    assert "▲" not in "".join(there) and there[-2].index("▼") in range(there[-1].index("● GPT"), 62)
-    assert "▲" in both[1] and "▼" in both[-2]
-
-
 def test_many_alike_calls_share_a_row():
     codex = [Node("codex", f"job-{i}", i == 0, 0.5) for i in range(8)]
     parent = Node("codex", "lead", True, calls=(Node("claude", "x", True),))
@@ -389,7 +406,7 @@ def test_many_alike_calls_share_a_row():
 
 def test_the_top_seat_goes_to_whoever_calls_the_others_most():
     def seats(*calls, own=()):
-        rows = picture(calls, own)
+        rows = picture(calls, own, height=6)
         return re.findall("Claude|GPT|Gemini", rows[0]), re.findall("Claude|GPT|Gemini", rows[-1])
 
     assert seats(("agy", "codex", 10), own=OWN[:2]) == (["Gemini"], ["Claude", "GPT"])
@@ -419,16 +436,14 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
             here = {name for a, b, _ in calls for name in (a, b)}
             for own in ((), low[:2], low[2:], low):
                 for width in (46, 55, 62, 77, 99):
-                    for height in (5, 6, 9):
+                    for height in (5, 6, 7, 11):
                         rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
                         text, case = "\n".join(rows), (calls, own, width, height)
                         assert len(rows) <= height and all(len(row) <= width for row in rows), case
                         assert all(names[node] in text for node in here), f"{case}\n{text}"
-                        shown = re.findall(r"\d+", "\n".join(rows[1:-1])) + re.findall(
-                            r"◀ (\d+)|(\d+) ▶", rows[-1]
-                        )
-                        shown = [x if isinstance(x, str) else x[0] or x[1] for x in shown]
-                        assert sorted(shown) == sorted(str(n) for *_, n in calls), f"{case}\n{text}"
+                        due = sorted(str(n) for *_, n in calls)  # no count inside a family is one of these
+                        shown = sorted(x for x in re.findall(r"\d+", text) if x in due)
+                        assert shown == due, f"{case}\n{text}"
                         assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
                         assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), (
                             f"{case}\n{text}"
@@ -446,7 +461,8 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
 def test_a_running_call_is_brighter_than_history():
     def line(live):
         rows = graph_lines([("codex", "agy", 3)], (), live, 62, 9)[1:-1]
-        return {str(x.style) for row in rows for x in row.spans if "⠁" <= row.plain[x.start] <= "⣿"}
+        drawn = {str(x.style) for row in rows for x in row.spans if "⠁" <= row.plain[x.start] <= "⣿"}
+        return drawn - {CAP}  # the lane of the other direction
 
     assert line({("codex", "agy")}) != line(set()) == line({("agy", "codex")})
     assert len(line(set())) == 1

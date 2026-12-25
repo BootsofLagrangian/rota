@@ -37,7 +37,7 @@ class Running:
     roots: tuple[Node, ...] = ()  # trees with something going on, the busiest first
     idle: tuple[tuple[str, int], ...] = ()  # (provider, open but idle sessions)
     calls: tuple[tuple[str, str, int], ...] = ()  # (caller, callee, times) between families, last 7 days
-    own: tuple[tuple[str, str, int], ...] = ()  # (family, model called, times) inside one family
+    own: tuple[tuple[str, str, int], ...] = ()  # (family, model called or "", times) inside one
     live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
 
@@ -165,7 +165,7 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
         tuple(shown),
         tuple(idle.most_common()),
         tuple((a, b, n) for (a, b), n in between.most_common()),
-        tuple((family, model or "unknown", n) for (family, model), n in within.most_common()),
+        tuple((family, model, n) for (family, model), n in within.most_common()),
         frozenset((pair[0][0], pair[1][0]) for pair in live if pair),
         tuple(
             (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
