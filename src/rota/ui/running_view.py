@@ -1,4 +1,4 @@
-"""The Running now panel: the agents at work, drawn as a call tree, and which model calls which over the week.
+"""The Running now panel: the agents at work, drawn as a call tree, and who calls whom over the week.
 
 The cards say how full each account is and Pulse what the month was worth; this is the only place that shows the
 sessions themselves. Sessions that are open but idle are counted, not listed."""
@@ -16,7 +16,7 @@ from .text import fit, money, provider_color
 from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
 
 SIDE_BY_SIDE = 100  # from this width the graph stands beside the tree
-GRAPH_MAX, GRAPH_ROWS = 66, 10
+GRAPH_MAX, GRAPH_ROWS = 66, 9
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 
 
@@ -78,13 +78,13 @@ def running_lines(running: Running | None, width: int, height: int) -> list[Text
     """The tree and, beside it on a wide panel or else under it, the graph of calls."""
     if running is None:
         return [Text("Collecting…", style=MUTED)]
-    if not running.calls:
+    if not (running.calls or running.own):
         return _work_lines(running, width, height)
     if width >= SIDE_BY_SIDE:
         right = min(GRAPH_MAX, width * 55 // 100)
         left = width - right - 3
         tree = _work_lines(running, left, height)
-        graph = graph_lines(running.calls, running.live, right, min(height, GRAPH_ROWS))
+        graph = graph_lines(running.calls, running.own, running.live, right, min(height, GRAPH_ROWS))
         blank = Text("")
         return [
             fit(tree[i] if i < len(tree) else blank, left)
@@ -95,12 +95,16 @@ def running_lines(running: Running | None, width: int, height: int) -> list[Text
     tree = _work_lines(running, width, height)
     spare = height - len(tree) - 1
     if spare >= MIN_HEIGHT:
-        return [*tree, Text(""), *graph_lines(running.calls, running.live, width, min(spare, GRAPH_ROWS))]
+        return [
+            *tree,
+            Text(""),
+            *graph_lines(running.calls, running.own, running.live, width, min(spare, GRAPH_ROWS)),
+        ]
     if height >= 2 * MIN_HEIGHT and width >= MIN_WIDTH:  # too little for both in full: the tree gives way
-        graph = graph_lines(running.calls, running.live, width, MIN_HEIGHT)
+        graph = graph_lines(running.calls, running.own, running.live, width, MIN_HEIGHT)
         return [*_work_lines(running, width, height - len(graph)), *graph]
     if spare >= 0:
-        return [*tree, *graph_lines(running.calls, running.live, width, 1)]
+        return [*tree, *graph_lines(running.calls, running.own, running.live, width, 1)]
     return tree
 
 
@@ -125,7 +129,8 @@ def only(running: Running | None, provider: str) -> Running | None:
     return Running(
         tuple(r for r in running.roots if provider in r.providers()),
         tuple(i for i in running.idle if i[0] == provider),
-        tuple(c for c in running.calls if provider in (c[0][0], c[1][0])),
+        tuple(c for c in running.calls if provider in c[:2]),
+        tuple(c for c in running.own if c[0] == provider),
         running.live,
         tuple(o for o in running.open if o[0] == provider),
     )

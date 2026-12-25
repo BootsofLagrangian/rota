@@ -68,17 +68,6 @@ def provider_color(provider):
     return COLORS.get(provider, ACCENT)
 
 
-def model_provider(model: str) -> str:
-    low = (model or "").lower()
-    if low.startswith("claude"):
-        return "claude"
-    if low.startswith(("gpt", "codex", "o1", "o3", "o4")):
-        return "codex"
-    if low.startswith(("gemini", "codeium")):
-        return "agy"
-    return ""
-
-
 def short_model(model: str) -> str:
     return model.replace("claude-", "").replace("gemini-", "gem-")
 

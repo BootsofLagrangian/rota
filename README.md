@@ -197,6 +197,9 @@ and burn estimate (exact fractional percentages remain visible in `i` account de
 keep their columns; narrower layouts drop whole columns. Numbers align on the right, markers on the left. Reset dates
 stay in details so a long date cannot shift a card's columns.
 
+**Credits in use.** The credits row (`¤`, `◈`, `+`) turns amber while the account in use has a full window and pays further
+requests from them.
+
 **Early usage drops.** Every poll compares a window with its previous sample; a drop of 5 points or more,
 observed more than five minutes before the advertised reset, is recorded (`resets` table, kept 30 days).
 Details (`i`) show `past:` with the observation time and the previous usage and reset time. This is historical
@@ -248,12 +251,13 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 └─▶ ● 3 subagents                          $2.6
 ○ idle  Codex 3 · Antigravity 2
 
-Calls · 7 days
-                       ● opus-5-6 ↻ 12 ────── 31 ▶ ● haiku-5-5
-                  ⢀⣀⣤⠶⠟⠋⠉ ↗    ↖  ⠉⠙⠒⠦⢤ 3
-              ⣀⣤⡴ 14 ⢀⣀⠤⠖⠊⠉     ⠉⠑⠒⠤⢄⣀⡀ ⠉⠙⠒⠢⠤⣀⡀
-         ↙⣠⡴⠾⠛⠉  2 ⠔⠚⠉                ⠉⠑⠒⠦ 6  ⠈⠉⠒⠲⠤⣀↘
- ● gpt-6.3-astra ◀ 4 ───────────────────── 1 ▶ ● gem-4-carbon
+Calls · 7 days           ● Claude ↻ haiku-5-5 31 · opus-5-6 12
+                    ⣀⣤⡶⠛⠉ ↗    ↖⣀⠈⠙⠲⢤⣀
+                14 ⠟⠋⠁ ⣀⠴⠚⠉    ⠈⠉⠻⠶⣤⣀⡈⠉⠒ 3
+            ⢀⣠⣴⠾⠋⠁ ⣀⡤⠒⠋             ⠉⠛⠶⣦⣄⡀⠉⠒⠦⣄⡀
+         ⣀⣤⠾⠛⠉ 2 ⠖⠊⠁                    ⠉⠛⠳ 6 ⠉⠓⠦⢄⡀
+     ↙⣤⡶⠟⠉⠁⢀⣠⠴⠚⠁                            ⠈⠙⠳⢦⣤⡀⠈⠑⠢⢤↘
+  ● GPT ◀ 4 ─────────────────────────────────── 1 ▶ ● Gemini
 ```
 
 The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
@@ -265,13 +269,13 @@ rota lists processes every five seconds (a few milliseconds each) and reads only
 names of the session files they hold: no transcript and no command line. Linux and WSL only; elsewhere Pulse takes the
 space.
 
-**Calls** shows which model called which: models are the nodes, each arrow carries its count, and `↻ 12` counts calls to
-the same model. An arrow is bright while such a call runs. Subagents of Claude Code come from the token ledger, so their
-last seven days are there from the start. Calls between CLIs are counted from the day this version first ran; one shorter
-than about five seconds can be missed, and an agent started inside `tmux` or detached from its caller has no arrow. A
-node says `Codex` instead of a model until the ledger has read the session, and for good when the session keeps no
-transcript (`claude --no-session-persistence`); its spending is unknown too. Calls that do not fit the picture are summed
-up in the title.
+**Calls** shows who called whom: each arrow carries its count and has its caller's colour, bright while such a call runs.
+The top seat goes to whoever
+calls the others most. A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
+stand beside it by model: `↻ haiku-5-5 31`. Subagents of Claude Code come from the token ledger, so their last seven days
+are there from the start. Calls between CLIs are counted from the day this version first ran; one shorter than about five
+seconds can be missed, and an agent started inside `tmux` or detached from its caller has no arrow. A session that keeps
+no transcript (`claude --no-session-persistence`) has no known model or spending.
 
 ## Account insights
 

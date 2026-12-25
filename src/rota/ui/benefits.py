@@ -98,6 +98,31 @@ def _parse_allowance_remaining(allowance: str | None) -> float | None:
     return None
 
 
+SPENDABLE = ("Included credits", "Credits", "Extra usage")
+
+
+def spending(account: Account, now: float) -> str | None:
+    """The label of the credits that the account in use draws from now, else None. The plan's own windows go
+    first; once one is full, each further request is paid from the first of these that has something left."""
+    if account.provider not in {"claude", "codex"} or not account.active or not account.fresh(now):
+        return None
+    if not any((w.used or 0) >= 100 and (w.resets_at is None or w.resets_at > now) for w in account.windows):
+        return None
+    values = {b.label: b.value for b in account.benefits if b.source != "meta"}
+    if values.get("Credit status") == "limit reached":
+        return None
+    for label in SPENDABLE:
+        value = values.get(label)
+        if value is None:
+            continue
+        if ratio := RATIO.match(value):
+            if float(ratio.group(1)) < float(ratio.group(2)):
+                return label
+        elif value.strip().lower() != "none" and not re.match(r"0+(\.0+)?(?![\d.])", value.strip()):
+            return label
+    return None
+
+
 def _meta_benefit_map(account: Account) -> dict[str, str]:
     return {b.label: b.value for b in account.benefits if b.source == "meta"}
 

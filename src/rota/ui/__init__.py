@@ -25,6 +25,7 @@ import os  # noqa: F401
 import shutil  # noqa: F401
 import subprocess  # noqa: F401
 
+from ..domain.models import model_provider
 from .app import (
     BoardScreen,
     MonitorApp,
@@ -121,7 +122,6 @@ from .text import (
     duration,
     fit,
     forecast_text,
-    model_provider,
     money,
     pace,
     percent,

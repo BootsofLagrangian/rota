@@ -8,8 +8,9 @@ from datetime import datetime
 from rich.text import Text
 from textual.widget import Widget
 
+from ..domain.models import model_provider
 from .cards import join_lines
-from .text import ago, bar, countdown, fit, model_provider, money, provider_color, short_model, split_bar
+from .text import ago, bar, countdown, fit, money, provider_color, short_model, split_bar
 from .theme import (
     ALERT_BAD,
     ALERT_OK,
@@ -303,7 +304,7 @@ class PulsePanel(Widget):
         clock = lambda at: f"{datetime.fromtimestamp(at):%H:%M}"  # noqa: E731
         rows: list[Text] = []
         if ins.stop is not None:
-            t = Text(" SLOW DOWN ", style=ALERT_BAD)
+            t = Text().append(" SLOW DOWN ", style=ALERT_BAD)
             t.append(" late-night loop", style=SOFT)
             t.append(" → pause or /compact", style=SOFT)
             t.append(
@@ -312,7 +313,7 @@ class PulsePanel(Widget):
             rows.append(t)
         for provider, bo in ins.blackouts.items():
             if bo.gap_s > 0 and bo.first_reset_s is not None:
-                t = Text(" BLACKOUT ", style=ALERT_WARN)
+                t = Text().append(" BLACKOUT ", style=ALERT_WARN)
                 t.append(f" {name(provider)}", style=provider_color(provider))
                 t.append(f" every account runs out in {countdown(bo.runway_s)}", style=SOFT)
                 t.append(
@@ -322,7 +323,7 @@ class PulsePanel(Widget):
                 )
                 rows.append(t)
         for provider, pw in ins.prewarms.items():
-            t = Text(" PRE-WARM ", style=ALERT_OK)
+            t = Text().append(" PRE-WARM ", style=ALERT_OK)
             t.append(f" {name(provider)}", style=provider_color(provider))
             t.append(
                 f" active account runs out in {countdown(pw.active_exhaust_s)} → send one request on "
@@ -333,7 +334,7 @@ class PulsePanel(Widget):
         for provider, ses in ins.sessions.items():
             if ses.last_call_s > 3600 or ses.ttl_left_s > 0:
                 continue
-            t = Text(" CACHE COLD ", style=ALERT_ROUTE)
+            t = Text().append(" CACHE COLD ", style=ALERT_ROUTE)
             t.append(f" {name(provider)}", style=provider_color(provider))
             t.append(
                 f" session · last reply {ago(ses.last_call_s)} · "

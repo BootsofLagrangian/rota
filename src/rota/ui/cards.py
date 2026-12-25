@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -17,7 +18,7 @@ from ..domain import insights as insight_rules
 from ..domain.forecast import Estimate, estimate
 from ..domain.models import Account, empty_ultra_window, is_short_key
 from ..domain.rotation import Policy, decide
-from .benefits import brief_parts, card_benefits
+from .benefits import brief_parts, card_benefits, spending
 from .clipboard import clean_selected_text
 from .text import (
     _int_pct,
@@ -293,16 +294,20 @@ def expires_soon(benefit) -> bool:
 
 
 def brief_text(account, text: str) -> Text:
-    """Header facts (`¤ 126 · ⟲ 1`), the coupon count amber when one is about to expire."""
+    """Header facts (`¤ 126 · ⟲ 1`): amber for credits being spent now and for a coupon about to expire."""
     out = Text(text, style=MUTED)
     if any(b.label == "Reset coupons" and expires_soon(b) for b in account.benefits):
         out.highlight_regex(rf"{GLYPH['Reset coupons']} \d+", WARN)
+    if label := spending(account, time.time()):
+        out.highlight_regex(rf"{re.escape(GLYPH[label])} [^·]*[^·\s]", WARN)
     return out
 
 
-def benefit_line(benefit, label_width, width, density, columns=None):
-    """A coupon / credit / plan fact rendered on the same grid as a quota window; `a / b` values get a bar."""
-    line = fit(Text(BENEFIT_LABEL.get(benefit.label, benefit.label), style=MUTED), label_width)
+def benefit_line(benefit, label_width, width, density, columns=None, spending=False):
+    """A coupon / credit / plan fact rendered on the same grid as a quota window; `a / b` values get a bar. Amber
+    while the account is `spending` it."""
+    label = Text(BENEFIT_LABEL.get(benefit.label, benefit.label), style=f"bold {WARN}" if spending else MUTED)
+    line = Text() + fit(label, label_width)
     line.append(" ")
     match = RATIO.match(benefit.value)
     if match and float(match.group(2)) > 0:
@@ -316,9 +321,11 @@ def benefit_line(benefit, label_width, width, density, columns=None):
         line.append(" ")
         line.append_text(percent(used, decimals=columns.decimals if columns else False))
         line.append("  ")
-        line.append(benefit.value, style=SOFT)
+        line.append(benefit.value, style=f"bold {WARN}" if spending else SOFT)
     else:
-        line.append(benefit.value, style=WARN if expires_soon(benefit) else SOFT)
+        line.append(
+            benefit.value, style=f"bold {WARN}" if spending else WARN if expires_soon(benefit) else SOFT
+        )
     return fit(line, width)
 
 
@@ -628,7 +635,9 @@ def card_lines(data: CardData, width, density, now, peers=None) -> list[Text]:
         lines.append(fit(Text(note, style=MUTED), width))
     if shows_benefit_rows(density):
         columns = quota_columns(peers, width, density, now)
-        lines.extend(benefit_line(b, columns.label, width, density, columns) for b in card_benefits(a))
+        now_spent = spending(a, now)
+        for b in card_benefits(a):
+            lines.append(benefit_line(b, columns.label, width, density, columns, b.label == now_spent))
     return lines
 
 

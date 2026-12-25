@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from rota.domain.forecast import Estimate
-from rota.domain.insights import Insights, Misbilled
+from rota.domain.insights import Insights, Misbilled, Session
 from rota.domain.models import Account, Benefit, Window
 from rota.domain.pulse import Pulse
 from rota.domain.running import Models, Node, Running, build, new_calls
@@ -26,7 +26,7 @@ from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import attention, only
+from rota.ui.running_view import attention
 from rota.ui.theme import WARN
 
 NOW = 1_800_000_000.0
@@ -238,33 +238,27 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     assert text[1].startswith("├─▶ ○ Codex  dir2  2 threads") and text[2] == "│   └─▶ ● Claude  dir3"
     assert text[3].startswith("└─▶ ● 2 subagents")
     assert text[4] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
-    opus, haiku, astra = (
-        ("claude", "claude-opus-5-6"),
-        ("claude", "claude-haiku-5-5"),
-        ("codex", "gpt-6.3-astra"),
-    )
-    unknown = ("claude", "Claude")  # neither its session nor its model was seen
-    assert set(run.calls) == {
-        (opus, astra, 3),
-        (opus, haiku, 1),
-        (opus, opus, 1),
-        (unknown, haiku, 1),
-        (("codex", "Codex"), unknown, 1),
-    }
-    assert run.live == {(opus, astra), (astra, unknown), (opus, haiku), (opus, opus)}
-    assert only(run, "agy").roots == () and only(run, "codex").roots == run.roots
-    assert (only(run, "agy").working, only(run, "agy").total) == (0, 1)
+    assert set(run.calls) == {("claude", "codex", 3), ("codex", "claude", 1)}
+    assert dict((model, n) for _, model, n in run.own) == {"claude-haiku-5-5": 2, "claude-opus-5-6": 1}
+    assert run.live == {("claude", "codex"), ("codex", "claude"), ("claude", "claude")}
 
 
-OPUS, HAIKU, FABLE = (("claude", f"claude-{m}") for m in ("opus-5-6", "haiku-5-5", "fable-5-2"))
-ASTRA, TERRA = ("codex", "gpt-6.3-astra"), ("codex", "gpt-6.1-terra")
-CARBON, HELIUM = ("agy", "gemini-4-carbon"), ("agy", "gemini-4-helium")
+def test_a_call_belongs_to_the_family_of_the_model_not_of_the_cli():
+    rows = [("agy", "/x/c1.db", "claude-sonnet-5-5", 9.0), ("agy", "/x/c2.db", "gemini-4-carbon", 9.0)]
+    calls = [("agy", "codex", "c1", ""), ("agy", "agy", "c2", "c2"), ("claude", "claude", "", "gone")]
+    run = build([], [], calls, Models(rows))
+    assert run.calls == (("claude", "codex", 1),)  # Antigravity running a Claude model
+    assert set(run.own) == {("agy", "gemini-4-carbon", 1), ("claude", "unknown", 1)}
+
+
+CALLS = (("claude", "codex", 14), ("codex", "claude", 2), ("agy", "claude", 6), ("claude", "agy", 3))
+CALLS += (("agy", "codex", 4), ("codex", "agy", 1))
+OWN = (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12), ("codex", "gpt-6.1-terra", 5))
 
 
 def test_running_lines_fit_any_panel():
     roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 1, 4, 3.0) for _ in range(6))
-    calls = ((OPUS, ASTRA, 14), (OPUS, HAIKU, 3), (CARBON, OPUS, 6))
-    run = Running(roots, (("codex", 3),), calls, open=(("claude", 6, 6), ("codex", 0, 3)))
+    run = Running(roots, (("codex", 3),), CALLS, OWN, open=(("claude", 6, 6), ("codex", 0, 3)))
     for width in (20, 34, 46, 66, 99, 100, 114, 230):
         for height in range(1, 32):
             lines = running_lines(run, width, height)
@@ -276,53 +270,74 @@ def test_running_lines_fit_any_panel():
     assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
 
 
-def picture(calls, live=(), width=62, height=9):
-    return "\n".join(line.plain.rstrip() for line in graph_lines(calls, live, width, height))
+def picture(calls, own=(), live=(), width=62, height=8):
+    return [line.plain.rstrip() for line in graph_lines(calls, own, live, width, height)]
 
 
 def test_the_graph_puts_each_number_on_its_own_arrow():
-    calls = [(OPUS, HAIKU, 31), (OPUS, OPUS, 12), (OPUS, ASTRA, 14), (ASTRA, OPUS, 2), (CARBON, OPUS, 6)]
-    calls += [(OPUS, CARBON, 3), (CARBON, ASTRA, 4), (ASTRA, CARBON, 1)]
-    text = picture(calls)
-    rows = text.split("\n")
-    assert rows[0] == "Calls · 7 days"  # every call is drawn
-    assert "● opus-5-6 ↻ 12 " in rows[1] and " 31 ▶ ● haiku-5-5" in rows[1]
-    assert rows[-1].startswith(" ● gpt-6.3-astra ◀ 4 ─") and rows[-1].endswith("─ 1 ▶ ● gem-4-carbon")
-    middle = "\n".join(rows[2:-1])
-    assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"]
-    assert all(arrow in middle for arrow in "↙↗↖↘")
-    assert "⠀" not in text and not re.search("[⠁-⣿]", rows[1] + rows[-1])  # no line runs into a name
+    for height in (5, 6, 8, 9):
+        rows = picture(CALLS, OWN, height=height)
+        assert len(rows) == height
+        assert rows[0].startswith("Calls · 7 days ") and rows[0].endswith(
+            "● Claude ↻ haiku-5-5 31 · opus-5-6 12"
+        )
+        assert re.fullmatch(r"  ● GPT ↻ gpt-6.1-terra 5 ◀ 4 ─+ 1 ▶ ● Gemini", rows[-1])
+        middle = "\n".join(rows[1:-1])
+        assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
+        assert all(arrow in middle for arrow in "↙↗↖↘")
+        assert not re.search("[⠁-⣿]", rows[0] + rows[-1])  # no line runs into a name
+        # Each number stands left or right of the centre, on the side of the node that it concerns.
+        side = {m[0]: m.start() < 27 for row in rows[1:-1] for m in re.finditer(r"\d+", row)}
+        assert side == {"14": True, "2": True, "3": False, "6": False}
 
 
-def test_the_graph_draws_no_misleading_or_loose_parts():
-    text = picture([(OPUS, ASTRA, 9), (ASTRA, TERRA, 5), (OPUS, TERRA, 2), (FABLE, FABLE, 1)])
-    assert "▼ 5" in text and "gpt-6.1-terra" in text
-    assert "+2 between other models" in text  # an arrow through astra would seem to end there
-    text = picture([(OPUS, HAIKU, 3), (FABLE, HELIUM, 1), (CARBON, HELIUM, 7), (OPUS, CARBON, 8)])
-    assert "fable" not in text and "+1 between other models" in text  # its only arrow cannot be drawn
-    assert picture([(CARBON, ASTRA, 1)]).split("\n")[1].count("●") == 2  # two models take one row
-    assert picture([(HAIKU, HAIKU, 4)]).endswith("● haiku-5-5 ↻ 4")
+def test_the_graph_draws_only_who_takes_part():
+    assert picture([], [("claude", "claude-haiku-5-5", 4)])[0].endswith("● Claude ↻ haiku-5-5 4")
+    assert len(picture([], OWN[:1])) == 1
+    rows = picture([("claude", "codex", 9)])
+    assert "Gemini" not in "".join(rows) and "9" in "".join(rows[1:-1])
+    own = [("claude", f"claude-model-{i}", 10 - i) for i in range(5)]
+    assert picture([], own)[0].endswith("↻ model-0 10 · model-1 9 · +21")  # the rest in one number
+    low = [("agy", "gemini-4-helium", 8), ("agy", "gemini-4-neon", 2)]
+    assert picture(CALLS[:1], low)[-1].endswith("Gemini ↻ gem-4-helium 8 · +2")
     for size in ((MIN_WIDTH - 1, 9), (62, MIN_HEIGHT - 1)):
-        short = picture([(OPUS, HAIKU, 3), (OPUS, OPUS, 1)], (), *size)
-        assert short.startswith("Calls · 7 days  opus-5-6 → haiku-5-5 3") and "\n" not in short
+        (short,) = picture(CALLS[:1], OWN[:1], (), *size)
+        assert short.startswith("Calls · 7 days  Claude ↻ haiku-5-5 31 · Clau")
 
 
-def test_every_graph_ends_and_fits():
-    nodes = [OPUS, HAIKU, FABLE, ("claude", "claude-sonnet-5-6"), ASTRA, TERRA, CARBON, HELIUM]
-    pairs = [(a, b) for a in nodes for b in nodes]
-    for step in range(1, 40):
-        calls = [(a, b, i + 1) for i, (a, b) in enumerate(pairs) if (i * step) % 7 < 3]
-        for width, height in ((46, 5), (62, 6), (62, 7), (66, 10), (110, 10)):
-            lines = graph_lines(calls, {pairs[step]}, width, height)
-            assert len(lines) <= height and all(line.cell_len <= width for line in lines)
+def test_the_top_seat_goes_to_whoever_calls_the_others_most():
+    def seats(*calls, own=()):
+        rows = picture(calls, own)
+        return re.findall("Claude|GPT|Gemini", rows[0]), re.findall("Claude|GPT|Gemini", rows[-1])
+
+    assert seats(("agy", "codex", 10), own=OWN[:2]) == (["Gemini"], ["Claude", "GPT"])
+    assert seats(("codex", "claude", 3), ("claude", "codex", 2)) == (["GPT"], ["Claude"])
+    assert seats(*CALLS) == (["Claude"], ["GPT", "Gemini"])
+
+
+def test_an_alert_colours_only_its_tag():
+    session = Session("codex", "gpt-6.3-astra", 123_000, 300.0, 0.0, 0.5)
+    (_, row, *_) = PulsePanel.section_now(Pulse(insights=Insights(sessions={"codex": session})), 120, NOW)
+    painted = [row.plain[x.start : x.end] for x in row.spans if " on " in str(x.style)]
+    assert " on " not in str(row.style) and painted == [" CACHE COLD "]
+
+
+def test_every_graph_fits():
+    for picked in range(64):
+        calls = [c for i, c in enumerate(CALLS) if picked >> i & 1]
+        for own in ((), OWN, OWN[2:], (("agy", "gemini-4-hydrogen-tiered-high", 123456),)):
+            for width, height in ((20, 9), (46, 5), (46, 2), (62, 6), (66, 12), (110, 9)):
+                lines = graph_lines(calls, own, {("claude", "codex")}, width, height)
+                assert len(lines) <= height and all(line.cell_len <= width for line in lines)
 
 
 def test_a_running_call_is_brighter_than_history():
-    def style(live):
-        row = graph_lines([(OPUS, HAIKU, 3)], live, 62, 9)[1]
-        return next(str(x.style) for x in row.spans if row.plain[x.start] == "─")
+    def line(live):
+        rows = graph_lines([("codex", "agy", 3)], (), live, 62, 9)[1:-1]
+        return {str(x.style) for row in rows for x in row.spans if "⠁" <= row.plain[x.start] <= "⣿"}
 
-    assert style({(OPUS, HAIKU)}) != style(set()) == style({(HAIKU, OPUS)})
+    assert line({("codex", "agy")}) != line(set()) == line({("agy", "codex")})
+    assert len(line(set())) == 1
 
 
 def test_a_call_counts_once_per_process(tmp_path):
@@ -441,3 +456,42 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
             rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
             said = [r for r in rows if "Early reset 1h ago" in r]
             assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size
+
+
+def test_credits_turn_amber_only_while_the_account_in_use_spends_them():
+    def amber(used, *benefits, active=True, density="full"):
+        benefits = tuple(Benefit(label, value) for label, value in benefits)
+        a = replace(
+            card("1", Window("w", "5 hour", used, NOW + HOUR), benefits=benefits).account, active=active
+        )
+        a = replace(
+            a, observed_at=time.time(), windows=(replace(a.windows[0], resets_at=time.time() + HOUR),)
+        )
+        data = CardData(a, (Estimate(None, "?"),), ((),))
+        spans = [
+            (x.plain[y.start : y.end], str(y.style))
+            for x in card_lines(data, 90, density, time.time())
+            for y in x.spans
+        ]
+        return [
+            text
+            for text, style in spans
+            if WARN in style and text[:1] in "¤◈+" or WARN in style and " / " in text
+        ]
+
+    included, pool = (
+        ("Included credits", "367.1 / 7000 · @ 01/01"),
+        ("Credits", "available · balance not disclosed"),
+    )
+    assert amber(100.0, pool, included)[-1].startswith("367.1 / 7000")
+    assert amber(100.0, pool, included, density="compact") == ["◈ 6,633"]
+    assert amber(100.0, ("Credits", "125.5"))
+    for quiet in (
+        amber(99.6, pool, included),  # the plan still pays
+        amber(100.0, pool, included, active=False),
+        amber(100.0, ("Credits", "0")),
+        amber(100.0, ("Credits", "none")),
+        amber(100.0, ("Included credits", "7000 / 7000")),
+        amber(100.0, included, ("Credit status", "limit reached")),
+    ):
+        assert quiet == []

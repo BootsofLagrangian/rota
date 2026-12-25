@@ -195,21 +195,18 @@ def seed_history(monitor):
         )
     monitor.ledger.seed_requests(requests)
     subs = Node("claude", "web", True, 1.84, 1, 3, 2.61, (Node("codex", "web", True, 0.72),))
-    opus, astra = ("claude", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")
-    carbon = ("agy", "gemini-4-carbon")
     monitor.demo_running = Running(
         (subs, Node("agy", "notes", True, 0.31, calls=(Node("claude", "notes", True, 0.45),))),
         (("codex", 3), ("agy", 2)),
         (
-            (opus, ("claude", "claude-haiku-5-5"), 31),
-            (opus, opus, 12),
-            (opus, astra, 14),
-            (astra, opus, 2),
-            (carbon, opus, 6),
-            (opus, carbon, 3),
-            (carbon, astra, 4),
+            ("claude", "codex", 14),
+            ("agy", "claude", 6),
+            ("agy", "codex", 4),
+            ("claude", "agy", 3),
+            ("codex", "claude", 2),
         ),
-        frozenset({(opus, astra), (carbon, opus)}),
+        (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12)),
+        frozenset({("claude", "codex"), ("agy", "claude")}),
         (("agy", 1, 3), ("claude", 2, 2), ("codex", 1, 4)),
     )
     monitor.history.mark_switch("codex", now - 50 * 60)

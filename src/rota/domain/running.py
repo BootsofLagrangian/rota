@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-Model = tuple[str, str]  # (CLI, model), or (CLI, its name) while the model is not known
-CLI = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
+from .models import model_provider
+
+Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini; model, "" when not known)
 SPEND_WINDOW_S = 15 * 60
 CALLS_WINDOW_S = 7 * 86400
 SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
@@ -35,10 +36,9 @@ class Node:
 class Running:
     roots: tuple[Node, ...] = ()  # trees with something going on, the busiest first
     idle: tuple[tuple[str, int], ...] = ()  # (provider, open but idle sessions)
-    calls: tuple[tuple[Model, Model, int], ...] = field(
-        default=()
-    )  # (caller, callee, times) in the last 7 days
-    live: frozenset[tuple[Model, Model]] = frozenset()  # the pairs of them running now
+    calls: tuple[tuple[str, str, int], ...] = ()  # (caller, callee, times) between families, last 7 days
+    own: tuple[tuple[str, str, int], ...] = ()  # (family, model called, times) inside one family
+    live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
 
     @property
@@ -95,13 +95,14 @@ class Models:
         self.subagent_calls = Counter(self.subagent(s) for s in self._subs)
 
     def of(self, provider: str, session: str) -> Model:
-        return provider, self._main.get((provider, session)) or CLI.get(provider, provider)
+        model = self._main.get((provider, session), "")
+        return model_provider(model) or provider, model  # Antigravity runs Claude and GPT models too
 
     def subagent(self, source: str) -> tuple[Model, Model] | None:
         if source not in self._subs:
             return None
         session, model = self._subs[source]
-        return self.of("claude", session), ("claude", model)
+        return self.of("claude", session), (model_provider(model) or "claude", model)
 
 
 def build(agents, spend, calls=(), models: Models | None = None) -> Running:
@@ -112,6 +113,13 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
     edges = Counter(models.subagent_calls)
     for caller, callee, caller_session, callee_session in calls:
         edges[models.of(caller, caller_session), models.of(callee, callee_session)] += 1
+    between: Counter = Counter()
+    within: Counter = Counter()
+    for (caller, callee), n in edges.items():
+        if caller[0] == callee[0]:
+            within[callee] += n
+        else:
+            between[caller[0], callee[0]] += n
     by_pid = {a.pid: a for a in agents}
     live = {
         (models.of(up.provider, _session(up)), models.of(a.provider, _session(a)))
@@ -156,8 +164,9 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
     return Running(
         tuple(shown),
         tuple(idle.most_common()),
-        tuple((a, b, n) for (a, b), n in edges.most_common()),
-        frozenset(live - {None}),
+        tuple((a, b, n) for (a, b), n in between.most_common()),
+        tuple((family, model or "unknown", n) for (family, model), n in within.most_common()),
+        frozenset((pair[0][0], pair[1][0]) for pair in live if pair),
         tuple(
             (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
             for p in sorted({n.provider for n in everyone})
