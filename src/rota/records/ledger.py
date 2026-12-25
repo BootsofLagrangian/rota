@@ -663,33 +663,29 @@ class Ledger:
             ).fetchall()
 
     def spend_since(self, since: float) -> list[tuple[str, str, float]]:
-        """(provider, transcript, USD at API prices) of the requests newer than `since`."""
+        """(provider, transcript, USD at API prices) of the requests newer than `since`.
+
+        Request rows keep one cache-write count. How much of it was the dearer 1-hour kind comes from the hourly
+        row of the same transcript, hour by hour: exact unless one hour mixes both kinds."""
+        spent: dict[tuple[str, str], float] = {}
         with self.history.connect() as db:
             rows = db.execute(
-                "SELECT provider, source, model, sum(input), sum(output), sum(cache_read), sum(cache_write) "
-                "FROM recent_requests WHERE ts >= ? GROUP BY 1, 2, 3",
+                "SELECT provider, source, model, CAST(ts / 3600 AS INTEGER), sum(input), sum(output), "
+                "sum(cache_read), sum(cache_write) FROM recent_requests WHERE ts >= ? GROUP BY 1, 2, 3, 4",
                 (since,),
             ).fetchall()
-            # Request rows keep one cache-write count; the hourly rows of the same transcript know how much of it
-            # was the dearer 1-hour kind.
-            split = {
-                (p, s, m): db.execute(
-                    "SELECT sum(cache_write_5m), sum(cache_write_1h) FROM token_usage "
-                    "WHERE provider=? AND model=? AND hour>=? AND source=?",
-                    (p, m, int(since // 3600), s),
-                ).fetchone()
-                for p, s, m, *tokens in rows
-                if tokens[3]
-            }
-        spent: dict[tuple[str, str], float] = {}
-        for provider, source, model, tokens_in, out, read, write in rows:
-            w5, w1 = split.get((provider, source, model)) or (0, 0)
-            hour_share = (w1 or 0) / ((w5 or 0) + (w1 or 0) or 1)
-            write = write or 0
-            usd = self.prices.cost(
-                model, tokens_in or 0, out or 0, read or 0, write * (1 - hour_share), write * hour_share
-            )
-            spent[provider, source] = spent.get((provider, source), 0.0) + usd
+            for provider, source, model, hour, *tokens in rows:
+                tokens_in, out, read, write = (t or 0 for t in tokens)
+                share = 0.0
+                if write:
+                    w5, w1 = db.execute(
+                        "SELECT sum(cache_write_5m), sum(cache_write_1h) FROM token_usage "
+                        "WHERE provider=? AND model=? AND hour=? AND source=?",
+                        (provider, model, hour, source),
+                    ).fetchone()
+                    share = (w1 or 0) / ((w5 or 0) + (w1 or 0) or 1)
+                usd = self.prices.cost(model, tokens_in, out, read, write * (1 - share), write * share)
+                spent[provider, source] = spent.get((provider, source), 0.0) + usd
         return [(p, s, usd) for (p, s), usd in spent.items()]
 
     def requests_by_account(self, provider: str, since: float):

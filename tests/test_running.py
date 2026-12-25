@@ -155,22 +155,29 @@ async def test_the_demo_never_looks_at_real_processes(tmp_path, monkeypatch):
     assert looked == [] and app.stale == {}
 
 
-def test_spending_prices_one_hour_cache_writes_as_such(tmp_path):
+def test_spending_prices_each_hours_cache_writes_by_their_own_kind(tmp_path):
     ledger = Monitor(providers(), tmp_path, ledger=False, aftercare=False).ledger
-    model, hour = "claude-opus-5-5", int(NOW // 3600)
-    with ledger.history.connect() as db:
-        db.execute(
-            "INSERT INTO recent_requests VALUES ('claude', ?, '/p/s.jsonl', ?, 0, 0, 1000000, 0, NULL)",
-            (model, NOW),
-        )
-        db.execute(
-            "INSERT INTO token_usage (provider, model, hour, source, input, cache_read, cache_write_5m, "
-            "cache_write_1h, output) VALUES ('claude', ?, ?, '/p/s.jsonl', 0, 0, 0, 4000000, 0)",
-            (model, hour),
-        )
-    ((provider, source, usd),) = ledger.spend_since(NOW - 60)
-    assert (provider, source) == ("claude", "/p/s.jsonl")
-    assert usd == pytest.approx(ledger.prices.cost(model, 0, 0, 0, 0, 1_000_000))
+    model, hour, million = "claude-opus-5-5", int(NOW // 3600), 1_000_000
+
+    def write(at_hour, w5, w1):
+        with ledger.history.connect() as db:
+            db.execute(
+                "INSERT INTO recent_requests VALUES ('claude', ?, '/p/s.jsonl', ?, 0, 0, ?, 0, NULL)",
+                (model, at_hour * 3600 + 60, w5 + w1),
+            )
+            db.execute(
+                "INSERT INTO token_usage (provider, model, hour, source, input, cache_read, cache_write_5m, "
+                "cache_write_1h, output) VALUES ('claude', ?, ?, '/p/s.jsonl', 0, 0, ?, ?, 0)",
+                (model, at_hour, w5, w1),
+            )
+
+    write(hour - 1, 0, million)
+    write(hour, million, 0)
+    short = ledger.prices.cost(model, 0, 0, 0, million, 0)
+    long = ledger.prices.cost(model, 0, 0, 0, 0, million)
+    assert long > short
+    assert ledger.spend_since(hour * 3600) == [("claude", "/p/s.jsonl", pytest.approx(short))]
+    assert ledger.spend_since((hour - 1) * 3600) == [("claude", "/p/s.jsonl", pytest.approx(short + long))]
 
 
 async def test_pulse_has_the_row_alone_where_processes_cannot_be_listed(tmp_path, monkeypatch):
