@@ -217,14 +217,16 @@ def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():
         card("5", weekly),  # a card built without history
     ]
     stay = SimpleNamespace(reason="Usage 2% · below the 90% threshold", target=None)
-    move = SimpleNamespace(reason="Usage 95% · switch to #2", target="2")
+    move = SimpleNamespace(reason="Usage 95% reached the 90% threshold", target="2")
     full = panel_footer(gift, stay, NOW, 110).plain
     assert full.startswith("Early reset 1h ago · ")
     assert full.endswith(f" · #1 was 79%, #2 was 17% · {stay.reason}")
     assert panel_footer(gift, stay, NOW, 45).plain == "Early reset 1h ago · Usage 2%"
     assert panel_footer(gift, stay, NOW, 20).plain == "Early reset 1h ago"
     assert panel_footer(gift, stay, NOW - 0.5 * HOUR, 20).plain == "Early reset <1h ago"
-    assert panel_footer(gift, move, NOW, 34).plain == move.reason  # a pending switch matters more
+    for width in (20, 34, 110):  # a switch that is due matters more
+        assert panel_footer(gift, move, NOW, width).plain == move.reason
+        assert panel_footer(gift, move, NOW, width, reason=False).plain == ""
     assert panel_footer(gift, stay, NOW + 26 * HOUR, 90).plain == stay.reason
 
 
@@ -249,6 +251,7 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
             if data.account.provider == "agy":
                 data.early = tuple((now - HOUR, now + DAY, 60.0) for _ in data.account.windows)
         app.data["agy"] = [replace(d, early=()) for d in app.data["agy"]]
+        app.policy = replace(app.policy, threshold=99.9)  # the demo has a switch due, which hides the news
         app.apply_styles(app.plan, app.visible_states())
         for size in ((80, 24), (140, 40), (238, 50)):
             await pilot.resize_terminal(*size)

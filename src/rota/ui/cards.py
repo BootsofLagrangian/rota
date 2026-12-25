@@ -180,24 +180,15 @@ def early_reset_news(cards, now) -> tuple[str, str]:
 
 def panel_footer(cards, decision, now, width, reason=True) -> Text:
     """The line on a panel's lower border: early reset news for a day, then the rotation state. `cards` come
-    unfiltered, so that a hidden pool's reset still counts. Too narrow for both, the details go first, then the state shrinks and goes, unless it names an account to switch to."""
+    unfiltered, so that a hidden pool's reset still counts. Too narrow for both, the details go first, then the
+    state shrinks and goes. While a switch is due there is no news at all."""
     news, used = early_reset_news(cards, now)
     state = decision.reason if reason else ""
-    if not news:
-        return Text(state, style=MUTED)
-    for parts in (
-        (news, used, state),
-        (news, state),
-        (news, state.split(" · ")[0]),
-        (news,),
-    ):
-        parts = [p for p in parts if p]
-        if len(" · ".join(parts)) <= width:
-            if decision.target and state and state not in parts:
-                break
-            line = Text(news, style=OK)
-            line.append("".join(f" · {p}" for p in parts[1:]), style=MUTED)
-            return line
+    if news and not decision.target:
+        for rest in ((used, state), (state,), (state.split(" · ")[0],), ()):
+            tail = "".join(f" · {part}" for part in rest if part)
+            if len(news + tail) <= width:
+                return Text(news, style=OK) + Text(tail, style=MUTED)
     return Text(state, style=MUTED)
 
 
