@@ -57,6 +57,8 @@ def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
         row.append("● " if n.busy else "○ ", style=color)
         row.append(_name(n.provider), style=f"bold {color}")
         row.append(f"  {n.place}", style=SOFT)
+        if n.threads > 1:
+            row.append(f"  {n.threads} threads", style=MUTED)
         add(row, n.usd)
         last = len(n.calls) + bool(n.subagents) - 1
         for i, child in enumerate(n.calls):
@@ -133,8 +135,7 @@ def only(running: Running | None, provider: str) -> Running | None:
         tuple(r for r in running.roots if provider in r.providers()),
         tuple(i for i in running.idle if i[0] == provider),
         tuple(c for c in running.calls if provider in c[:2]),
-        running.working,
-        running.total,
+        tuple(o for o in running.open if o[0] == provider),
     )
 
 
@@ -161,7 +162,7 @@ class RunningPanel(Widget):
         return rows + running_lines(only(app.agents, app.filter), width, height - len(rows))
 
     def render(self):
-        running = self.app.agents
+        running = only(self.app.agents, self.app.filter)
         if running is not None and running.total:
             self.border_title = f" Running now · {running.working} of {running.total} working "
             self.border_subtitle = " $ in the last 15 min " if any(r.total for r in running.roots) else ""

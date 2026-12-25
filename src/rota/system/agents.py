@@ -8,7 +8,7 @@ How a process is tied to its session:
 
 - Claude Code writes `~/.claude/sessions/<pid>.json` with the session id and a status (`busy`, `idle`, ...).
   `procStart` in that file is the start tick, which tells a live session from a file left by an older pid.
-- Codex keeps the rollout files of its session, and of the subagents in it, open.
+- Codex keeps the rollout file of every thread it runs open. The names do not say which thread started which.
 - Antigravity holds `presence/<conversation>.lock`.
 """
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from . import procs
 
 NAMES = ("claude", "codex", "agy")
-OWN = "rota"  # rota starts CLIs itself (token renewal, doctor): those are not calls between agents
+OWN = "rota"  # what rota starts itself (token renewal, `rota doctor`) works like any agent, but no agent called it
 TOUCHED_S = 180  # a session file written this recently means that the agent is working
 
 
@@ -35,7 +35,7 @@ class Agent:
     started: float  # epoch
     parent: int | None  # pid of the agent that started it
     place: str  # name of its working directory
-    sessions: tuple[str, ...]  # session ids (Claude, Antigravity) or rollout paths (Codex, main one first)
+    sessions: tuple[str, ...]  # session ids (Claude, Antigravity) or the rollout paths of its threads (Codex)
     busy: bool | None  # None: the CLI does not say
 
 
@@ -103,7 +103,7 @@ def scan(now: float | None = None) -> list[Agent] | None:
             continue
         stat = _read(f"/proc/{entry}/stat")
         fields = procs._stat_fields(stat)
-        if len(fields) > 19:
+        if len(fields) > 19 and fields[0] not in {"Z", "X"}:  # exited, only waiting to be reaped
             table[int(entry)] = (stat[stat.find("(") + 1 : stat.rfind(")")], int(fields[1]), fields[19])
 
     def caller(pid: int) -> int | None:

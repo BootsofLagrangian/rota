@@ -101,6 +101,7 @@ class History:
                     )
             db.execute("DELETE FROM samples WHERE observed < ?", (now - 7 * 86400,))
             db.execute("DELETE FROM resets WHERE at < ?", (now - RESET_KEEP,))
+            db.execute("DELETE FROM calls WHERE at < ?", (now - CALLS_KEEP,))
 
     @staticmethod
     def _note_early_reset(db, account: str, window: str, observed: float, used: float, prev) -> None:
@@ -133,7 +134,6 @@ class History:
             return
         with self.connect() as db:
             db.executemany("INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?)", new)
-            db.execute("DELETE FROM calls WHERE at < ?", (max(c[1] for c in new) - CALLS_KEEP,))
         self._noted_calls.update(c[0] for c in new)
 
     def calls_since(self, since: float) -> list[tuple[str, str, int]]:

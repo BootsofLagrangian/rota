@@ -255,7 +255,8 @@ Antigravity ───  6 ─▶ Claude
 ```
 
 The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
-the last 15 minutes cost at API prices. `●` works, `○` is open but quiet; sessions with nothing going on are only counted.
+the last 15 minutes cost at API prices. `●` works, `○` is open but quiet; sessions with nothing going on are only counted. A Codex
+process that runs several sessions says `3 threads`; which of them started which is not known.
 Above the tree, one row when old Codex sessions still use the login from before a switch.
 
 rota lists processes every five seconds (a few milliseconds each) and reads only parent links, working directories and the

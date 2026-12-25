@@ -670,9 +670,25 @@ class Ledger:
                 "FROM recent_requests WHERE ts >= ? GROUP BY 1, 2, 3",
                 (since,),
             ).fetchall()
+            # Request rows keep one cache-write count; the hourly rows of the same transcript know how much of it
+            # was the dearer 1-hour kind.
+            split = {
+                (p, s, m): db.execute(
+                    "SELECT sum(cache_write_5m), sum(cache_write_1h) FROM token_usage "
+                    "WHERE provider=? AND model=? AND hour>=? AND source=?",
+                    (p, m, int(since // 3600), s),
+                ).fetchone()
+                for p, s, m, *tokens in rows
+                if tokens[3]
+            }
         spent: dict[tuple[str, str], float] = {}
-        for provider, source, model, *tokens in rows:
-            usd = self.prices.cost(model, *(t or 0 for t in tokens)) or 0.0
+        for provider, source, model, tokens_in, out, read, write in rows:
+            w5, w1 = split.get((provider, source, model)) or (0, 0)
+            hour_share = (w1 or 0) / ((w5 or 0) + (w1 or 0) or 1)
+            write = write or 0
+            usd = self.prices.cost(
+                model, tokens_in or 0, out or 0, read or 0, write * (1 - hour_share), write * hour_share
+            )
             spent[provider, source] = spent.get((provider, source), 0.0) + usd
         return [(p, s, usd) for (p, s), usd in spent.items()]
 

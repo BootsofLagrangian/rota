@@ -16,7 +16,8 @@ class Node:
     place: str
     busy: bool
     usd: float = 0.0  # own requests in the last 15 minutes, at API prices
-    subagents: int = 0  # subagents inside the session with requests in the last 15 minutes
+    threads: int = 1  # sessions in this one process with requests in the last 15 minutes (Codex runs several)
+    subagents: int = 0  # Claude subagents of the session with requests in the last 15 minutes
     subagents_usd: float = 0.0
     calls: tuple[Node, ...] = ()
 
@@ -33,8 +34,15 @@ class Running:
     roots: tuple[Node, ...] = ()  # trees with something going on, the busiest first
     idle: tuple[tuple[str, int], ...] = ()  # (provider, open but idle sessions)
     calls: tuple[tuple[str, str, int], ...] = field(default=())  # (caller, callee, times) in the last 7 days
-    working: int = 0
-    total: int = 0
+    open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
+
+    @property
+    def working(self) -> int:
+        return sum(w for _, w, _ in self.open)
+
+    @property
+    def total(self) -> int:
+        return sum(n for _, _, n in self.open)
 
 
 def session_of(provider: str, source: str) -> tuple[str, bool]:
@@ -74,15 +82,14 @@ def build(agents, spend, calls=()) -> Running:
         below[a.parent if a.parent in pids else None].append(a)
 
     def node(a) -> Node:
-        main, rest = a.sessions[:1], a.sessions[1:]  # Codex: the other open rollouts are its subagents
-        usd = sum(own.get((a.provider, s), 0.0) for s in main)
-        inside = [u for s in main for u in subs.get((a.provider, s), ())]
-        inside += [own[a.provider, s] for s in rest if (a.provider, s) in own]
+        threads = [own[a.provider, s] for s in a.sessions if (a.provider, s) in own]
+        usd = sum(threads)
+        inside = [u for s in a.sessions for u in subs.get((a.provider, s), ())]
         spent = bool(usd or inside)
         # A CLI that does not say whether it works: it does if it spent, or if another agent waits for it.
         busy = a.busy if a.busy is not None else spent or a.parent in pids
         calls = tuple(node(c) for c in below[a.pid])
-        return Node(a.provider, a.place, busy, usd, len(inside), sum(inside), calls)
+        return Node(a.provider, a.place, busy, usd, max(1, len(threads)), len(inside), sum(inside), calls)
 
     def alive(n: Node) -> bool:
         return n.busy or n.total > 0 or any(alive(c) for c in n.calls)
@@ -98,6 +105,8 @@ def build(agents, spend, calls=()) -> Running:
         tuple(shown),
         tuple(idle.most_common()),
         tuple(calls),
-        sum(n.busy for n in everyone),
-        len(everyone),
+        tuple(
+            (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
+            for p in sorted({n.provider for n in everyone})
+        ),
     )

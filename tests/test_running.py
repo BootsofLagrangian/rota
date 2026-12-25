@@ -23,8 +23,9 @@ from rota.providers.demo import providers, seed_history
 from rota.system import agents
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
-from rota.ui.cards import benefit_line, legend_lines, panel_footer
+from rota.ui.cards import card_lines, legend_lines, panel_footer
 from rota.ui.running_view import attention, call_lines, only
+from rota.ui.theme import WARN
 
 NOW = 1_800_000_000.0
 HOUR, DAY = 3600.0, 86400.0
@@ -141,6 +142,37 @@ async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_pat
         assert "Antigravity  notes" in text and "web" not in text and "Codex" not in text
 
 
+async def test_the_demo_never_looks_at_real_processes(tmp_path, monkeypatch):
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    seed_history(monitor)
+    looked = []
+    for name in ("running", "stale_holders"):
+        monkeypatch.setattr(monitor, name, lambda *_, name=name: looked.append(name))
+    app = MonitorApp(monitor, demo=True)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await settle(app, pilot)
+        await app.scan_processes(time.time())
+    assert looked == [] and app.stale == {}
+
+
+def test_spending_prices_one_hour_cache_writes_as_such(tmp_path):
+    ledger = Monitor(providers(), tmp_path, ledger=False, aftercare=False).ledger
+    model, hour = "claude-opus-5-5", int(NOW // 3600)
+    with ledger.history.connect() as db:
+        db.execute(
+            "INSERT INTO recent_requests VALUES ('claude', ?, '/p/s.jsonl', ?, 0, 0, 1000000, 0, NULL)",
+            (model, NOW),
+        )
+        db.execute(
+            "INSERT INTO token_usage (provider, model, hour, source, input, cache_read, cache_write_5m, "
+            "cache_write_1h, output) VALUES ('claude', ?, ?, '/p/s.jsonl', 0, 0, 0, 4000000, 0)",
+            (model, hour),
+        )
+    ((provider, source, usd),) = ledger.spend_since(NOW - 60)
+    assert (provider, source) == ("claude", "/p/s.jsonl")
+    assert usd == pytest.approx(ledger.prices.cost(model, 0, 0, 0, 0, 1_000_000))
+
+
 async def test_pulse_has_the_row_alone_where_processes_cannot_be_listed(tmp_path, monkeypatch):
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
@@ -178,24 +210,25 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     ]
     run = build(found, spend, [("claude", "codex", 3)])
     leaf = Node("claude", "dir3", True)
-    codex = Node("codex", "dir2", False, 1.0, 1, 0.125, (leaf,))
-    assert run.roots == (Node("claude", "dir1", True, 2.0, 2, 0.75, (codex,)),)
+    codex = Node("codex", "dir2", False, 1.125, 2, calls=(leaf,))
+    assert run.roots == (Node("claude", "dir1", True, 2.0, 1, 2, 0.75, (codex,)),)
     assert dict(run.idle) == {"agy": 1, "codex": 1, "claude": 1}
     assert (run.working, run.total) == (2, 6)
 
     text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
     assert text[0].startswith("● Claude  dir1") and text[0].endswith("$2.0")
-    assert text[1].startswith("├─▶ ○ Codex  dir2") and text[2].startswith("│   ├─▶ ● Claude  dir3")
-    assert text[3].startswith("│   └─▶ ● 1 subagent") and text[4].startswith("└─▶ ● 2 subagents")
-    assert text[5] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
+    assert text[1].startswith("├─▶ ○ Codex  dir2  2 threads") and text[2] == "│   └─▶ ● Claude  dir3"
+    assert text[3].startswith("└─▶ ● 2 subagents")
+    assert text[4] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
     assert text[-2:] == ["Calls · 7 days", "Claude ─── 3 ─▶ Codex"]
     assert only(run, "agy").roots == () and only(run, "codex").roots == run.roots
+    assert (only(run, "agy").working, only(run, "agy").total) == (0, 1)
 
 
 def test_running_lines_fit_any_panel():
-    roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 4, 3.0) for _ in range(6))
+    roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 1, 4, 3.0) for _ in range(6))
     calls = (("claude", "codex", 14), ("claude", "agy", 3), ("agy", "claude", 6))
-    run = Running(roots, (("codex", 3),), calls, 6, 9)
+    run = Running(roots, (("codex", 3),), calls, (("claude", 6, 6), ("codex", 0, 3)))
     for width in (20, 34, 66, 114):
         for height in range(1, 30):
             lines = running_lines(run, width, height)
@@ -221,6 +254,8 @@ def test_a_call_counts_once_per_process(tmp_path):
         history.note_calls(calls)
     assert second.calls_since(NOW - DAY) == [("claude", "codex", 1)]
     assert second.calls_since(NOW) == []
+    second.record([], NOW + 40 * DAY)  # kept for 30 days, whether or not new calls come
+    assert second.calls_since(0) == []
 
 
 @pytest.mark.skipif(not agents.available(), reason="needs /proc")
@@ -243,17 +278,28 @@ def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path):
         codex = [a.parent for a in here if a.provider == "codex"]
         assert sorted(codex, key=bool) == [None, caller.pid]  # the one started through rota has no caller
         assert all(abs(a.started - time.time()) < 60 for a in here)
+        dead = subprocess.Popen([tmp_path / "codex", "0"])  # exited, not reaped yet
+        time.sleep(0.3)
+        assert dead.pid not in {a.pid for a in agents.scan()}
+        dead.wait()
     finally:
         os.killpg(caller.pid, 9)
         caller.wait()
 
 
 def test_a_coupon_close_to_its_expiry_turns_amber():
-    def style(value, hours):
+    def amber(value, hours, density):
         b = Benefit("Reset coupons", value, expires_at=time.time() + hours * HOUR)
-        return str(benefit_line(b, 10, 60, "full").spans[-1].style)
+        # A one-line card has room for the coupon only when there are no windows to show.
+        windows = () if density == "micro" else (Window("weekly", "Weekly", 5.0, NOW + DAY),)
+        data = card("1", *windows, benefits=(b,))
+        lines = card_lines(data, 90, density, NOW)
+        spans = [(line.plain[x.start : x.end], str(x.style)) for line in lines for x in line.spans]
+        return any(style == WARN and (text.startswith("⟲") or "available" in text) for text, style in spans)
 
-    assert style("1 available", 30) != style("1 available", 72) == style("0 available", 30)
+    for density in ("full", "roomy", "compact", "dense", "micro"):
+        assert amber("1 available", 30, density), density
+        assert not amber("1 available", 72, density) and not amber("0 available", 30, density)
 
 
 def test_an_early_reset_is_said_beside_the_usage_line_for_a_day():

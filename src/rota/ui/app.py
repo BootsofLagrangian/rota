@@ -409,6 +409,8 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
 
     async def scan_processes(self, now):
         """Processes that predate each provider's last switch; shown in Running now and in account details, never as a toast."""
+        if self.demo:
+            return
         providers = [s.provider for s in self.states]
         try:
             switches, stale = await asyncio.to_thread(self.monitor.stale_holders, providers)

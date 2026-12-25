@@ -194,12 +194,11 @@ def seed_history(monitor):
             ("codex", "gpt-6-astra", now - minutes_ago * 60, 3_000, 120_000, 0, 1_500, "demo-codex-acct-2")
         )
     monitor.ledger.seed_requests(requests)
-    subs = Node("claude", "web", True, 1.84, 3, 2.61, (Node("codex", "web", True, 0.72),))
+    subs = Node("claude", "web", True, 1.84, 1, 3, 2.61, (Node("codex", "web", True, 0.72),))
     monitor.demo_running = Running(
         (subs, Node("agy", "notes", True, 0.31, calls=(Node("claude", "notes", True, 0.45),))),
         (("codex", 3), ("agy", 2)),
         (("claude", "codex", 14), ("agy", "claude", 6), ("claude", "agy", 3)),
-        4,
-        9,
+        (("agy", 1, 3), ("claude", 2, 2), ("codex", 1, 4)),
     )
     monitor.history.mark_switch("codex", now - 50 * 60)

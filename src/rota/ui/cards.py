@@ -35,7 +35,21 @@ from .text import (
     window_length,
     window_trend_text,
 )
-from .theme import BAD, BENEFIT_LABEL, BG, FG, MICRO_NAME, MIN_INNER, MUTED, OK, RATIO, SOFT, WARN, plan_badge
+from .theme import (
+    BAD,
+    BENEFIT_LABEL,
+    BG,
+    FG,
+    GLYPH,
+    MICRO_NAME,
+    MIN_INNER,
+    MUTED,
+    OK,
+    RATIO,
+    SOFT,
+    WARN,
+    plan_badge,
+)
 
 EXPIRES_SOON_S = 48 * 3600  # a coupon this close to its expiry turns amber
 RESET_NEWS_S = 24 * 3600  # how long an early reset stays on the panel
@@ -273,6 +287,19 @@ def label_column(account, density):
     return min(18, max(labels, default=0))
 
 
+def expires_soon(benefit) -> bool:
+    left = None if benefit.expires_at is None else benefit.expires_at - time.time()
+    return left is not None and 0 < left <= EXPIRES_SOON_S and not benefit.value.startswith("0")
+
+
+def brief_text(account, text: str) -> Text:
+    """Header facts (`¤ 126 · ⟲ 1`), the coupon count amber when one is about to expire."""
+    out = Text(text, style=MUTED)
+    if any(b.label == "Reset coupons" and expires_soon(b) for b in account.benefits):
+        out.highlight_regex(rf"{GLYPH['Reset coupons']} \d+", WARN)
+    return out
+
+
 def benefit_line(benefit, label_width, width, density, columns=None):
     """A coupon / credit / plan fact rendered on the same grid as a quota window; `a / b` values get a bar."""
     line = fit(Text(BENEFIT_LABEL.get(benefit.label, benefit.label), style=MUTED), label_width)
@@ -291,9 +318,7 @@ def benefit_line(benefit, label_width, width, density, columns=None):
         line.append("  ")
         line.append(benefit.value, style=SOFT)
     else:
-        left = None if benefit.expires_at is None else benefit.expires_at - time.time()
-        soon = left is not None and 0 < left <= EXPIRES_SOON_S and not benefit.value.startswith("0")
-        line.append(benefit.value, style=WARN if soon else SOFT)
+        line.append(benefit.value, style=WARN if expires_soon(benefit) else SOFT)
     return fit(line, width)
 
 
@@ -404,7 +429,7 @@ def header_line(data: CardData, width, density, now, peers=None):
             if shown:
                 score = (top, index, -len(shown))
                 if best is None or score < best[0]:
-                    best = (score, candidate, Text(" · ".join(shown), style=MUTED))
+                    best = (score, candidate, brief_text(a, " · ".join(shown)))
         if best is not None:
             _score, candidate, right = best
             return fit(candidate, width - right.cell_len - 2) + Text("  ") + right
@@ -555,13 +580,13 @@ def micro_lines(data: CardData, width, now, peers=None) -> list[Text]:
         line = fit(name, max(0, width - first_width - 1)) + Text(" ") + first
         if parts and width - line.cell_len >= Text(parts[0]).cell_len + 2:
             line.append("  ")
-            line.append(parts[0], style=MUTED)
+            line.append_text(brief_text(a, parts[0]))
     else:
         tail = Text()
         if not a.windows:
             tail.append("API key" if a.api_key else "no quota data", style=MUTED)
         if parts and name.cell_len + 2 + Text(parts[0]).cell_len <= width:
-            tail = Text(parts[0], style=MUTED)
+            tail = brief_text(a, parts[0])
         line = fit(name, width - tail.cell_len - (1 if tail.cell_len else 0))
         if tail.cell_len:
             line.append(" ")
