@@ -96,7 +96,9 @@ def scan(now: float | None = None) -> list[Agent] | None:
     if not available():
         return None
     now = time.time() if now is None else now
-    boot, hz = procs._boot_time() or 0.0, procs._ticks()
+    # Ages are taken on the clock that dates processes. The wall time of the boot is no fixed point: under WSL it
+    # moves by minutes an hour, and a board that kept the one from its start took every new process for a future one.
+    up, hz = time.clock_gettime(time.CLOCK_BOOTTIME), procs._ticks()
     boot_id = _read("/proc/sys/kernel/random/boot_id")[:8]
     table: dict[int, tuple[str, int, str]] = {}  # pid → (name, parent, start ticks)
     for entry in os.listdir("/proc"):
@@ -126,7 +128,7 @@ def scan(now: float | None = None) -> list[Agent] | None:
             _claude_session(pid, ticks) if provider == "claude" else _open_sessions(pid, provider, now)
         )
         place = os.path.basename(_link(f"/proc/{pid}/cwd"))
-        started = boot + int(ticks) / hz
+        started = now - (up - int(ticks) / hz)
         out.append(
             Agent(pid, f"{boot_id}:{pid}:{ticks}", provider, started, caller(pid), place, sessions, busy)
         )
