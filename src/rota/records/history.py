@@ -131,7 +131,9 @@ class History:
         """Remember agents started by another agent: (key, time, caller, callee, their sessions). A key is one
         process, so a call counts once however often, and from however many boards, it is seen. A session that was
         not open yet at the first look is filled in later."""
-        new = [c for c in calls if c not in self._noted_calls]
+        new = [
+            c for c in calls if (c[0], *c[2:]) not in self._noted_calls
+        ]  # its time varies a little per look
         if not new:
             return
         with self.connect() as db:
@@ -141,7 +143,7 @@ class History:
                 "callee_session = coalesce(nullif(callee_session, ''), excluded.callee_session)",
                 new,
             )
-        self._noted_calls.update(new)
+        self._noted_calls.update((c[0], *c[2:]) for c in new)
 
     def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
         with self.connect() as db:
