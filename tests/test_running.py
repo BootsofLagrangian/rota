@@ -480,7 +480,7 @@ def test_a_call_counts_once_per_process(tmp_path, monkeypatch):
     found = [agent(1, "claude", sessions=("s1",)), agent(2, "codex", 1, ("a", "b"))]  # known a moment later
     second.note_calls(new_calls(found, NOW))
     first.note_calls(calls)  # a board that still sees no session does not erase it
-    assert second.calls_since(NOW - DAY) == [("claude", "codex", "s1", "b")]
+    assert second.calls_since(NOW - DAY) == [("claude", "codex", "s1", "a")]  # "b" is a subagent inside it
     assert second.calls_since(NOW) == []
     with (
         monkeypatch.context() as m

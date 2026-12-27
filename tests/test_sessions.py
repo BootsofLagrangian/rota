@@ -3,14 +3,14 @@
 import json
 import os
 import sqlite3
-import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from rota.domain.running import Running, build
-from rota.engine.monitor import CALLER_WAIT_S, Monitor
+from rota.domain.running import Models, Running, build, new_calls
+from rota.engine.monitor import Monitor
 from rota.system import sessions
 from rota.ui.running_view import footnote
 
@@ -137,9 +137,47 @@ def test_files_of_another_shape_count_nothing(tmp_path):
     assert sessions.started({k: tmp_path / "gone" / k for k in disk.roots}, 0, {}) == []
 
 
-def caller(disk, provider, at, *at_work):
-    s = sessions.Started(provider, "s4242", at, "/work/web", False)
-    return sessions.caller(s, list(at_work))
+def test_a_long_first_message_does_not_hide_a_session(disk):
+    path = Path(disk.claude("called", NOW - HOUR))
+    first = json.loads(path.read_text())
+    start = json.dumps({"type": "user", "message": {"content": "x" * 200_000}})[:-1]
+    known = {}
+    path.write_text(start)  # still being written
+    dated(path, NOW)
+    assert sessions.started(disk.roots, NOW - DAY, known) == []
+    path.write_text(start + ", " + json.dumps(first)[1:] + "\n")
+    dated(path, NOW)
+    assert [s.session for s in sessions.started(disk.roots, NOW - DAY, known)] == ["called"]
+
+
+def test_a_changed_format_costs_only_its_own_part(disk):
+    disk.codex("called", NOW - HOUR)
+    disk.claude("called", NOW - HOUR)
+    with sqlite3.connect(disk.roots["codex"].parent / "state_5.sqlite") as db:
+        db.execute(
+            "UPDATE threads SET created_at = '2027-01-15T07:00:00Z'"
+        )  # text now sorts after any number
+    assert found(disk) == {("claude", "called", False)}
+
+
+def test_another_programs_database_is_left_as_it_is(disk):
+    folder = disk.roots["codex"].parent
+    disk.codex("rest", NOW - HOUR)
+    with sqlite3.connect(folder / "state_5.sqlite") as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    db.close()
+    before = sorted(p.name for p in folder.iterdir())
+    assert found(disk) == {("codex", "rest", False)}
+    assert sorted(p.name for p in folder.iterdir()) == before == ["sessions", "state_5.sqlite"]
+    writer = sqlite3.connect(folder / "state_5.sqlite")  # Codex is running: committed, but only in its log
+    writer.execute("INSERT INTO threads VALUES ('/live.jsonl', ?, '', 'exec')", (int(NOW),))
+    writer.commit()
+    assert ("codex", "live", False) in found(disk)
+    writer.close()
+
+
+def session(provider="codex", at=NOW, name="s4242"):
+    return sessions.Started(provider, name, at, "/work/web")
 
 
 def test_the_caller_is_whoever_ran_the_command_at_that_time(disk):
@@ -147,55 +185,200 @@ def test_the_caller_is_whoever_ran_the_command_at_that_time(disk):
     long = disk.claude(
         "long", NOW - 5 * DAY, "cli", [*noise, (NOW - 4, "cd web && codex exec -s read-only 'go'")]
     )
-    quiet = disk.claude("quiet", NOW - DAY, "cli", [(NOW - 4, "grep codex notes.txt")])
+    quiet = disk.claude("quiet", NOW - DAY, "cli", [(NOW - 4, "grep 'codex exec' notes.txt")])
     assert Path(long).stat().st_size > 10 * sessions.HEAD
-    assert caller(disk, "codex", NOW, ("claude", quiet), ("claude", long)) == ("claude", long)
-    assert caller(disk, "codex", NOW + HOUR, ("claude", long)) is None  # that command was for another session
-    assert caller(disk, "claude", NOW, ("claude", long)) is None  # and it started Codex, not Claude
+
+    def find(s, *at_work):
+        return sessions.Callers().find(s, list(at_work))
+
+    assert find(session(), ("claude", quiet), ("claude", long)) == ("claude", [long])
+    assert find(session(at=NOW + HOUR), ("claude", long)) is None  # that command was for another session
+    assert find(session("claude"), ("claude", long)) is None  # and it started Codex, not Claude
     # Antigravity dates a command when the model begins to answer, so it is looked for further back.
     agy = disk.agy("conv", NOW, commands=[(NOW - 90, "claude --model opus -p 'review'")])
-    assert caller(disk, "claude", NOW, ("agy", agy)) == ("agy", agy)
-    # Two CLIs that ran the same thing at the same time: no guess.
+    assert find(session("claude"), ("agy", agy)) == ("agy", [agy])
+    # Two CLIs that ran the same thing at the same time: no guess. Two sessions of one CLI: both, nearest first.
     both = disk.agy("both", NOW, commands=[(NOW - 10, "codex exec 'x'")])
-    assert caller(disk, "codex", NOW, ("claude", long), ("agy", both)) is None
-    assert caller(disk, "codex", NOW, ("claude", "/gone.jsonl"), ("agy", "/gone/conversations/x.db")) is None
+    assert find(session(), ("claude", long), ("agy", both)) is None
+    near = disk.claude("near", NOW - DAY, "cli", [(NOW - 1, "codex exec 'y'")])
+    assert find(session(), ("claude", long), ("claude", near)) == ("claude", [near, long])
+    assert find(session(), ("claude", "/gone.jsonl"), ("agy", "/gone/conversations/x.db")) is None
 
 
-def test_the_board_adds_them_to_the_calls_it_saw(tmp_path, monkeypatch):
-    disk, now = Disk(tmp_path), time.time()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    launcher = disk.claude("s1", now - DAY, "cli", [(now - 2 * HOUR, "codex exec 'a'")])
-    named = disk.codex("named", now - 2 * HOUR + 2)
-    seen = disk.codex("seen", now - 3 * HOUR)
-    disk.codex("nobody", now - 4 * HOUR)
-    late = disk.codex("late", now - MINUTE)
-    disk.codex("doctor", now - 2 * HOUR, cwd=str(tmp_path / ".cache" / "rota" / "worktrees" / "fix"))
-    monitor = Monitor({}, tmp_path / "state", ledger=False, aftercare=False)
-    monitor.ledger.roots = disk.roots
-    with monitor.history.connect() as db:
-        hour = int((now - 2 * HOUR) // 3600)
-        row = ("claude", "claude-opus-5-6", hour, launcher, 1, 0, 0, 0, 1)
-        db.execute("INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
-    monitor.history.note_calls([("boot:1:1", now - 3 * HOUR, "agy", "codex", "conv", seen)])
+def test_a_command_accounts_for_the_sessions_it_starts_and_no_more(disk):
+    one = disk.claude("one", NOW - DAY, "cli", [(NOW - 2, "codex exec a")])
+    loop = disk.claude(
+        "loop", NOW - DAY, "cli", [(NOW + HOUR - 2, "for x in a b c; do codex exec $x & done")]
+    )
+    callers, at_work = sessions.Callers(), [("claude", one), ("claude", loop)]
+    assert callers.find(session(), at_work) == ("claude", [one])
+    assert callers.find(session(at=NOW + 12), at_work) is None  # started by hand, for all rota knows
+    for i in range(3):
+        assert callers.find(session(at=NOW + HOUR + i), at_work) == ("claude", [loop])
 
-    def calls():
-        return sorted(monitor.history.calls_since(now - 7 * DAY))
 
-    monitor._note_started(now, now - 7 * DAY)
-    assert calls() == [("agy", "codex", "conv", seen)]  # the token counts have not been read yet
-    monitor.ledger.read = True
-    for _ in range(2):
-        monitor._note_started(now, now - 7 * DAY)
-    nobody = str(disk.roots["codex"] / "nobody.jsonl")
+def test_only_tools_that_run_a_command_count(disk):
+    launch = "codex exec 'go'"
+    path = Path(disk.claude("edits", NOW - DAY, "cli", [(NOW - 2, launch)]))
+    ran = path.read_text()
+    assert sessions.Callers().find(session(), [("claude", str(path))])
+    for tool, key in (("Edit", "new_string"), ("Write", "content"), ("Grep", "command")):
+        path.write_text(ran.replace('"Bash"', f'"{tool}"').replace('"command"', f'"{key}"'))
+        dated(path, NOW)
+        assert sessions.Callers().find(session(), [("claude", str(path))]) is None
+
+    def codex(payload):
+        path.write_text(
+            json.dumps({"timestamp": iso(NOW - 2), "type": "response_item", "payload": payload}) + "\n"
+        )
+        dated(path, NOW)
+        return sessions.Callers().find(session(name="other"), [("codex", str(path))]) is not None
+
+    script = 'const r = await tools.exec_command({cmd: "cd web\\ncodex exec \\"go\\"", yield_time_ms: 1});'
+    assert codex({"type": "custom_tool_call", "name": "exec", "input": script})
+    assert not codex({"type": "custom_tool_call", "name": "apply_patch", "input": script})
+    assert not codex({"type": "custom_tool_call", "name": "exec", "input": "// cmd is codex exec"})
+    assert codex(
+        {
+            "type": "function_call",
+            "name": "shell",
+            "arguments": json.dumps({"command": ["bash", "-lc", launch]}),
+        }
+    )
+    assert not codex(
+        {"type": "function_call", "name": "update_plan", "arguments": json.dumps({"cmd": launch})}
+    )
+    for text in (json.dumps(launch), json.dumps(launch)[:-3], launch):  # quoted again, then cut off
+        log = disk.agy(f"conv{len(text)}", NOW, commands=[(NOW - 60, text)])
+        assert sessions.Callers().find(session(), [("agy", log)])
+
+
+def test_records_out_of_order_are_found(disk):
+    noise = [(NOW - DAY + i, "ls " + "x" * 400) for i in range(2000)]
+    path = disk.claude(
+        "s1", NOW - DAY, "cli", [*noise, (NOW + 9, "ls"), (NOW - 1, "codex exec a"), (NOW + 20, "ls")]
+    )
+    assert sessions.Callers().find(session(), [("claude", path)]) == ("claude", [path])
+
+
+def test_a_transcript_cut_short_while_it_is_read_is_no_crash(disk, monkeypatch):
+    path = disk.claude("s1", NOW - DAY, "cli", [(NOW - 2, "codex exec " + "x" * 200_000)])
+    around = sessions._around
+
+    def cut(f, *args):
+        records = around(f, *args)
+        os.truncate(path, 10)
+        yield from records
+
+    monkeypatch.setattr(sessions, "_around", cut)
+    assert sessions.Callers().find(session(), [("claude", path)]) is None
+
+
+class Board:
+    """A monitor over these files, with token counts that say who was at work."""
+
+    def __init__(self, disk, folder):
+        self.monitor = Monitor({}, folder, ledger=False, aftercare=False)
+        self.monitor.ledger.roots = disk.roots
+        self.history = self.monitor.history
+
+    def used(self, provider, source, at, model):
+        with self.history.connect() as db:
+            row = (provider, model, int(at // 3600), source, 1, 0, 0, 0, 1)
+            db.execute("INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+
+    def look(self, read_at, since=NOW - 7 * DAY):
+        self.monitor.ledger.read_at = read_at
+        self.monitor._note_started(since, Models(self.monitor.ledger.models_since(since)))
+        return sorted(self.history.calls_since(since))
+
+    def graph(self, since=NOW - 7 * DAY):
+        r = build([], [], self.history.calls_since(since), Models(self.monitor.ledger.models_since(since)))
+        return set(r.calls), {(family, n) for family, _, n in r.own}, dict(r.unknown)
+
+
+@pytest.fixture
+def board(disk, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return Board(disk, tmp_path / "state")
+
+
+def test_the_board_adds_them_to_the_calls_it_saw(disk, board, tmp_path):
+    launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - 2 * HOUR, "codex exec 'a'")])
+    board.used("claude", launcher, NOW - 2 * HOUR, "claude-opus-5-6")
+    named = disk.codex("named", NOW - 2 * HOUR + 2)
+    seen = disk.codex("seen", NOW - 3 * HOUR)
+    nobody = disk.codex("nobody", NOW - 4 * HOUR)
+    late = disk.codex("late", NOW - MINUTE / 2)
+    disk.codex("doctor", NOW - 2 * HOUR, cwd=str(tmp_path / ".cache" / "rota" / "worktrees" / "fix"))
+    board.history.note_calls([("boot:1:1", NOW - 3 * HOUR, "agy", "codex", "conv", seen)])
+    assert board.look(0.0) == [("agy", "codex", "conv", seen)]  # the token counts have not been read yet
     expected = [("", "codex", "", nobody), ("agy", "codex", "conv", seen), ("claude", "codex", "s1", named)]
-    assert calls() == expected  # `late` may still find its caller
-    monitor._note_started(now + CALLER_WAIT_S, now - 7 * DAY)
-    assert calls() == sorted([*expected, ("", "codex", "", late)])
-    running = build([], [], calls())
-    assert set(running.calls) == {("agy", "codex", 1), ("claude", "codex", 1)}
-    assert running.unknown == (("codex", 2),)
-    monitor.history.record([], now + 40 * DAY)
-    assert calls() == []
+    assert (
+        board.look(NOW) == board.look(NOW) == expected
+    )  # `late` waits for the next reading, however far off
+    assert board.look(NOW + 10 * MINUTE) == sorted([*expected, ("", "codex", "", late)])
+    assert board.graph() == ({("agy", "codex", 1), ("claude", "codex", 1)}, set(), {"codex": 2})
+    board.history.record([], NOW + 40 * DAY)
+    assert board.history.calls_since(0) == [] and board.history.started_sessions() == set()
+
+
+def test_a_caller_counts_by_the_family_it_ran_on(disk, board):
+    """Antigravity runs Claude and Gemini models. Where sessions of both gave a command, no line is drawn."""
+    for name, model in (
+        ("conv1", "gemini-4-carbon"),
+        ("conv2", "claude-opus-5-6"),
+        ("conv3", "gemini-4-neon"),
+    ):
+        for hours in (4, 2) if name != "conv2" else (4,):
+            path = disk.agy(f"{name}-{hours}", NOW, commands=[(NOW - hours * HOUR - 5, "codex exec a")])
+            board.used("agy", path, NOW - hours * HOUR - 5, model)
+    disk.codex("mixed", NOW - 4 * HOUR)
+    disk.codex("alike", NOW - 2 * HOUR)
+    board.look(NOW)
+    assert board.graph() == ({("agy", "codex", 1)}, set(), {"codex": 1})
+
+
+def test_a_subagent_of_antigravity_has_its_parents_family_and_its_own_date(disk, board):
+    parent = disk.agy("parent", NOW - HOUR)
+    board.used("agy", parent, NOW - HOUR, "claude-opus-5-6")
+    child = disk.agy("child", NOW - HOUR, parent="parent")
+    board.used("agy", child, NOW - HOUR, "gemini-4-carbon")
+    old = disk.agy("old", NOW - HOUR, parent="parent")  # touched today, at work ten days ago
+    board.used("agy", old, NOW - 10 * DAY, "gemini-4-carbon")
+    board.look(NOW)
+    assert board.graph() == ({("claude", "agy", 1)}, set(), {})
+
+
+def test_a_process_and_its_session_are_one_call(disk, board):
+    main, sub = (
+        disk.codex("a-main", NOW - HOUR),
+        disk.codex("b-sub", NOW - HOUR + 60, source='{"thread_spawn":1}'),
+    )
+    agent = SimpleNamespace(
+        parent=None, provider="claude", sessions=("s1",), pid=1, key="boot:1:1", started=NOW - DAY
+    )
+    called = SimpleNamespace(
+        parent=1, provider="codex", sessions=(main, sub), pid=2, key="boot:2:1", started=NOW - HOUR - 2
+    )
+    board.history.note_calls(
+        new_calls([agent, called], NOW)
+    )  # first seen when its subagent was already there
+    disk.codex("gone", NOW - 2 * HOUR)  # this one ended before a look could tell its session
+    board.history.note_calls([("boot:3:1", NOW - 2 * HOUR - 3, "claude", "codex", "s1", "")])
+    board.history.note_calls(
+        [("boot:4:1", NOW - 5 * HOUR, "claude", "codex", "s1", "")]
+    )  # keeps no transcript
+    board.look(NOW)
+    assert board.graph() == ({("claude", "codex", 3)}, {("codex", 1)}, {})
+
+
+def test_the_calls_seen_stay_when_the_lists_cannot_be_read(disk, board, monkeypatch):
+    monkeypatch.setattr("rota.system.agents.scan", lambda now: [])
+    monkeypatch.setattr("rota.system.sessions.started", lambda *a: 1 / 0)
+    board.history.note_calls([("boot:1:1", NOW - HOUR, "claude", "codex", "s1", "")])
+    for later in (0, 120):
+        assert board.monitor.running(NOW + later).calls == (("claude", "codex", 1),)
 
 
 def test_the_panel_says_how_many_calls_have_no_line():

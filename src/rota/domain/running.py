@@ -65,12 +65,24 @@ def _session(agent) -> str:
     return agent.sessions[-1] if agent.sessions else ""  # Codex: rollout names start with their time
 
 
+def _called_session(agent) -> str:
+    """The session a process was started for. Later ones are subagents inside it."""
+    return agent.sessions[0] if agent.sessions else ""
+
+
 def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]:
     """(key, time, caller, callee, caller's session, callee's session) of every running agent that another agent
     started."""
     by_pid = {a.pid: a for a in agents}
     return [
-        (a.key, a.started, by_pid[a.parent].provider, a.provider, _session(by_pid[a.parent]), _session(a))
+        (
+            a.key,
+            a.started,
+            by_pid[a.parent].provider,
+            a.provider,
+            _session(by_pid[a.parent]),
+            _called_session(a),
+        )
         for a in agents
         if a.parent in by_pid and now - a.started >= SETTLED_S
     ]
@@ -128,7 +140,7 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             between[caller[0], callee[0]] += n
     by_pid = {a.pid: a for a in agents}
     live = {
-        (models.of(up.provider, _session(up)), models.of(a.provider, _session(a)))
+        (models.of(up.provider, _session(up)), models.of(a.provider, _called_session(a)))
         for a in agents
         if (up := by_pid.get(a.parent)) is not None
     }

@@ -11,8 +11,9 @@ from ..domain.contract import Provider
 from ..domain.models import ProviderState, SwitchResult
 from ..domain.rotation import Policy, decide
 from ..records.history import History
+from ..system.sessions import Callers
 
-CALLER_WAIT_S = 300  # the caller of a new session is looked for this long before it counts as not known
+CALLER_WAIT_S = 60  # what the caller did until this long after the start has to be in the token counts
 
 
 def explain(exc: Exception) -> str:
@@ -47,6 +48,7 @@ class Monitor:
         self.mutex = threading.RLock()
         self._models = (0.0, None)  # (read at, which model each session ran on)
         self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
+        self._callers = Callers()
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -228,31 +230,49 @@ class Monitor:
         week = now - running.CALLS_WINDOW_S
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
-            self._note_started(now, week)
             models = running.Models(self.ledger.models_since(week))
+            try:
+                self._note_started(week, models)
+            except Exception:  # an extra: the calls seen as processes stay on the board without it
+                pass
             self._models = (now, models)
         return running.build(found, spend, self.history.calls_since(week), models)
 
-    def _note_started(self, now: float, since: float) -> None:
+    def _note_started(self, since: float, models) -> None:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
-        another session. The caller of a new one can take a few minutes to show up in the token counts."""
+        another session. A session waits until the token counts are past its start, because they say who was at
+        work then."""
         from ..domain.running import session_of
         from ..system import sessions
 
-        if not self.ledger.read:  # without the token counts nobody seems to have been at work
-            return
-        known = self.history.started_since(since)
+        own_runs = str(
+            Path.home() / ".cache" / "rota"
+        )  # `rota doctor` starts agents too, but no agent called them
+        known = self.history.started_sessions()
+        new = [
+            s
+            for s in sessions.started(self.ledger.roots, since, self._transcripts)
+            if s.session not in known
+            and not s.place.startswith(own_runs)
+            and s.at + CALLER_WAIT_S <= self.ledger.read_at
+        ]
+        first_use = {}
+        if any(s.provider == "agy" for s in new):
+            first_use = {session_of("agy", p)[0]: at for p, at in self.ledger.first_use("agy").items()}
         rows = []
-        for s in sessions.started(self.ledger.roots, since, self._transcripts):
-            if s.session in known or s.place.startswith(
-                str(Path.home() / ".cache" / "rota")
-            ):  # `rota doctor`
-                continue
-            found = (s.provider, "") if s.own else sessions.caller(s, self.ledger.at_work(s.at))
-            if found is None and now - s.at < CALLER_WAIT_S:
-                continue
-            caller, source = found or ("", "")
-            rows.append((s.session, s.at, caller, s.provider, session_of(caller, source)[0]))
+        for s in new:
+            at = min(s.at, first_use.get(s.session, s.at))
+            if s.own:
+                caller, session = s.provider, s.parent
+            else:
+                caller, sources = self._callers.find(
+                    s, self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
+                ) or ("", [""])
+                at_it = [session_of(caller, source)[0] for source in sources]
+                session = at_it[0]
+                if len({models.of(caller, x)[0] for x in at_it}) > 1:  # which of them it was decides the line
+                    caller, session = "", ""
+            rows.append((s.session, at, caller, s.provider, session, s.own))
         if rows:
             self.history.note_started(rows)
 

@@ -213,7 +213,7 @@ class Ledger:
         self.prices = prices or _BUILTIN_BOOK
         self.roots = ROOTS if roots is None else roots
         self.max_age = max_age_days * 86400
-        self.read = False  # whether this run has been through the transcripts yet
+        self.read_at = 0.0  # when the last complete scan of this run began
         with history.connect() as db:
             columns = {row[1] for row in db.execute("PRAGMA table_info(token_usage)")}
             if (
@@ -363,7 +363,7 @@ class Ledger:
         with self.history.connect() as db:
             db.execute("DELETE FROM recent_requests WHERE ts < ?", (now - RECENT_WINDOW,))
             self._backfill_logins(db, known=known)
-        self.read = True
+        self.read_at = now
         return added
 
     def _backfill_logins(self, db, known: dict | None = None):
@@ -672,14 +672,21 @@ class Ledger:
                 (int(since // 3600),),
             ).fetchall()
 
-    def at_work(self, at: float) -> list[tuple[str, str]]:
-        """(provider, transcript) of the sessions that used tokens in the hour of `at` or next to it."""
-        hour = int(at // 3600)
+    def at_work(self, first: float, last: float) -> list[tuple[str, str]]:
+        """(provider, transcript) of the sessions that used tokens between the two times, to the hour."""
         with self.history.connect() as db:
             return db.execute(
                 "SELECT DISTINCT provider, source FROM token_usage WHERE hour BETWEEN ? AND ?",
-                (hour - 1, hour + 1),
+                (int(first // 3600), int(last // 3600)),
             ).fetchall()
+
+    def first_use(self, provider: str) -> dict[str, float]:
+        """Transcript → start of the first hour in which it used tokens."""
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT source, min(hour) FROM token_usage WHERE provider = ? GROUP BY source", (provider,)
+            )
+            return {source: hour * 3600.0 for source, hour in rows}
 
     def spend_since(self, since: float) -> list[tuple[str, str, float]]:
         """(provider, transcript, USD at API prices) of the requests newer than `since`.

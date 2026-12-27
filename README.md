@@ -281,13 +281,15 @@ stand beside it by model: `↻ haiku-5-5 31`.
 
 The count covers seven days, also the time when no board was open. Once a minute rota asks each CLI's own list which sessions
 a command or another session started: Codex's `state_<n>.sqlite`, Antigravity's `conversation_summaries.db`, and the first
-lines of new Claude Code transcripts (about 20 ms together). Watching processes adds what keeps no transcript
+record of new Claude Code transcripts (about 20 ms together, only read). Watching processes adds what keeps no transcript
 (`claude --no-session-persistence`, whose model and spending stay unknown) and what `agy -p` started, as long as a board is
 open and the call lasts about five seconds. A session found both ways counts once.
 
-To name the caller of such a session, rota looks for the launch command in the records of the agents that were at work in the
-seconds before it, and stores who called whom and when, never the command. Without exactly one match the call has no line;
-the lower border says how many there are: `33 more calls, caller unknown`. That includes what you started by hand.
+To name the caller of such a session, rota looks for the command that starts it (`codex exec`, `claude -p`) in what the
+agents at work ran in the seconds before, and stores who called whom and when, never the command. One command accounts for
+one session, or for any number inside a loop. A call has no line when no such command is found, when two CLIs ran one, or
+when the sessions that did ran on models of different families; the lower border says how many there are:
+`33 more calls, caller unknown`. That includes what you started by hand or from a script.
 
 ## Account insights
 

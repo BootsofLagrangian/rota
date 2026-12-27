@@ -4,42 +4,43 @@ Watching processes (`agents`) misses a call made while no board was open, and on
 own (tmux, nohup), where the parent process is not the agent. The session it leaves behind still says so:
 
 - Codex lists its threads in `state_<n>.sqlite`: source `exec`, or the thread that spawned it.
-- Claude Code writes an `entrypoint` into the first lines of a transcript: `sdk-cli` for `claude -p`.
+- Claude Code writes an `entrypoint` into the first record of a transcript: `sdk-cli` for `claude -p`.
 - Antigravity lists its conversations in `conversation_summaries.db`, with the parent of a subagent. What
   `agy -p` starts carries no mark; only watching processes finds that.
 
-A look costs a few milliseconds. These files belong to other programs, so anything unexpected in one means that
-it is skipped. `caller` then finds who gave the command: it reads the few seconds around the start in the records
-of the agents that were at work, and returns only whose record it was.
+A look costs a few milliseconds. These files belong to other programs: they are only read, they may be rewritten
+at any moment, and anything unexpected in one means that it is skipped. `Callers` then finds who gave the command:
+it reads the seconds around the start in the records of the agents that were at work, and keeps only whose record
+it was.
 """
 
 from __future__ import annotations
 
-import mmap
+import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-HEAD = 65536  # the entrypoint stands in the first records of a transcript
+from .shell import launches
+
+HEAD = 65536
+HEAD_MAX = 8 << 20  # a first message can be long, and the entrypoint follows it
 # How long before the session the command is on record. Antigravity dates it when the model begins to answer.
 BEFORE_S, AFTER_S = {"claude": 20.0, "codex": 20.0, "agy": 120.0}, 3.0
-LAUNCH = {
-    "codex": re.compile(rb"\bcodex\b[^|;&\n]{0,200}?\bexec\b"),
-    "claude": re.compile(rb"\bclaude\b[^|;&\n]{0,200}?(?:\s-p\b|--print\b)"),
-}
-TOOL = {  # what marks a record that runs a command
-    "claude": re.compile(rb'"type":\s*"tool_use"'),
-    "codex": re.compile(rb'"type":\s*"(?:function|custom_tool|local_shell)_call"'),
-    "agy": re.compile(rb'"name":\s*"run_command"'),
-}
+SLACK_S = 60.0  # records of parallel work can stand this far out of order
 STAMP = re.compile(rb'"(?:timestamp|created_at)":\s*"(\d{4}-[^"]{10,40})"')
 ENTRY = re.compile(rb'"entrypoint":\s*"([^"]+)"')
 CWD = re.compile(rb'"cwd":\s*"([^"]+)"')
+CODE = re.compile(  # Codex runs commands from a script: tools.exec_command({cmd: "…"})
+    r"""\b(?:cmd|command)["']?\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""", re.S
+)
+ESCAPES = {"n": "\n", "t": "\t", "\n": ""}
 
 
 @dataclass(frozen=True)
@@ -47,23 +48,29 @@ class Started:
     provider: str
     session: str  # as in Agent.sessions: session id (Claude, Antigravity) or rollout path (Codex)
     at: float
-    place: str  # its working directory
-    own: bool  # another session of the same CLI started it (a subagent)
+    place: str = ""  # its working directory
+    own: bool = False  # another session of the same CLI started it (a subagent)
+    parent: str = ""  # that session, where the CLI names it in the same way
 
 
-def _epoch(stamp: str) -> float | None:
+def _epoch(stamp) -> float | None:
     try:
         return datetime.fromisoformat(stamp).timestamp()
-    except ValueError:
+    except (ValueError, TypeError):
         return None
 
 
+def _dated(data: bytes) -> float | None:
+    found = STAMP.search(data)
+    return _epoch(found[1].decode("ascii", "replace")) if found else None
+
+
 def _query(path: Path, sql: str, args: tuple) -> list[tuple]:
-    try:
-        with closing(sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=1)) as db:
-            return db.execute(sql, args).fetchall()
-    except sqlite3.Error:
-        return []
+    """Without a write-ahead log the file is at rest and is read as it is: opening it the usual way would create
+    one next to it. With one, SQLite needs its shared memory to see what is committed."""
+    how = "mode=ro" if os.path.exists(f"{path}-wal") else "mode=ro&immutable=1"
+    with closing(sqlite3.connect(f"file:{quote(str(path))}?{how}", uri=True, timeout=1)) as db:
+        return db.execute(sql, args).fetchall()
 
 
 def _codex(root: Path, since: float) -> list[Started]:
@@ -81,118 +88,205 @@ def _codex(root: Path, since: float) -> list[Started]:
     return [Started("codex", path, float(at), cwd or "", source != "exec") for path, at, cwd, source in rows]
 
 
-def _claude(root: Path, since: float, known: dict[str, Started | None]) -> list[Started]:
+def _claude(root: Path, since: float, known: dict[str, Started | int | None]) -> list[Started]:
     out = []
-    try:
-        folders = [e.path for e in os.scandir(root) if e.is_dir()]
-    except OSError:
-        return []
-    for folder in folders:
-        try:
-            files = [
-                e for e in os.scandir(folder) if e.name.endswith(".jsonl") and e.stat().st_mtime >= since
-            ]
-        except OSError:
-            continue
-        for e in files:
-            if e.path not in known:
-                try:
-                    with open(e.path, "rb") as f:
-                        head = f.read(HEAD)
-                except OSError:
-                    continue
-                entry, stamp, cwd = ENTRY.search(head), STAMP.search(head), CWD.search(head)
-                if entry is None or stamp is None:
-                    if len(head) == HEAD:
-                        known[e.path] = None
-                    continue
-                at = _epoch(stamp[1].decode("ascii", "replace"))
-                place = cwd[1].decode("utf-8", "replace") if cwd else ""
-                called = at is not None and entry[1].startswith(b"sdk")
-                known[e.path] = Started("claude", e.name[:-6], at, place, False) if called else None
-            if (found := known[e.path]) is not None and found.at >= since:
+    for folder in [e.path for e in os.scandir(root) if e.is_dir()]:
+        for e in os.scandir(folder):
+            if not e.name.endswith(".jsonl") or (stat := e.stat()).st_mtime < since:
+                continue
+            found = known.get(e.path, 0)
+            if isinstance(found, int):  # not known yet: the size at which the last look found nothing
+                if stat.st_size > found:
+                    found = known[e.path] = _claude_start(e.path, stat.st_size)
+            if isinstance(found, Started) and found.at >= since:
                 out.append(found)
     return out
 
 
+def _claude_start(path: str, size: int) -> Started | int | None:
+    """The session, None when a person opened it, or `size` while its first record does not say yet."""
+    head = b""
+    with open(path, "rb") as f:
+        while more := f.read(max(HEAD, len(head))):
+            head += more
+            if (entry := ENTRY.search(head)) and (at := _dated(head)) is not None:
+                if not entry[1].startswith(b"sdk"):
+                    return None
+                cwd = CWD.search(head)
+                place = cwd[1].decode("utf-8", "replace") if cwd else ""
+                return Started("claude", os.path.basename(path)[:-6], at, place)
+            if len(head) >= HEAD_MAX:
+                return None
+    return size
+
+
 def _agy(root: Path, since: float) -> list[Started]:
+    """The list has no start, only the last change; the caller of `started` knows better from the token counts."""
+    path = root.parent / "conversation_summaries.db"
+    if not path.exists():
+        return []
     day = datetime.fromtimestamp(since - 86400).strftime("%Y-%m-%d")  # stored as text, with a time zone
     rows = _query(
-        root.parent / "conversation_summaries.db",
-        "SELECT conversation_id, last_modified_time FROM conversation_summaries "
+        path,
+        "SELECT conversation_id, last_modified_time, parent_conversation_id FROM conversation_summaries "
         "WHERE last_modified_time >= ? AND parent_conversation_id != ''",
         (day,),
     )
-    dated = [(c, _epoch(str(t))) for c, t in rows]
-    return [Started("agy", c, at, "", True) for c, at in dated if at is not None and at >= since]
+    dated = [(c, _epoch(t), parent) for c, t, parent in rows]
+    return [
+        Started("agy", c, at, "", True, parent) for c, at, parent in dated if at is not None and at >= since
+    ]
 
 
-def started(roots: dict[str, Path], since: float, known: dict[str, Started | None]) -> list[Started]:
-    """Sessions since then that no person opened. `roots` are the transcript folders; `known` is kept by the
-    caller between looks, so that a transcript is opened once."""
+def started(roots: dict[str, Path], since: float, known: dict) -> list[Started]:
+    """Sessions since then that no person opened, oldest first. `roots` are the transcript folders; `known` is kept
+    by the caller between looks, so that a transcript is opened once."""
     out: list[Started] = []
-    if "codex" in roots:
-        out += _codex(roots["codex"], since)
-    if "claude" in roots:
-        out += _claude(roots["claude"], since, known)
-    if "agy" in roots:
-        out += _agy(roots["agy"], since)
-    return out
+    looks = {"codex": _codex, "claude": lambda *a: _claude(*a, known), "agy": _agy}
+    for provider, look in looks.items():
+        if provider in roots:
+            try:
+                out += look(roots[provider], since)
+            except (
+                OSError,
+                sqlite3.Error,
+                ValueError,
+                TypeError,
+                AttributeError,
+            ):  # gone, or of another shape
+                continue
+    return sorted(out, key=lambda s: s.at)
 
 
-def _record(provider: str, source: str) -> Path:
+def _unquote(literal: str) -> str:
+    """The text of a quoted literal; whatever follows the closing quote is dropped."""
+    body = re.match(rf"(?:\\.|[^\\{literal[0]}])*", literal[1:], re.S)[0]
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", _unescape, body, flags=re.S)
+
+
+def _unescape(m: re.Match) -> str:
+    return chr(int(m[1][1:], 16)) if len(m[1]) == 5 else ESCAPES.get(m[1], m[1])
+
+
+def _commands(provider: str, record: dict) -> list[str]:
+    """The shell commands that a record runs; none for a tool that edits, writes or searches."""
+    if provider == "claude":
+        content = (record.get("message") or {}).get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        found = [
+            b["input"].get("command")
+            for b in blocks
+            if b.get("type") == "tool_use" and b.get("name") == "Bash"
+        ]
+    elif provider == "agy":
+        calls = [c for c in record.get("tool_calls") or [] if c.get("name") == "run_command"]
+        found = [(c.get("args") or {}).get("CommandLine") for c in calls]
+        # Quoted once more, and cut off when long: then the closing quote is missing.
+        found = [_unquote(c + '"') if isinstance(c, str) and c[:1] == '"' else c for c in found]
+    else:
+        call = record.get("payload") or {}
+        if call.get("type") == "custom_tool_call" and call.get("name") == "exec":
+            return [_unquote(m[1]) for m in CODE.finditer(call.get("input") or "")]
+        if call.get("type") != "function_call" or call.get("name") not in {
+            "exec_command",
+            "shell",
+            "shell_command",
+        }:
+            return []
+        args = json.loads(call.get("arguments") or "{}")
+        given = args.get("cmd") or args.get("command")
+        found = [given[-1] if isinstance(given, list) and given else given]  # ["bash", "-lc", "…"]
+    return [c for c in found if isinstance(c, str)]
+
+
+def _record_file(provider: str, source: str) -> Path:
     path = Path(source)
     if provider != "agy":
         return path
     return path.parent.parent / "brain" / path.stem / ".system_generated" / "logs" / "transcript.jsonl"
 
 
-def _around(data, first: float, last: float):
-    """(time, record) of the records dated from `first` to `last`. A transcript is in order of time, so the place
-    is found by halving, without reading the rest."""
-    lo, hi = 0, len(data)
+def _around(f, first: float, last: float):
+    """(position, record) of the records dated from `first` to `last`, give or take SLACK_S. A transcript is roughly
+    in order of time, so the place is found by halving, without reading the rest."""
+    lo, hi = 0, f.seek(0, os.SEEK_END)
     while hi - lo > HEAD:
         middle = (lo + hi) // 2
-        stamp = STAMP.search(data, middle, hi)
-        at = _epoch(stamp[1].decode("ascii", "replace")) if stamp else None
-        if at is None or at >= first:
+        f.seek(middle)
+        f.readline()
+        at = None
+        while at is None and f.tell() < hi and (line := f.readline()):
+            at = _dated(line)
+        if at is None or at >= first - SLACK_S:
             hi = middle
         else:
             lo = middle
-    pos = data.rfind(b"\n", 0, lo) + 1
-    while pos < len(data):
-        end = data.find(b"\n", pos)
-        end = len(data) if end < 0 else end
-        stamp = STAMP.search(data, pos, end)
-        at = _epoch(stamp[1].decode("ascii", "replace")) if stamp else None
-        if at is not None and at > last:
+    f.seek(lo)
+    if lo:
+        f.readline()
+    while True:
+        position = f.tell()
+        line = f.readline()
+        if not line:
             return
-        if at is not None and at >= first:
-            yield at, data[pos:end]
-        pos = end + 1
+        at = _dated(line)
+        if at is not None and at > last + SLACK_S:
+            return
+        if at is not None and at >= first - SLACK_S:
+            yield position, line
 
 
-def caller(session: Started, at_work: list[tuple[str, str]]) -> tuple[str, str] | None:
-    """(provider, source) of the agent that gave the command, out of `at_work`: the (provider, transcript) pairs
-    that used tokens around that time. None when no record has it, or records of two CLIs do."""
-    launch = LAUNCH.get(session.provider)
-    if launch is None:
-        return None
-    found: list[tuple[float, str, str]] = []
-    for provider, source in at_work:
-        path = _record(provider, source)
-        if provider not in TOOL or session.session in source:
-            continue
-        try:
-            first = session.at - BEFORE_S[provider]
-            if os.stat(path).st_mtime < first:
-                continue
-            with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                for at, record in _around(data, first, session.at + AFTER_S):
-                    if TOOL[provider].search(record) and launch.search(record):
-                        found.append((abs(session.at - at), provider, source))
-        except (OSError, ValueError):  # gone, or empty
-            continue
-    if len({provider for _, provider, _ in found}) != 1:
-        return None
-    return min(found)[1:]
+class Callers:
+    """Finds who started a session. A command accounts for as many sessions as it starts, so sessions have to be
+    asked for in order of time, and one object is kept for the life of the board."""
+
+    def __init__(self):
+        self._used: Counter = Counter()  # (transcript, position) → sessions it already accounts for
+
+    def find(self, session: Started, at_work: list[tuple[str, str]]) -> tuple[str, list[str]] | None:
+        """(provider, transcripts) with such a command at that time, the nearest first, out of `at_work`: the
+        (provider, transcript) pairs that used tokens then. None when no record has it, or records of two CLIs do."""
+        found: list[tuple[float, str, str, int]] = []
+        for provider, source in at_work:
+            if provider in BEFORE_S and session.session not in source:
+                try:
+                    found += self._in(provider, source, session)
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    KeyError,
+                ):  # gone, or of another shape
+                    continue
+        if len({provider for _, provider, *_ in found}) != 1:
+            return None
+        found.sort()
+        _, provider, source, position = found[0]
+        self._used[source, position] += 1
+        return provider, list(dict.fromkeys(source for _, _, source, _ in found))
+
+    def _in(self, provider: str, source: str, session: Started) -> list[tuple[float, str, str, int]]:
+        path, first, last = (
+            _record_file(provider, source),
+            session.at - BEFORE_S[provider],
+            session.at + AFTER_S,
+        )
+        if os.stat(path).st_mtime < first:
+            return []
+        out, name = [], session.provider.encode()
+        with open(path, "rb") as f:
+            for position, line in _around(f, first, last):
+                if name not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                    texts = _commands(provider, record)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue
+                at = _epoch(record.get("timestamp") or record.get("created_at"))
+                if at is None or not first <= at <= last:
+                    continue
+                if sum(launches(t, session.provider) for t in texts) > self._used[source, position]:
+                    out.append((abs(session.at - at), provider, source, position))
+        return out
