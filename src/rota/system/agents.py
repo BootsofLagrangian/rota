@@ -119,7 +119,7 @@ def scan(now: float | None = None) -> list[Agent] | None:
             up = table[up][1]
         return None
 
-    out = []
+    out, home = [], os.path.realpath(Path.home())  # as /proc gives it
     for pid, (name, _, ticks) in table.items():
         provider = NAMES.get(name)
         if provider is None:
@@ -127,7 +127,8 @@ def scan(now: float | None = None) -> list[Agent] | None:
         sessions, busy = (
             _claude_session(pid, ticks) if provider == "claude" else _open_sessions(pid, provider, now)
         )
-        place = os.path.basename(_link(f"/proc/{pid}/cwd"))
+        cwd = _link(f"/proc/{pid}/cwd")
+        place = "~" if cwd == home else os.path.basename(cwd)  # the name of a home is that of its user
         started = now - (up - int(ticks) / hz)
         out.append(
             Agent(pid, f"{boot_id}:{pid}:{ticks}", provider, started, caller(pid), place, sessions, busy)

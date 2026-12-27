@@ -8,7 +8,10 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from filelock import FileLock
+
 from ..domain.models import Account
+from ..system.machine import new_id
 
 RESET_DROP = 5.0  # points a window must fall back by to count as a reset
 RESET_MARGIN = 300.0  # seconds before the advertised reset time: earlier than this is off-schedule
@@ -29,9 +32,20 @@ class History:
         # One long-lived connection: opening/closing per call forced a WAL checkpoint + fsync on every close,
         # which dominated start-up time. Access is serialized with a lock so collector threads can share it.
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA synchronous=NORMAL")
+        with self.setup():
+            self._db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            self._create()
+
+        self._noted_calls: set[tuple] = set()
+        self._backfill_resets()
+
+    def setup(self) -> FileLock:
+        """Hold this while creating or changing tables: a board and a feed can start at the same moment."""
+        return FileLock(str(self.path.with_name("setup.lock")), timeout=600)
+
+    def _create(self) -> None:
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS samples (
@@ -46,12 +60,12 @@ class History:
                 CREATE TABLE IF NOT EXISTS started (
                     callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT,
                     own INTEGER, command TEXT);
+                CREATE TABLE IF NOT EXISTS devices (
+                    name TEXT PRIMARY KEY, added TEXT, who TEXT UNIQUE,
+                    counts_at INTEGER, counts TEXT, tokens_at INTEGER, tokens TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
-
-        self._noted_calls: set[tuple] = set()
-        self._backfill_resets()
 
     def _backfill_resets(self):
         """First start after the resets table was added: derive the events from the retained samples so a
@@ -106,6 +120,10 @@ class History:
                     )
             db.execute("DELETE FROM samples WHERE observed < ?", (now - 7 * 86400,))
             db.execute("DELETE FROM resets WHERE at < ?", (now - RESET_KEEP,))
+        self.forget_old_calls(now)
+
+    def forget_old_calls(self, now: float) -> None:
+        with self.connect() as db:
             db.execute("DELETE FROM calls WHERE at < ?", (now - CALLS_KEEP,))
             db.execute("DELETE FROM started WHERE at < ?", (now - CALLS_KEEP,))
 
@@ -150,11 +168,16 @@ class History:
             )
         self._noted_calls.update((c[0], *c[2:]) for c in new)
 
-    def note_started(self, rows) -> None:
+    def note_started(self, rows, version: tuple[int, int] | None = None) -> bool:
         """Remember sessions that a command or another session started: (session, time, caller or "" when it is
-        not known, callee, caller's session, whether it is a subagent, mark of the command that started it)."""
+        not known, callee, caller's session, whether it is a subagent, mark of the command that started it). False,
+        and nothing is stored, when anybody has written since `version`: it may have used a command."""
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if version is not None and self._version(db) != version:
+                return False
             db.executemany("INSERT OR IGNORE INTO started VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        return True
 
     def started_sessions(self) -> set[str]:
         with self.connect() as db:
@@ -288,6 +311,95 @@ class History:
     def mark_switch(self, provider: str, now: float):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
+
+    # ── what another process may have done meanwhile ──
+    @staticmethod
+    def _version(db) -> tuple[int, int]:
+        """Of the writes of other processes, and of those of this one, which has several threads."""
+        return db.execute("PRAGMA data_version").fetchone()[0], db.total_changes
+
+    def changes(self) -> tuple[int, int]:
+        """Something else after anybody has written."""
+        with self.connect() as db:
+            return self._version(db)
+
+    def own_id(self) -> str:
+        """A random id of this history: one that begins anew has another."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO prefs VALUES ('history', ?)", (new_id(),))
+            return db.execute("SELECT value FROM prefs WHERE key = 'history'").fetchone()[0]
+
+    def stamp(self, version: tuple[int, int] | None) -> int | None:
+        """The place of a snapshot in the order of all snapshots of this history. No clock is asked, since those are
+        set back. None when anybody has written since `version`, so that what was read since then is not
+        the state that would get this number."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if version is not None and self._version(db) != version:
+                return None
+            db.execute("INSERT OR IGNORE INTO prefs VALUES ('snapshots', '0')")
+            db.execute("UPDATE prefs SET value = value + 1 WHERE key = 'snapshots'")
+            return int(db.execute("SELECT value FROM prefs WHERE key = 'snapshots'").fetchone()[0])
+
+    # ── other machines: a row is a registered one ──
+    def devices(self) -> dict[str, tuple[str, str]]:
+        """Name → (an id of the registration, the id of the machine). A device that was removed and added again, or
+        whose name leads to another machine, has another registration."""
+        with self.connect() as db:
+            rows = db.execute("SELECT name, added, who FROM devices ORDER BY rowid").fetchall()
+        return {name: (added, who) for name, added, who in rows}
+
+    def register_device(
+        self, name: str, who: str, parts: dict[str, tuple[int, str]], before: str = ""
+    ) -> str:
+        """Register the machine `who` under this name together with its first answer, or say why not. All in one
+        transaction: two commands at the same time cannot register one machine twice. `before` is the registration
+        that the name had when the machine was asked."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            twin = db.execute("SELECT name FROM devices WHERE who = ? AND name != ?", (who, name)).fetchone()
+            if twin:
+                return f"is the same machine as {twin[0]}"
+            row = db.execute("SELECT added, who FROM devices WHERE name = ?", (name,)).fetchone()
+            if row is None and before:
+                return "was removed meanwhile"
+            if row is not None and row[0] != before:  # another command was faster: its answer stays
+                return "" if row[1] == who else "was registered meanwhile for another machine"
+            if row is None or row[1] != who:
+                db.execute(
+                    "INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (name, new_id(), who, *parts["counts"], *parts["tokens"]),
+                )
+            else:
+                self._remember_device(db, name, row[0], parts)
+        return ""
+
+    @staticmethod
+    def _remember_device(db, name: str, added: str, parts: dict[str, tuple[int, str]]) -> None:
+        for part, (at, data) in parts.items():
+            assert part in {"counts", "tokens"}
+            db.execute(
+                f"UPDATE devices SET {part}_at = ?, {part} = ? WHERE name = ? AND added = ? AND {part}_at < ?",
+                (at, data, name, added, at),
+            )
+
+    def remember_device(self, name: str, added: str, parts: dict[str, tuple[int, str]]) -> None:
+        """What it said last: "counts" and "tokens", each with its place among the snapshots of that machine. Not when
+        the device was removed or replaced meanwhile, nor over what is later: another board may have got that."""
+        with self.connect() as db:
+            self._remember_device(db, name, added, parts)
+
+    def remove_device(self, name: str) -> bool:
+        with self.connect() as db:
+            return db.execute("DELETE FROM devices WHERE name = ?", (name,)).rowcount > 0
+
+    def device_data(self, name: str, added: str) -> tuple[str, str]:
+        """(counts, tokens) that this registration told last."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT counts, tokens FROM devices WHERE name = ? AND added = ?", (name, added)
+            ).fetchone()
+        return row or ("", "")
 
     def get_pref(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as db:

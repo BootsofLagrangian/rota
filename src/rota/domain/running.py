@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 
 from .models import model_provider
 
@@ -12,6 +12,7 @@ Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini;
 SPEND_WINDOW_S = 15 * 60
 CALLS_WINDOW_S = 7 * 86400
 DAY_S = 24 * 3600.0
+QUARTER_S = 900
 FRESH_S = 15 * 60.0  # a call can count as new this long: some are only found a few minutes later
 SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
 
@@ -42,10 +43,25 @@ class Tally:
     today: int = 0
     best: int = 0  # the most on one earlier day of the week
     best_day: float = 0.0  # a time on it
-    # (caller, callee) families with a call in the last 24 hours
-    recent: frozenset[tuple[str, str]] = frozenset()
+    recent: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) with a call in the last 24 hours
     # (id, (caller, callee) families) of the calls of the last minutes
     fresh: tuple[tuple[str, tuple[str, str]], ...] = ()
+    # (quarter of an hour since 1970, calls): what `today` and `best` come from. A day begins on a quarter in every
+    # time zone, so that a board can count the calls of another machine by its own days.
+    quarters: tuple[tuple[int, int], ...] = ()
+    last: tuple[tuple[tuple[str, str], float], ...] = ()  # when each pair had its last call: for `recent`
+
+
+@dataclass(frozen=True)
+class Part:
+    """The share of one device."""
+
+    name: str
+    open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
+    spent: tuple[tuple[str, float], ...] = ()  # (provider, USD in the last 15 minutes)
+    made: int = 0  # calls of the last 7 days
+    made_by: tuple[tuple[str, int], ...] = ()  # (family, those of them that it made or got)
+    note: str = ""  # why its counts are not of this moment
 
 
 @dataclass(frozen=True)
@@ -58,6 +74,8 @@ class Running:
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
     unknown: tuple[tuple[str, int], ...] = ()  # (family called, times) where the caller is not known
     tally: Tally = Tally()
+    parts: tuple[Part, ...] = ()  # by device, when there is more than this one
+    spent: tuple[tuple[str, float], ...] = ()  # (provider, USD of its requests in the last 15 minutes)
 
     @property
     def made(self) -> int:
@@ -155,20 +173,92 @@ def tally(calls, models: Models, now: float) -> Tally:
     for source, at in models.starts.items():
         if (found := models.subagent(source)) is not None:
             pairs.append((at, source, (found[0][0], found[1][0])))
-    days: Counter = Counter()
-    a_time: dict = {}
-    recent, fresh = set(), []
+    quarters: Counter = Counter()
+    last, fresh = {}, []
     for at, key, pair in pairs:
-        day = date.fromtimestamp(at)
-        days[day] += 1
-        a_time[day] = at
-        if pair[0] and pair[0] != pair[1] and at >= now - DAY_S:
-            recent.add(pair)
+        quarters[int(at // QUARTER_S)] += 1
+        if pair[0] and pair[0] != pair[1]:
+            last[pair] = max(at, last.get(pair, at))
         if at >= now - FRESH_S:
             fresh.append((key, pair))
+    return by_day(quarters, now, last, tuple(fresh))
+
+
+def by_day(quarters, now: float, last=(), fresh=()) -> Tally:
+    """Today, and the best of the days before it, in the time zone of this machine and within the last 7 days."""
+    days: Counter = Counter()
+    kept = {
+        q: n
+        for q, n in quarters.items()
+        if now - CALLS_WINDOW_S < (q + 1) * QUARTER_S and q * QUARTER_S <= now
+    }
+    for q, n in kept.items():
+        days[date.fromtimestamp(q * QUARTER_S)] += n
     today = days.pop(date.fromtimestamp(now), 0)
-    best, best_day = max(((n, a_time[day]) for day, n in days.items()), default=(0, 0.0))
-    return Tally(today, best, best_day, frozenset(recent), tuple(fresh))
+    best, best_day = max(((n, day) for day, n in days.items()), default=(0, None))
+    at = datetime.combine(best_day, datetime.min.time()).timestamp() if best_day else 0.0
+    last = dict(last)
+    recent = frozenset(pair for pair, when in last.items() if when >= now - DAY_S)
+    return Tally(today, best, at, recent, fresh, tuple(sorted(kept.items())), tuple(sorted(last.items())))
+
+
+def made_with(r: Running, family: str) -> int:
+    """The calls of the week that this family made or got."""
+    between = sum(n for a, b, n in r.calls if family in (a, b))
+    return between + sum(n for f, _, n in r.own if f == family) + sum(n for f, n in r.unknown if f == family)
+
+
+def merge(here: Running, others, now: float) -> Running:
+    """This device and the others as one: `others` are (name, its counts or None, a note about their age). A session
+    belongs to one device, so the counts add up. What runs is only taken from a device that speaks at this moment."""
+
+    def add(rows) -> tuple:
+        total: Counter = Counter()
+        for *key, n in rows:
+            total[tuple(key)] += n
+        return tuple((*key, n) for key, n in total.most_common())
+
+    def part(name: str, r: Running | None, note: str) -> Part:
+        if r is None:
+            return Part(name, note=note)
+        made_by = tuple((family, made_with(r, family)) for family in ("claude", "codex", "agy"))
+        return Part(name, () if note else r.open, () if note else r.spent, r.made, made_by, note)
+
+    there = [(name, r) for name, r, _ in others if r is not None]
+    now_there = [(name, r) for name, r, note in others if r is not None and not note]
+    everyone = [here, *(r for _, r in there)]
+    speaking = [here, *(r for _, r in now_there)]
+    quarters: Counter = Counter()
+    last: dict[tuple[str, str], float] = {}
+    for r in everyone:
+        quarters.update(dict(r.tally.quarters))
+        for pair, when in r.tally.last:
+            last[pair] = max(when, last.get(pair, when))
+    fresh = [
+        *here.tally.fresh,
+        *((f"{name}:{key}", pair) for name, r in there for key, pair in r.tally.fresh),
+    ]
+    opened: Counter = Counter()
+    for r in speaking:
+        for provider, working, open_ in r.open:
+            opened[provider, "working"] += working
+            opened[provider, "open"] += open_
+    providers = sorted({provider for provider, _ in opened})
+    roots = [*here.roots]
+    for name, r in now_there:
+        roots += [replace(n, place=f"{name}:{n.place}") for n in r.roots]
+    return Running(
+        tuple(sorted(roots, key=lambda n: (-n.total, not n.busy))),
+        add(row for r in speaking for row in r.idle),
+        add(row for r in everyone for row in r.calls),
+        add(row for r in everyone for row in r.own),
+        frozenset().union(*(r.live for r in speaking)),
+        tuple((p, opened[p, "working"], opened[p, "open"]) for p in providers),
+        add(row for r in everyone for row in r.unknown),
+        by_day(quarters, now, last, tuple(fresh)),
+        (part("here", here, ""), *(part(*other) for other in others)),
+        add(row for r in speaking for row in r.spent),
+    )
 
 
 def arrived(known: set[str], running: Running | None) -> dict[tuple[str, str], int]:
@@ -214,6 +304,9 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             subs[provider, session].append(usd)
         else:
             own[provider, session] += usd
+    spent: Counter = Counter()
+    for provider, _, usd in spend:
+        spent[provider] += usd
     pids = {a.pid for a in agents}
     below = defaultdict(list)
     for a in agents:
@@ -250,4 +343,5 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             for p in sorted({n.provider for n in everyone})
         ),
         tuple(unknown.most_common()),
+        spent=tuple(spent.most_common()),
     )

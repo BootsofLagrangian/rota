@@ -18,10 +18,15 @@ from .text import fit, provider_color, short_model
 from .theme import CAP, FG, MUTED, OK, PANEL
 
 MIN_WIDTH, MIN_HEIGHT = 46, 5
-MAX_ROWS = 11
+MAX_ROWS = 16
 TWO_LANES = 7  # rows from which the two lower nodes get a lane per direction
+OWN_ROW = 7  # rows from which the own calls of the lower nodes stand in a row under them
+CLEAR = ((4, 1), (3, 1), (3, 0), (2, 0))  # (cells, rows) that stay free around a text in the graph, at best
 BUSY = 50  # calls from which a line is drawn double
-BETWEEN = 18  # cells that stay free between the two lower nodes
+BETWEEN, CLOSER = (
+    18,
+    10,
+)  # cells that stay free between the two lower nodes, and when their own calls need the room
 SHIFT = 4  # cells that the top node may move for its own calls
 NODES = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
 TITLE = "Calls · 7 days"
@@ -79,6 +84,7 @@ class _Canvas:
         ] = {}  # line → where its count stands: column, row, width
         self.recent: frozenset[Pair] = frozenset()
         self._still: list[Text] | None = None
+        self._rooms: dict[tuple[int, int, bool], tuple[int, int] | None] = {}
 
     def dot(self, x: float, y: float, style: str) -> None:
         x, y = round(x), round(y)
@@ -95,6 +101,30 @@ class _Canvas:
         """Say that this dot belongs to the line of `pair`, `place` dots away from the caller."""
         if 0 <= x < 2 * self.width and 0 <= y < 4 * self.height:
             self.place[x // 2, y // 4] = (pair, place, color)
+
+    def room(self, width: int, height: int, left: bool) -> tuple[int, int] | None:
+        """Where a text of this size stands free between the lines, in the left or the right half: as near the
+        middle of that half as they allow."""
+        key = (width, height, left)
+        if key not in self._rooms:
+            taken, half = {*self.text, *self.dots}, self.width // 2
+            aim = ((0.27 if left else 0.73) * self.width - width / 2, 0.42 * self.height - height / 2)
+            first, last = (1, half - width - 1) if left else (half + 2, self.width - width - 1)
+            self._rooms[key] = None
+            for beside, above in CLEAR:
+                area = [(i, j) for j in range(-above, height + above) for i in range(-beside, width + beside)]
+                spots = [
+                    (x, y)
+                    for y in range(1, self.height - height + 1)
+                    for x in range(first, last + 1)
+                    if not any((x + i, y + j) in taken for i, j in area)
+                ]
+                if spots:
+                    self._rooms[key] = min(
+                        spots, key=lambda p: (p[0] - aim[0]) ** 2 + 4 * (p[1] - aim[1]) ** 2
+                    )
+                    break
+        return self._rooms[key]
 
     def lines(self, motion: Motion | None = None) -> list[Text]:
         if self._still is None:
@@ -142,6 +172,12 @@ class _Canvas:
         return row.append(run, last)
 
 
+def _shown(model: str) -> str:
+    """A model's short name; one cell per character, since the graph is laid out by characters."""
+    name = short_model(model)
+    return name if name.isascii() and name.isprintable() else "other"
+
+
 def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:
     """`↻ haiku-5-5 31 · opus-5-6 12 · +4`: the family's own models by count, as many as fit. `before` puts them
     on the other side of the node: `31 haiku-5-5 ↻`. Calls whose model is not known only count."""
@@ -149,7 +185,7 @@ def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> st
     nameless = sum(n for family, m, n in own if family == node and not m)
     for shown in range(min(most, len(models)), -1, -1):
         rest = nameless + sum(n for _, n in models[shown:])
-        parts = [f"{short_model(m)} {n}" for m, n in models[:shown]]
+        parts = [f"{_shown(m)} {n}" for m, n in models[:shown]]
         if rest:
             parts.append(f"+{rest}" if shown else str(rest))
         text = " · ".join(parts) + " ↻ " if before else " ↻ " + " · ".join(parts)
@@ -288,7 +324,7 @@ def _one_line(calls, own, width: int, title: str = TITLE) -> Text:
         row.append(" · " if i else "  ", style=MUTED)
         row.append(NODES[a][2:], style=provider_color(a))
         row.append(" ↻" if a == b else " → ", style=MUTED)
-        row.append((model and f" {short_model(model)}") if a == b else NODES[b][2:], style=provider_color(b))
+        row.append((model and f" {_shown(model)}") if a == b else NODES[b][2:], style=provider_color(b))
         row.append(f" {n}", style=FG)
     return fit(row, width)
 
@@ -316,6 +352,12 @@ def graph_lines(
     return [drawn] if isinstance(drawn, Text) else drawn.lines(motion)
 
 
+def graph_room(calls, own, live, width: int, height: int, recent, title: str, size, left: bool):
+    """The place for a text of `size` (cells, rows) inside the same graph, or None."""
+    drawn = _draw(tuple(calls), tuple(own), frozenset(live), width, height, recent, title)
+    return None if isinstance(drawn, Text) else drawn.room(*size, left)
+
+
 @lru_cache(maxsize=8)
 def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Canvas | Text:
     """The picture without motion. It is kept, so that a frame only has to colour it."""
@@ -325,20 +367,29 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
         return _one_line(calls, own, width, title)
     rows = min(height, MAX_ROWS) if below else 1
     across = len(below) == 2 and (count.get((below[0], below[1])) or count.get((below[1], below[0])))
-    base = rows - 2 if across and rows >= TWO_LANES else rows - 1  # the row of the lower names
+    # The own calls of the lower nodes stand under them, so that the lines can reach from edge to edge. In a low graph
+    # there is no row for that: they stand on the outside, beside the names.
+    under = [_own_calls(own, node, width // 2 - 2, 3).strip() for node in below]
+    row = 1 if any(under) and rows >= OWN_ROW else 0
+    base = rows - 1 - row  # the row of the lower names
+    base -= bool(across and base + 1 >= TWO_LANES)
     canvas = _Canvas(width, rows)
     canvas.recent = recent
     canvas.put(0, 0, title, f"bold {FG}")
     at, beside = {}, {}  # {node: (left cell, row, name)}, {node: its own calls}
-    # The lower two keep their own calls on the outside, and enough distance for the lines between them.
-    room = width - 2 - sum(len(NODES[node]) for node in below) - BETWEEN
+    # Beside each other they need enough distance for the lines between them.
+    room = width - 2 - sum(len(NODES[node]) for node in below)
+    least = 0 if row else sum(len(_own_calls(own, node, width, 0)) for node in below)  # only the counts
+    counts = [count.get(pair, 0) for pair in ((below[0], below[1]), (below[1], below[0]))] if across else []
+    line = 8 + sum(len(str(n)) for n in counts)  # what `◀ 4 ⠤⠤ 14 ▶` takes
+    room = max(room - max(BETWEEN, line), min(room - max(CLOSER, line), least))
     for node in below[1:]:  # the right one leaves the left one what it needs, up to half
         need = len(_own_calls(own, below[0], room, 1, before=True))
-        beside[node] = _own_calls(own, node, room - min(need, room // 2), 1)
+        beside[node] = "" if row else _own_calls(own, node, room - min(need, room // 2), 1)
         room -= len(beside[node])
         at[node] = (width - 1 - len(NODES[node]) - len(beside[node]), base, NODES[node])
     for node in below[:1]:
-        beside[node] = _own_calls(own, node, room, 1, before=True)
+        beside[node] = "" if row else _own_calls(own, node, room, 1, before=True)
         at[node] = (1 + len(beside[node]), base, NODES[node])
     # The top one stands midway between them, a little to the left when its own calls need the room.
     name = NODES[top]
@@ -350,6 +401,11 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
     first = max(len(title) + 2, middle - SHIFT) if below else len(title) + 2
     beside[top] = _own_calls(own, top, width - first - len(name), 3)
     at[top] = (max(first, min(middle, width - len(name) - len(beside[top]))), 0, name)
+    said = {top: beside[top], **(dict(zip(below, under)) if row else {node: beside[node] for node in below})}
+    ends = [at[node][0] + len(NODES[node]) for node in (top, *below)]
+    tight = ends[0] + len(beside[top]) > width or (across and at[below[1]][0] - ends[1] < line)
+    if tight or any(n and not said[node] for node, _, n in own):
+        return _one_line(calls, own, width, title)  # it says less, and says so
 
     def color(caller: str, callee: str) -> str:
         bright, pair = provider_color(caller), (caller, callee)
@@ -363,11 +419,14 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
         canvas.put(x, y, name, f"bold {provider_color(node)}")
         outer = node == next(iter(below), None)
         canvas.put(x - len(beside[node]) if outer else x + len(name), y, beside[node], color(node, node))
+    if row:
+        for text, node in zip(under, below):
+            canvas.put(1 if node == below[0] else width - 1 - len(text), rows - 1, text, color(node, node))
     lanes = []
     if across:
         a, b = below
         forth, back, colors = count.get((a, b), 0), count.get((b, a), 0), (color(a, b), color(b, a))
-        if base < rows - 1:
+        if base < rows - 1 - row:
             lanes += _beside(at[a], at[b], base, forth, back, colors, (a, b))
         else:
             _level(canvas, at[a][0] + len(NODES[a]) + 1, at[b][0] - 1, base, forth, back, colors, (a, b))

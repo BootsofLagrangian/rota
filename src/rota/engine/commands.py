@@ -531,3 +531,90 @@ def _work(box, args, console, real_board, agent) -> int:
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes, console)
     return 0 if result.ok else 1
+
+
+def connect_devices(monitor) -> None:
+    """Read the registered devices for as long as the board is open, also those that are registered meanwhile."""
+    from .devices import Devices
+
+    monitor.devices = Devices(monitor.history)
+    monitor.devices.start()
+
+
+def feed(data_dir) -> int:
+    """Write this machine's counts until the reader is gone. The output and the error output both go to another
+    machine, so nothing else gets onto them: neither what other code prints nor the paths in a traceback."""
+    import os
+    import threading
+    import time
+
+    from .feed import serve
+    from .monitor import Monitor
+
+    out, errors, nowhere = os.dup(1), os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, 1)
+    os.dup2(nowhere, 2)
+    stop = threading.Event()
+
+    def wait_for_the_end() -> None:  # on the bare descriptor: a buffer that waits cannot be closed at the end
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        stop.set()
+        time.sleep(1)
+        os._exit(0)  # a long reading, or a full pipe that nobody empties, holds the rest up
+
+    def write(line: str) -> None:
+        rest = line.encode() + b"\n"
+        while rest:
+            rest = rest[os.write(out, rest) :]
+
+    threading.Thread(target=wait_for_the_end, daemon=True).start()
+    try:
+        serve(Monitor({}, data_dir(), aftercare=False), write, stop)
+    except BrokenPipeError:
+        pass
+    except Exception as exc:
+        os.write(errors, f"feed failed: {type(exc).__name__}\n".encode())
+        return 1
+    return 0
+
+
+def devices(history, args, console) -> int:
+    """List, add or remove the machines that the board adds to this one."""
+    from ..system.machine import machine
+    from .devices import NAME, Devices, saved
+
+    if args.devices_command == "remove":
+        if not history.remove_device(args.name):
+            console.print(f"{args.name} is not registered.")
+            return 1
+        console.print(f"{args.name} removed.")
+        return 0
+    if args.devices_command == "add":
+        if not NAME.fullmatch(args.name):
+            console.print("That is not a name for ssh.")
+            return 1
+        before = history.devices().get(args.name, ("",))[0]
+        with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
+            device = Devices(history).ask(args.name)
+        if not device.heard:
+            why = f": {device.trouble}"
+        elif device.who == machine()[0]:
+            why = " is this machine"
+        else:
+            why = history.register_device(args.name, device.who, saved(device.said), before)
+            why = why and f" {why}"
+        if why:
+            console.print(f"{args.name}{why}. Not added.")
+            return 1
+        console.print(f"{args.name} added: {device.said.running.made:,} calls in 7 days.")
+        return 0
+    names = history.devices()
+    if not names:
+        console.print("No other devices. Add one with: rota devices add NAME")
+    for name in names:
+        console.print(name)
+    return 0

@@ -96,6 +96,10 @@ class PulsePanel(Widget):
         data = getattr(app, "pulse", None)
         full_view = bool(getattr(app, "pulse_view", False))
         self.border_subtitle = " u return to board " if full_view else " u expand "
+        devices = getattr(getattr(app, "monitor", None), "devices", None)
+        title = f" Pulse · {' + '.join(['here', *devices.known])} " if devices else " Pulse "
+        if title != self.border_title:
+            self.border_title = title
         width = max(20, self.content_size.width or 40)
         height = max(3, self.content_size.height or 20)
         if data is None:

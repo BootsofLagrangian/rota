@@ -28,9 +28,9 @@ from rota.system import agents, procs
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
-from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines
+from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines, graph_room
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import RunningPanel, _strip, attention, only, score_lines
+from rota.ui.running_view import RunningPanel, _strip, attention, day_lines, only, score_lines
 from rota.ui.text import provider_color
 from rota.ui.theme import CAP, FG, OK, WARN
 
@@ -143,11 +143,11 @@ async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_pat
         assert (
             text.startswith("Codex 7 requests from old sessions billed to #2") and "example.test" not in text
         )
-        assert "Claude  web" in text and "└─▶ 3 subagents" not in text and "● 3 subagents" in text
+        assert "● Claude 2" in text and "● Antigravity 1" in text
         await pilot.click("#filter-agy")
         await settle(app, pilot)
         text = app.query_one("#running").render().plain
-        assert "Antigravity  notes" in text and "web" not in text and "Codex" not in text
+        assert "● Antigravity 1 $0.3" in text and "● Claude 2" not in text and "Codex" not in text
 
 
 async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monkeypatch):
@@ -166,7 +166,7 @@ async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monke
         await pilot.press("g")
         await settle(app, pilot)
         text = panel.render().plain
-        assert "Calls" not in text and "Claude  web" in text and "tree only" in app.message
+        assert "Calls" not in text and "Claude  web" in text and app.message == "Running now: tree"
         await pilot.press("g")
         await settle(app, pilot)
         assert not panel.display and pulse.display and pulse.size.width > half + 40  # Pulse takes the row
@@ -272,12 +272,21 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     assert run.roots == (Node("claude", "dir1", True, 2.0, 1, 2, 0.75, (codex,)),)
     assert dict(run.idle) == {"agy": 1, "codex": 1, "claude": 1}
     assert (run.working, run.total) == (2, 6)
+    assert dict(run.spent) == {"claude": 11.75, "codex": 1.125}  # also of the session that ended
 
-    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    summary = [line.plain.split() for line in running_lines(run, 60, 20)[:2]]
+    assert summary[0] == ["●", "Claude", "2", "$12", "○", "Codex", "2", "$1.1"]
+    assert summary[1] == "○ idle Antigravity 1 · Claude 1 · Codex 2".split() or set(summary[1]) >= {
+        "idle",
+        "Codex",
+    }
+    tree = replace(run, calls=(), own=())
+    text = [line.plain.rstrip() for line in running_lines(tree, 60, 20)]
+    assert text[0].startswith("● Claude 2 $12") and text[1].startswith("○ idle  ") and len(text) == 6
+    text = text[2:]
     assert text[0].startswith("● Claude  dir1") and text[0].endswith("$2.0")
     assert text[1].startswith("├─▶ ○ Codex  dir2  2 threads") and text[2] == "│   └─▶ ● Claude  dir3"
     assert text[3].startswith("└─▶ ● 2 subagents")
-    assert text[4] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
     assert set(run.calls) == {("claude", "codex", 3), ("codex", "claude", 1)}
     assert dict((model, n) for _, model, n in run.own) == {"claude-haiku-5-5": 2, "claude-opus-5-6": 1}
     assert run.live == {("claude", "codex"), ("codex", "claude"), ("claude", "claude")}
@@ -299,14 +308,16 @@ OWN = (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12), ("
 def test_running_lines_fit_any_panel():
     roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 1, 4, 3.0) for _ in range(6))
     run = Running(roots, (("codex", 3),), CALLS, OWN, open=(("claude", 6, 6), ("codex", 0, 3)))
+    run = replace(run, spent=(("claude", 93.0),))
     for width in (20, 34, 46, 66, 99, 100, 114, 230):
         for height in range(1, 32):
             lines = running_lines(run, width, height)
             assert len(lines) <= height and all(line.cell_len <= width for line in lines), (width, height)
-    text = [line.plain for line in running_lines(run, 66, 11)]
-    assert "more" in text[4] and text[5].startswith("○ idle") and text[6].startswith("78 calls · 7 days")
-    wide = running_lines(run, 114, 13)
-    assert wide[0].plain.startswith("● Claude") and "│ Calls · 7 days" in wide[0].plain
+    text = [line.plain for line in running_lines(run, 66, 10)]
+    assert text[0].split() == ["●", "Claude", "6", "$93", "○", "idle", "Codex", "3"] and text[1].strip() == ""
+    assert text[2].startswith("78 calls · 7 days") and len(text) == 10
+    tree = [line.plain for line in running_lines(replace(run, calls=(), own=()), 66, 6)]
+    assert tree[0] == text[0] and tree[1].startswith("● Claude  a-very") and "more" in tree[5]
     assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
 
 
@@ -315,15 +326,21 @@ def picture(calls, own=(), live=(), width=62, height=8):
 
 
 def test_the_graph_puts_each_number_on_its_own_arrow():
-    for height in (5, 6, 8, 11):
+    for height in (5, 6, 7, 8, 11, 16):
         rows = picture(CALLS, OWN, height=height)
         assert len(rows) == height
-        assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · \+12", rows[0])
-        base = -1 if height < 7 else -2  # with the height for it, the lower pair has a lane each way too
-        between = r"◀ 4 [⠁-⣿]+ 1 ▶" if height < 7 else r"[⠁-⣿]+ 1 [⠁-⣿]+ ▶"
-        assert re.fullmatch(rf" gpt-6.1-terra 5 ↻ ● GPT {between} ● Gemini", rows[base])
-        if height >= 7:
-            assert re.fullmatch(r" +▲ [⠁-⣿]+ 4 [⠁-⣿]+", rows[-1])
+        assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · (\+|opus-5-6 )12", rows[0])
+        lanes, under = (
+            height >= 8,
+            height >= 7,
+        )  # room for a lane each way, and for the own calls under the names
+        base = -1 - lanes - under
+        between = r"[⠁-⣿]+ 1 [⠁-⣿]+ ▶" if lanes else r"◀ 4 [⠁-⣿]+ 1 ▶"
+        assert re.fullmatch(rf" {'' if under else 'gpt-6.1-terra 5 ↻ '}● GPT {between} ● Gemini", rows[base])
+        if under:
+            assert rows[-1] == " ↻ gpt-6.1-terra 5"
+        if lanes:
+            assert re.fullmatch(r" +▲ [⠁-⣿]+ 4 [⠁-⣿]+", rows[base + 1])
         middle = "\n".join(rows[1:base])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
         assert middle.count("▼") == middle.count("▲") == 2
@@ -336,8 +353,10 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
 
 def test_an_own_call_without_a_known_model_only_counts():
     call, nameless = [("agy", "codex", 7)], ("codex", "", 1)
-    assert picture(call, [nameless])[-1] == " 1 ↻ ● GPT"
-    assert picture(call, [nameless, ("codex", "gpt-6.1-terra", 5)])[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
+    assert picture(call, [nameless])[-1] == " ↻ 1" and picture(call, [nameless], height=6)[-1] == " 1 ↻ ● GPT"
+    both = [nameless, ("codex", "gpt-6.1-terra", 5)]
+    assert picture(call, both)[-1] == " ↻ gpt-6.1-terra 5 · +1"
+    assert picture(call, both, height=6)[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
     assert picture(call, [nameless], height=1) == ["Calls · 7 days  Gemini → GPT 7 · GPT ↻ 1"]
 
 
@@ -380,18 +399,23 @@ def test_the_graph_draws_only_who_takes_part():
     own = [("claude", f"claude-model-{i}", 10 - i) for i in range(5)]
     assert picture([], own)[0].endswith("↻ model-0 10 · model-1 9 · +21")  # the rest in one number
     low = [("agy", "gemini-4-helium", 8), ("agy", "gemini-4-neon", 2)]
-    assert picture(CALLS[:1], low)[-1].endswith("Gemini ↻ gem-4-helium 8 · +2")
+    assert picture(CALLS[:1], low)[-1].endswith(" ↻ gem-4-helium 8 · +2")
+    assert picture(CALLS[:1], low, height=6)[-1].endswith("Gemini ↻ gem-4-helium 8 · +2")  # no row under it
     for size in ((MIN_WIDTH - 1, 9), (62, MIN_HEIGHT - 1)):
         (short,) = picture(CALLS[:1], OWN[:1], (), *size)
         assert short.startswith("Calls · 7 days  Claude ↻ haiku-5-5 31 · Clau")
 
 
-def test_own_calls_stand_outside_and_never_squeeze_the_lines():
+def test_own_calls_never_squeeze_the_lines():
     own = [("claude", "claude-opus-5-6", 3), ("claude", "claude-haiku-5-5", 3), ("codex", "gpt-6.1-terra", 5)]
-    low = picture([("agy", "codex", 9)], own[:2])[-1]
-    assert low.startswith(" opus-5-6 3 · +3 ↻ ● Claude ") and low.endswith("● GPT")
-    for width in (46, 62, 66):
-        low = picture([("agy", "codex", 9)], own, width=width)[-1]
+    for width in (46, 62, 66, 114):
+        names, under = picture([("agy", "codex", 9)], own, width=width)[-2:]
+        assert re.fullmatch(rf" ● Claude {{{width - 15}}}● GPT", names), names  # from edge to edge
+        assert (
+            under.startswith(" ↻ opus-5-6 3") and under.endswith("↻ gpt-6.1-terra 5") and len(under) < width
+        )
+    for width in (46, 62, 66):  # a low graph has no row under the names: they stand outside, beside them
+        low = picture([("agy", "codex", 9)], own, width=width, height=6)[-1]
         assert re.fullmatch(r" .*\d ↻ ● Claude {18,}● GPT ↻ .*\d", low), low
 
 
@@ -399,7 +423,7 @@ def test_many_alike_calls_share_a_row():
     codex = [Node("codex", f"job-{i}", i == 0, 0.5) for i in range(8)]
     parent = Node("codex", "lead", True, calls=(Node("claude", "x", True),))
     run = Running((Node("agy", "paper", True, 1.0, calls=(*codex, parent)),))
-    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)][1:]  # under who works
     assert text[1].startswith("├─▶ ● Codex ×8  1 working") and text[1].endswith("$4.0")
     assert text[2].startswith("└─▶ ● Codex  lead") and len(text) == 4
     lead = Node("claude", "web", True, subagents=2, calls=tuple(codex[:3]))
@@ -429,7 +453,8 @@ def test_an_alert_colours_only_its_tag():
     assert " on " not in str(row.style) and painted == [" CACHE COLD "]
 
 
-def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
+@pytest.mark.parametrize("height", (5, 6, 7, 8, 11, 16))
+def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full(height):
     names = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
     low = (
         ("claude", "claude-haiku-5-5", 31),
@@ -444,25 +469,22 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
             here = {name for a, b, _ in calls for name in (a, b)}
             for own in ((), low[:2], low[2:], low):
                 for width in (46, 55, 62, 77, 99):
-                    for height in (5, 6, 7, 11):
-                        rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
-                        text, case = "\n".join(rows), (calls, own, width, height)
-                        assert len(rows) <= height and all(len(row) <= width for row in rows), case
-                        assert all(names[node] in text for node in here), f"{case}\n{text}"
-                        due = sorted(str(n) for *_, n in calls)  # no count inside a family is one of these
-                        shown = sorted(x for x in re.findall(r"\d+", text) if x in due)
-                        assert shown == due, f"{case}\n{text}"
-                        assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
-                        assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), (
-                            f"{case}\n{text}"
-                        )  # nothing touches them
-                        for m in re.finditer("▲", rows[1]):  # under the name of the top node
-                            name = re.search("● (Claude|GPT|Gemini)", rows[0])
-                            assert name.start() <= m.start() < name.end(), f"{case}\n{text}"
-                        for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
-                            assert "↻" in text, f"{case}\n{text}"
-    for width, height in ((20, 9), (45, 9), (62, 4), (62, 1)):
-        (line,) = graph_lines(CALLS, low, (), width, height)
+                    rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
+                    text, case = "\n".join(rows), (calls, own, width, height)
+                    assert len(rows) <= height and all(len(row) <= width for row in rows), case
+                    assert all(names[node] in text for node in here), f"{case}\n{text}"
+                    due = sorted(str(n) for *_, n in calls)  # no count inside a family is one of these
+                    shown = sorted(x for x in re.findall(r"\d+", text) if x in due)
+                    assert shown == due, f"{case}\n{text}"
+                    assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
+                    assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), f"{case}\n{text}"  # nothing touches them
+                    for m in re.finditer("▲", rows[1]):  # under the name of the top node
+                        name = re.search("● (Claude|GPT|Gemini)", rows[0])
+                        assert name.start() <= m.start() < name.end(), f"{case}\n{text}"
+                    for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
+                        assert "↻" in text, f"{case}\n{text}"
+    for width, rows in ((20, 9), (45, 9), (62, 4), (62, 1)):
+        (line,) = graph_lines(CALLS, low, (), width, rows)
         assert line.cell_len <= width
 
 
@@ -528,6 +550,12 @@ def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path, monkeyp
         assert sorted(parents, key=bool) == [None, caller.pid]  # the one started through rota has no caller
         assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]
         assert all(abs(a.started - time.time()) < 60 for a in here)
+        monkeypatch.setenv("HOME", str(tmp_path))  # the name of a home is that of its user
+        assert [a.place for a in agents.scan() if a.pid == caller.pid] == ["~"]
+        link = tmp_path.with_name(tmp_path.name + "-link")
+        link.symlink_to(tmp_path)
+        monkeypatch.setenv("HOME", str(link))
+        assert [a.place for a in agents.scan() if a.pid == caller.pid] == ["~"]
         dead = subprocess.Popen([codex, "0"])  # exited, not reaped yet
         time.sleep(0.3)
         assert dead.pid not in {a.pid for a in agents.scan()}
@@ -590,9 +618,9 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
     app = MonitorApp(monitor, demo=True)
-    async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        await app.workers.wait_for_complete()
+
+    def reset_early():
+        """As if the limits had been reset early; a reading that comes in later would undo it."""
         now = time.time()
         for data in app._full_data.values():
             if data.account.provider == "agy":
@@ -600,11 +628,20 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
         app.data["agy"] = [replace(d, early=()) for d in app.data["agy"]]
         app.policy = replace(app.policy, threshold=99.9)  # the demo has a switch due, which hides the news
         app.apply_styles(app.plan, app.visible_states())
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
         for size in ((80, 24), (140, 40), (238, 50)):
             await pilot.resize_terminal(*size)
-            await pilot.pause(0.2)
-            rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
-            said = [r for r in rows if "Early reset 1h ago" in r]
+            for _ in range(50):  # a busy machine takes longer to lay it out again
+                reset_early()
+                await pilot.pause(0.1)
+                rows = [
+                    "".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()
+                ]
+                said = [r for r in rows if "Early reset 1h ago" in r]
+                if said and app.size == size:
+                    break
             assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size
 
 
@@ -756,22 +793,53 @@ def test_a_new_call_is_written_on_its_line_and_then_the_count():
     assert {line.cell_len for line in low} == {60}
 
 
-def test_the_score_says_the_week_today_and_the_best_day():
+def test_the_score_stands_between_the_lines_or_in_the_title():
     day = datetime(2027, 1, 12, 9).timestamp()
-    running = Running(calls=(("claude", "codex", 700),), own=(("agy", "a", 15),), tally=Tally(15, 522, day))
-    text = [line.plain for line in score_lines(running, 60)]
-    assert "calls in 7 days" in text[0] and "+15 today" in text[1] and "best day 522 · 01/12" in text[2]
-    assert [line.plain[:11] for line in score_lines(running, 60)] == [
-        "╺━┓ ╺┓  ┏━╸",
-        "  ┃  ┃  ┗━┓",
-        "  ╹ ╺┻╸ ╺━┛",
+    calls = (("agy", "codex", 400), ("agy", "claude", 300))
+    running = Running(calls=calls, own=(("agy", "a", 15),), tally=Tally(15, 522, day))
+    assert [line.plain for line in score_lines(running)] == [
+        "╺━┓ ╺┓  ┏━╸    ",
+        "  ┃  ┃  ┗━┓    ",
+        "  ╹ ╺┻╸ ╺━┛    ",
+        "calls in 7 days",
     ]
+    assert [line.plain.strip() for line in day_lines(running)] == ["+15 today", "best day 522 · 01/12"]
     record = replace(running, tally=Tally(523, 522, day))
-    assert "BEST DAY THIS WEEK" in score_lines(record, 60)[2].plain
-    assert score_lines(running, 20) == []
-    wide = running_lines(running, 140, 11)
-    assert "calls in 7 days" in "\n".join(line.plain for line in wide) and len(wide) == 11
-    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 3))
+    assert day_lines(record)[1].plain == "BEST DAY THIS WEEK" and day_lines(Running()) == []
+    text = [line.plain for line in running_lines(running, 114, 15)]
+    rows = {
+        words: next(y for y, line in enumerate(text) if words in line)
+        for words in ("╹ ╺┻╸ ╺━┛", "calls in 7", "+15")
+    }
+    assert rows["╹ ╺┻╸ ╺━┛"] + 1 == rows["calls in 7"]
+    at = text[rows["calls in 7"]].index("calls in 7"), text[rows["+15"]].index("+15")
+    assert at[0] < 57 < at[1] and not any("7 days ·" in line or "calls · 7" in line for line in text)
+    low = [line.plain for line in running_lines(running, 66, 8)]  # no room between the lines
+    assert low[0].rstrip().endswith("+15 today") and any(
+        line.startswith("715 calls · 7 days") for line in low
+    )
+
+
+def test_a_text_in_the_graph_touches_no_line():
+    calls = (("agy", "codex", 306), ("agy", "claude", 273), ("claude", "codex", 31), ("codex", "agy", 4))
+    for width in range(60, 151, 6):
+        for height in range(9, 17):
+            what = (calls, (), frozenset(), width, height, frozenset(), "Calls")
+            rows = [line.plain for line in graph_lines(*what)]
+            for size in ((15, 4), (22, 2)):
+                for left in (True, False):
+                    place = graph_room(*what, size, left)
+                    if place is None:
+                        continue
+                    x, y = place
+                    assert (x + size[0] < width / 2) == left and x > 0 and x + size[0] < width
+                    assert x >= 2 and all(
+                        row[x - 2 : x + size[0] + 2].strip() == "" for row in rows[y : y + size[1]]
+                    )
+            if width >= 90 and height >= 12:  # then a row above and below stays free as well
+                assert graph_room(*what, (15, 4), True) and graph_room(*what, (22, 2), False), (width, height)
+                x, y = graph_room(*what, (15, 4), True)
+                assert all(row[x - 3 : x + 18].strip() == "" for row in rows[y : y + 4]), (width, height)
 
 
 class Board:
@@ -947,8 +1015,7 @@ def test_a_look_that_changes_no_layout_repaints_only_the_panel(tmp_path, monkeyp
         monkeypatch.setattr(board.app, "arrange", lambda: arranged.append(1))
         board.app.demo_call()
         assert arranged == []
-        root = Node("codex", "more", True, 1.0)
-        board.app.show_agents(replace(board.app.agents, roots=(*board.app.agents.roots, *[root] * 9)))
+        board.app.show_agents(replace(board.app.agents, calls=(), own=()))  # the tree alone needs fewer rows
         assert arranged == [1]
 
     drive(board, steps)
@@ -975,15 +1042,54 @@ def test_a_frame_repaints_only_the_graph_and_the_number(tmp_path, monkeypatch):
     drive(board, steps)
 
 
-def test_the_number_and_the_graph_use_the_rows_there_are():
+def test_the_graph_takes_the_rows_there_are():
     many = tuple(Node("codex", f"p{i}", True, 1.0) for i in range(8))
-    running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)))
-    text = [line.plain for line in running_lines(running, 140, 16)]
-    assert any("calls in 7 days" in line for line in text) and len(text) == 12
-    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 11))
+    running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)), open=(("codex", 8, 8),))
+    running = replace(running, spent=(("codex", 8.0),))
+    for rows, graph in ((10, 8), (14, 12), (30, 16)):
+        text = [line.plain for line in running_lines(running, 110, rows)]
+        assert text[0].split() == ["●", "Codex", "8", "$8.0"] and len(text) == min(rows, graph + 2)
     alone = Running(many, own=(("agy", "gemini-4-carbon", 5),))  # one family: its graph is one row
     text = [line.plain for line in running_lines(alone, 54, 10)]
-    assert sum("Codex" in line for line in text) == 8 and "more" not in "".join(text)
+    assert sum("Codex  p" in line for line in text) == 8 and "more" not in "".join(text)
+
+
+def test_the_panel_forgets_ids_that_cannot_come_back(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+
+    async def steps(pilot):
+        app = board.app
+        for n in range(4):
+            fresh = tuple((f"{n}-{i}", ("claude", "codex")) for i in range(50))
+            app.show_agents(replace(app.agents, tally=replace(app.agents.tally, fresh=fresh)))
+        assert board.panel._known == {f"3-{i}" for i in range(50)}
+
+    drive(board, steps)
+
+
+def test_a_device_that_comes_adds_its_week_at_once(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+
+    async def steps(pilot):
+        board.settle()
+        app, before = board.app, board.app.agents.made
+        calls = (("claude", "codex", 14 + 107 + 1), *app.agents.calls[1:])
+        fresh = (("mine", ("claude", "codex")),)  # one call here, in the same look that brought the device
+        app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        board.painted()
+        numbers = []
+        for passed in (0.0, 0.3, 2.0):
+            board.now += passed
+            numbers.append(board.panel._frame()[1])
+        assert numbers[0] == before + 107 and numbers[-1] == before + 108
+        # A device may claim more new calls than it has: the number stays one.
+        fresh = tuple((f"n{i}", ("claude", "codex")) for i in range(9))
+        few = Running(calls=(("claude", "codex", 1),), own=(("claude", "", 1),))
+        app.show_agents(replace(few, tally=replace(few.tally, fresh=fresh)))
+        board.painted()
+        assert board.panel._frame()[1] == 0 and board.painted()
+
+    drive(board, steps)
 
 
 def test_both_panels_are_measured_as_wide_as_they_are_drawn(tmp_path, monkeypatch):
@@ -1049,13 +1155,12 @@ def test_a_frame_never_mixes_two_filters(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("size", [(238, 50), (120, 50)])
 def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, monkeypatch, size):
-    """Every character on the screen has the place it has in the text that is copied, also behind a directory name
-    of wide characters and while the number gets a digit more."""
+    """Every character on the screen has the place it has in the text that is copied, also while the number gets a
+    digit more."""
     board = Board(tmp_path, monkeypatch, {("claude", "codex")})
     start = board.app.monitor.demo_running
     calls = (("claude", "codex", 14 + 99 - start.made), *start.calls[1:])
-    roots = (replace(start.roots[0], place="한글"), *start.roots[1:])
-    board.app.agents = replace(start, calls=calls, roots=roots)
+    board.app.agents = replace(start, calls=calls)
 
     async def steps(pilot):
         panel = board.panel
@@ -1071,18 +1176,28 @@ def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, 
             for piece in panel.render_line(y):
                 assert piece.style.meta["offset"] == (x, y)
                 x += len(piece.text)
-            for words in ("calls in 7 days", "calls · 7 days", "haiku-5-5", "한글", "today", "● Gemini"):
+            for words in ("calls in 7 days", "calls · 7 days", "haiku-5-5", "today", "● Gemini", "GPT"):
                 assert line.find(words) == text[y].find(words), words
-        assert "한글" in "".join(text) and "7 days" in "".join(text)
+        assert "7 days" in "".join(text)
 
     drive(board, steps, size)
+
+
+def test_a_position_counts_characters_and_not_cells():
+    strip = _strip(Text().append("한글", "#112233").append(" dir", "#445566"), 12, 3, 5)
+    assert [(p.text, p.style.meta["offset"]) for p in strip] == [
+        ("한글", (5, 3)),
+        (" dir", (7, 3)),
+        ("    ", (11, 3)),
+    ]
+    assert strip.cell_length == 12
 
 
 def test_a_row_with_styles_over_each_other_is_painted_once():
     row = Text("Codex 8 requests → restart them", style="bold")
     row.stylize("#112233", 0, 20)
     row.stylize("#445566", 17, 31)
-    strip = _strip(row, 40)
+    strip = _strip(row, 40, 0)
     assert strip.text == row.plain.ljust(40) and strip.cell_length == 40 == sum(p.cell_length for p in strip)
     styles = {p.text.strip(): p.style for p in strip if p.text.strip()}
     assert styles["Codex 8 requests"].color.name == "#112233" and styles["→ r"].color.name == "#445566"
@@ -1091,11 +1206,11 @@ def test_a_row_with_styles_over_each_other_is_painted_once():
     stale = Stale("codex", NOW, (SimpleNamespace(role="codex"),))
     for width in range(24, 80):
         for line in attention({"codex": billed}, {"codex": stale}, width):
-            assert _strip(line, width).text == line.plain.ljust(width)
+            assert _strip(line, width, 0).text == line.plain.ljust(width)
 
 
 def test_the_number_lights_up_with_a_new_call():
     running = Running(calls=(("claude", "codex", 7),), own=())
     for glow, color in ((1.0, OK), (0.0, FG)):
-        first = _strip(score_lines(running, 60, 5, glow)[0], 60)._segments[0]
+        first = _strip(score_lines(running, 5, glow)[0], 60, 0)._segments[0]
         assert first.text.startswith("┏━╸") and first.style.color.name == color

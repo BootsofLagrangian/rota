@@ -7,7 +7,7 @@ Everything here is derived from the local 7-day sample history and the plan badg
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import insights as insight_rules
 from .models import Account, ProviderState, empty_ultra_window, is_short_key
@@ -175,10 +175,11 @@ def compute(
     prices=None,
     pool: str = "gemini",
     credit_prefs=None,
+    more=(),
 ) -> Pulse:
     """`credit_prefs` is a zero-argument callable returning the saved Codex `(caps, observed_days)`
     (engine passes `Monitor.credit_prefs`); it is only called when the ledger reports credit stats.
-    None means no saved caps or observations."""
+    None means no saved caps or observations. `more` are token rows of other devices."""
     pulse = Pulse()
     if prices is None and ledger is not None:
         prices = getattr(ledger, "prices", None)
@@ -195,8 +196,8 @@ def compute(
     if ledger is not None:
         try:
             ledger.scan(now)
-            week = ledger.summary(now, days)
-            month = ledger.summary(now, days, since=month_start.timestamp())
+            week = ledger.summary(now, days, more=more)
+            month = ledger.summary(now, days, since=month_start.timestamp(), more=more)
             pulse.api_cost = dict(month.cost)
             pulse.gen_cost = dict(month.generation)
             pulse.cache_cost = dict(month.cache)
@@ -246,7 +247,7 @@ def compute(
         pulse.hourly[stamp.hour] += delta
         daily[stamp.date()] = daily.get(stamp.date(), 0.0) + delta
     for offset in range(days - 1, -1, -1):
-        day = datetime.fromtimestamp(now - offset * 86400).date()
+        day = datetime.fromtimestamp(now).date() - timedelta(offset)  # a day can have 23 or 25 hours
         label = "Today" if day == today else day.strftime("%a")
         pulse.daily.append((label, daily.get(day, 0.0)))
     for state in states:
