@@ -250,20 +250,28 @@ def footnote(running: Running | None, graph: bool) -> str:
 
 
 @lru_cache(maxsize=1024)
-def _style(style: str) -> Style:
-    return Style.parse(f"{style} on {PANEL}")
+def _style(*styles: str) -> Style:
+    return Style.combine([Style.parse(style) for style in styles if style] + [Style(bgcolor=PANEL)])
 
 
 def _strip(line: Text, width: int) -> Strip:
-    """A row of the panel. Its pieces were put one after the other, so they never overlap."""
-    out, at, plain = [], 0, line.plain
-    for start, end, style in line.spans:
-        if start > at:
-            out.append(Segment(plain[at:start], _style("")))
-        out.append(Segment(plain[start:end], _style(str(style))))
-        at = end
-    rest = plain[at:] + " " * (width - line.cell_len)
-    return Strip([*out, Segment(rest, _style(""))] if rest else out, max(width, line.cell_len))
+    """A row of the panel, filled up to `width`."""
+    out, plain, base, spans = [], line.plain, str(line.style), line.spans
+    if all(a.end <= b.start for a, b in zip(spans, spans[1:])):  # pieces put one after the other: every frame
+        at = 0
+        for start, end, style in spans:
+            if start > at:
+                out.append(Segment(plain[at:start], _style(base)))
+            out.append(Segment(plain[start:end], _style(base, str(style))))
+            at = end
+        out.append(Segment(plain[at:], _style(base)))
+    else:
+        edges = sorted({0, len(plain), *(x for span in spans for x in span[:2] if 0 <= x <= len(plain))})
+        for start, end in zip(edges, edges[1:]):
+            over = [str(span.style) for span in spans if span.start <= start < span.end]
+            out.append(Segment(plain[start:end], _style(base, *over)))
+    out.append(Segment(" " * (width - line.cell_len), _style("")))
+    return Strip([piece for piece in out if piece.text], max(width, line.cell_len))
 
 
 class RunningPanel(Widget):
@@ -285,6 +293,10 @@ class RunningPanel(Widget):
         self._frames = None
         self._still: list[Strip] | None = None  # the rows at rest; None when they have to be drawn again
         self._drawn_for: tuple[int, int] = (0, 0)
+        self._drawn: tuple[Running | None, str] = (
+            None,
+            "all",
+        )  # the counts in them, and the filter they passed
         self._graph: Spot | None = None  # where in them the graph and the number stand
         self._number: Spot | None = None
         self._rows_now: list[Strip] = []  # the rows of this moment
@@ -330,8 +342,7 @@ class RunningPanel(Widget):
 
     def _frame(self) -> tuple[Motion, int, float] | None:
         """The movement, the number and its glow at this moment; None at rest."""
-        now, shown = time.monotonic(), self.app.filter
-        running = only(self.app.agents, shown)
+        now, (running, shown) = time.monotonic(), self._drawn  # not the app's: those may be ahead of the rows
         if running is None or not self.moves:
             return None
 
@@ -343,7 +354,7 @@ class RunningPanel(Widget):
             for pair, (n, at) in self._new.items()
             if now - at < GLOW_S and seen(pair)
         }
-        beat = (now - self._beat) * BEAT_DOTS_S if now - self._beat < BEAT_LASTS_S else None
+        beat = (now - self._beat) * BEAT_DOTS_S if running.calls and now - self._beat < BEAT_LASTS_S else None
         live = frozenset(pair for pair in running.live if pair[0] != pair[1] and seen(pair))
         if not new and beat is None and not live:
             return None
@@ -377,13 +388,13 @@ class RunningPanel(Widget):
         rows, width = list(self._still), self._drawn_for[0]
         if frame is None:
             return rows
-        motion, number, glow = frame
-        running = only(self.app.agents, self.app.filter)
+        (motion, number, glow), (running, _) = frame, self._drawn
 
         def put(lines: list[Text], spot: Spot) -> None:
             for y, line in enumerate(lines, spot.y):
                 left, right = rows[y].crop(0, spot.x), rows[y].crop(spot.x + spot.width, width)
-                rows[y] = Strip.join([left, _strip(line, spot.width), right])
+                # The offsets say to a mouse selection which character it is on.
+                rows[y] = Strip.join([left, _strip(line, spot.width).apply_offsets(spot.x, y), right])
 
         graph = self._graph
         if graph.title != TITLE:
@@ -451,6 +462,7 @@ class RunningPanel(Widget):
             return super().render_line(y)
         if self._still is None or self._drawn_for != self._room:
             self._drawn_for = width, height = self._room
+            self._drawn = only(self.app.agents, self.app.filter), self.app.filter
             lines, self._graph, self._number = self._laid_out(width, height)
             rows = [*lines[:height], *[Text("")] * (height - len(lines))]
             self._still = [_strip(line, width).apply_offsets(0, y) for y, line in enumerate(rows)]

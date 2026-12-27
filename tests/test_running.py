@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from rich.text import Text
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled, Session
@@ -835,6 +836,7 @@ def test_a_new_call_climbs_from_the_old_number(tmp_path, monkeypatch, animations
         many = replace(app.agents, calls=(("claude", "codex", 34), *app.agents.calls[1:]))
         fresh = tuple((f"n{i}", ("claude", "codex")) for i in range(20))
         app.show_agents(replace(many, tally=replace(many.tally, fresh=fresh)))
+        board.painted()
         if animations == "none":
             assert board.panel._frame() is None and not board.runs and board.differs() == 0
             return
@@ -919,15 +921,18 @@ def test_a_filter_also_filters_the_movement(tmp_path, monkeypatch):
         app.filter = "claude"
         app.arrange()
         app.update_below()
+        board.painted()
         assert board.panel._frame() is None  # only a call that is not shown runs
         calls = tuple((a, b, n + 3 * ((a, b) == ("agy", "codex"))) for a, b, n in app.agents.calls)
         fresh = tuple((f"n{i}", ("agy", "codex")) for i in range(3))
         app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        board.painted()
         assert board.panel._frame() is None
         before = only(app.agents, "claude").made
         calls = tuple((a, b, n + 20 * ((a, b) == ("claude", "codex"))) for a, b, n in app.agents.calls)
         fresh = (*fresh, *((f"m{i}", ("claude", "codex")) for i in range(20)))
         app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        board.painted()
         motion, number, _ = board.panel._frame()
         assert set(motion.new) == {("claude", "codex")} and number == before
 
@@ -1005,6 +1010,74 @@ def test_both_panels_are_measured_as_wide_as_they_are_drawn(tmp_path, monkeypatc
             assert asked == {"running": board.panel.content_size.width, "pulse": pulse.content_size.width}
 
     drive(board, steps)
+
+
+def test_a_graph_without_lines_does_not_start_the_clock(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+    board.app.monitor.demo_running = Running(own=(("claude", "claude-haiku-5-5", 6), ("codex", "gpt-6", 5)))
+    board.app.agents = board.app.monitor.demo_running
+
+    async def steps(pilot):
+        board.settle()
+        board.painted()
+        assert board.panel._graph is not None
+        board.now += 60
+        board.panel.wake()
+        assert not board.runs
+
+    drive(board, steps)
+
+
+def test_a_frame_never_mixes_two_filters(tmp_path, monkeypatch):
+    """The layout for a new filter is made a little later: until then the frames keep to the old one."""
+    board = Board(tmp_path, monkeypatch, {("claude", "codex"), ("agy", "claude")})
+
+    async def steps(pilot):
+        for before, after in (("all", "agy"), ("agy", "codex"), ("codex", "all")):
+            board.app.filter = before
+            board.panel.refresh()
+            board.painted()
+            board.app.filter = after
+            board.now += 0.1
+            board.panel.step()
+            assert board.panel._frame()[1] == only(board.app.agents, before).made
+            board.app.filter = before
+            assert board.differs() == 0, (before, after)
+
+    drive(board, steps)
+
+
+def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch, {("claude", "codex")})
+
+    async def steps(pilot):
+        board.app.demo_call()
+        board.now += 0.1
+        board.panel.step()
+        assert board.differs() > 0
+        for y in range(board.panel._room[1]):
+            x = 0
+            for piece in board.panel.render_line(y):
+                assert piece.style.meta["offset"] == (x, y)
+                x += len(piece.text)
+
+    drive(board, steps)
+
+
+def test_a_row_with_styles_over_each_other_is_painted_once():
+    row = Text("Codex 8 requests → restart them", style="bold")
+    row.stylize("#112233", 0, 20)
+    row.stylize("#445566", 17, 31)
+    strip = _strip(row, 40)
+    assert strip.text == row.plain.ljust(40) and strip.cell_length == 40 == sum(p.cell_length for p in strip)
+    styles = {p.text.strip(): p.style for p in strip if p.text.strip()}
+    assert styles["Codex 8 requests"].color.name == "#112233" and styles["→ r"].color.name == "#445566"
+    assert all(style.bold for style in styles.values())
+    billed = SimpleNamespace(billed=[("#1 a", 8, 0.0)], active_slot="2")
+    stale = Stale("codex", NOW, (SimpleNamespace(role="codex"),))
+    for width in range(24, 80):
+        for line in attention({"codex": billed}, {"codex": stale}, width):
+            assert _strip(line, width).text == line.plain.ljust(width)
 
 
 def test_the_number_lights_up_with_a_new_call():
