@@ -238,9 +238,11 @@ Providers sit side by side as long as the cards keep a readable bar. When the ro
 | Section | Content |
 | --- | --- |
 | **Needs attention** | Shown first, only when something fires; one plain row per alert: whose account, what is happening, what to do. A row too long for the panel takes two lines, breaking before its action. Only what the cards cannot show: a spent window or a provider ahead of pace is already on its card. `SLOW DOWN` (between 23:00 and 06:00 the last 30 min read over 150 context tokens per token written), `BLACKOUT` (chained rotation still locks every account before the first 5h reset), `PRE-WARM` (the active account runs out within five hours and a standby's 5h clock has not started), `CACHE COLD` (a session that replied within the hour lost its prompt cache, so the next reply pays for the whole context). Wording follows `docs/maintenance.md` §6 |
-| **Oct 1–18 · usage at API prices** | Was the plan worth it? Per-request token usage that Claude Code (`~/.claude/projects/**/*.jsonl`), Codex (`~/.codex/sessions/**/*.jsonl`) and Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`) leave on disk, priced at public API rates per model, accumulated since the first of the month: `$7,996 / $200/mo 40.0×` per provider, the total with today's share and a month-end estimate, when the plans paid for themselves (`Plans paid off Dec 05 21:45 · +$2,869 since`), how the money split between new tokens (`━`) and cache reads (`╍`), and the top three models. Run `rota prices` to see which rates were used |
+| **Oct 1–18 · usage at API prices** | Was the plan worth it? Per-request token usage that Claude Code (`~/.claude/projects/**/*.jsonl`), Codex (`~/.codex/sessions/**/*.jsonl`) and Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`) leave on disk, priced at public API rates per model, accumulated since the first of the month: `$7,996 / $200/mo 40.0×` per provider, the total with today's share and a month-end estimate, when the plans paid for themselves (`Plans paid off Dec 05 21:45 · +$2,869 since`), how the money split between new tokens (`━`) and cache reads (`╍`), and, where there is no room for the table of models, the top three by price. Run `rota prices` to see which rates were used |
 | **Last 7 days · API $ per day** | one bar per day, new tokens (`━`) and cache reads (`╍`) as in the legend on the title row |
 | **Busiest hours** | 24-bucket histogram of the last seven days' API-equivalent cost by local hour (5h window growth when there is no token log), with `▲` at the current hour |
+
+| **25.2B tokens by model** | In the rows that the other sections leave: the month's models by tokens, up to eight, and the others in one row. `all` counts input, cache reads, cache writes and output, and most of it is usually cache reads (`╍`); `written` is output alone; `API $` is the price |
 
 When rows run short, sections drop from the bottom of that list; alerts stay and fall back to one line each.
 
@@ -277,7 +279,13 @@ names of the session files they hold. Linux and WSL only; elsewhere Pulse takes 
 arrowhead at the node that was called and carries its count, bright while such a call runs, double from 50 calls. A faint
 dotted lane means no calls that way. The top seat goes to whoever calls the others most.
 A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
-stand beside it by model: `↻ haiku-5-5 31`.
+stand beside it by model: `↻ haiku-5-5 31`. Lines without a call in the last 24 hours are fainter.
+
+On a wide panel the foot of the tree carries the total in large digits, with the calls of today and the best day of this week.
+The graph moves: a wave runs along a line from the caller to the one called while such a call runs, and along every line
+once every ten seconds. A new call lights up its line, shows `+1` there and lets the total climb. Only the rows that
+change are repainted; with the graph in sight that takes 2 to 3 % of one core, against 0.6 % at rest.
+`TEXTUAL_ANIMATIONS=none` turns the movement off, and so does hiding the graph with `g`.
 
 The count covers seven days, also the time when no board was open. Once a minute rota asks each CLI's own list which sessions
 a command or another session started: Codex's `state_<n>.sqlite`, Antigravity's `conversation_summaries.db`, and the first
@@ -450,6 +458,7 @@ deletes its entry and credential copies there; the CLIs' own logins are never pa
 | Variable | Effect |
 | --- | --- |
 | `ROTA_HOME` | Account store location |
+| `TEXTUAL_ANIMATIONS` | `none` stops the movement in the graph of calls (a setting of the UI library) |
 | `ROTA_GEMINI_DIR` | agy's profile directory (default `~/.gemini`) |
 | `ROTA_AGY` | agy executable, when it is not on `PATH` |
 | `ROTA_AGY_BACKEND` | Force agy's credential backend: `file`, `wincred`, `keychain` or `secret-service` |
