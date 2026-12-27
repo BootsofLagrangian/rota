@@ -37,8 +37,12 @@ SLACK_S = 60.0  # records of parallel work can stand this far out of order
 STAMP = re.compile(rb'"(?:timestamp|created_at)":\s*"(\d{4}-[^"]{10,40})"')
 ENTRY = re.compile(rb'"entrypoint":\s*"([^"]+)"')
 CWD = re.compile(rb'"cwd":\s*"([^"]+)"')
-CODE = re.compile(  # Codex runs commands from a script: tools.exec_command({cmd: "…"})
-    r"""\b(?:cmd|command)["']?\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""", re.S
+TEXT = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""
+COMMENT = re.compile(rf"({TEXT})|//[^\n]*|/\*.*?\*/", re.S)
+CODE = re.compile(  # Codex runs commands from a script: tools.exec_command({workdir: "…", cmd: "…"})
+    rf"""\bexec_command\s*\(\s*\{{(?:\s*["']?\w+["']?\s*:\s*(?:{TEXT}|[^,{{}}"'`]*),)*"""
+    rf"""\s*["']?cmd["']?\s*:\s*(?:String\.raw\s*)?({TEXT})""",
+    re.S,
 )
 ESCAPES = {"n": "\n", "t": "\t", "\n": ""}
 
@@ -66,9 +70,10 @@ def _dated(data: bytes) -> float | None:
 
 
 def _query(path: Path, sql: str, args: tuple) -> list[tuple]:
-    """Without a write-ahead log the file is at rest and is read as it is: opening it the usual way would create
-    one next to it. With one, SQLite needs its shared memory to see what is committed."""
-    how = "mode=ro" if os.path.exists(f"{path}-wal") else "mode=ro&immutable=1"
+    """A file without a journal is at rest and is read as it is: opening it the usual way could create files next to
+    it. With one, SQLite needs its usual locks to see what is committed; the data itself is only read."""
+    active = any(os.path.exists(f"{path}{end}") for end in ("-wal", "-journal"))
+    how = "mode=ro" if active else "mode=ro&immutable=1"
     with closing(sqlite3.connect(f"file:{quote(str(path))}?{how}", uri=True, timeout=1)) as db:
         return db.execute(sql, args).fetchall()
 
@@ -90,16 +95,20 @@ def _codex(root: Path, since: float) -> list[Started]:
 
 def _claude(root: Path, since: float, known: dict[str, Started | int | None]) -> list[Started]:
     out = []
-    for folder in [e.path for e in os.scandir(root) if e.is_dir()]:
-        for e in os.scandir(folder):
-            if not e.name.endswith(".jsonl") or (stat := e.stat()).st_mtime < since:
+    for path in root.glob("*/*.jsonl"):
+        try:
+            stat, name = path.stat(), str(path)
+            if stat.st_mtime < since:
                 continue
-            found = known.get(e.path, 0)
-            if isinstance(found, int):  # not known yet: the size at which the last look found nothing
-                if stat.st_size > found:
-                    found = known[e.path] = _claude_start(e.path, stat.st_size)
-            if isinstance(found, Started) and found.at >= since:
-                out.append(found)
+            found = known.get(name, 0)
+            if (
+                isinstance(found, int) and stat.st_size > found
+            ):  # so far the first `found` bytes did not say it
+                found = known[name] = _claude_start(name, stat.st_size)
+        except OSError:  # gone in the meantime
+            continue
+        if isinstance(found, Started) and found.at >= since:
+            out.append(found)
     return out
 
 
@@ -186,7 +195,8 @@ def _commands(provider: str, record: dict) -> list[str]:
     else:
         call = record.get("payload") or {}
         if call.get("type") == "custom_tool_call" and call.get("name") == "exec":
-            return [_unquote(m[1]) for m in CODE.finditer(call.get("input") or "")]
+            script = COMMENT.sub(lambda m: m[1] or "", call.get("input") or "")
+            return [_unquote(m[1]) for m in CODE.finditer(script)]
         if call.get("type") != "function_call" or call.get("name") not in {
             "exec_command",
             "shell",
@@ -238,15 +248,17 @@ def _around(f, first: float, last: float):
 
 class Callers:
     """Finds who started a session. A command accounts for as many sessions as it starts, so sessions have to be
-    asked for in order of time, and one object is kept for the life of the board."""
+    asked for in order of time. `used` are the commands that sessions of an earlier run were found to come from."""
 
-    def __init__(self):
-        self._used: Counter = Counter()  # (transcript, position) → sessions it already accounts for
+    def __init__(self, used=()):
+        self._used: Counter = Counter(used)
 
-    def find(self, session: Started, at_work: list[tuple[str, str]]) -> tuple[str, list[str]] | None:
-        """(provider, transcripts) with such a command at that time, the nearest first, out of `at_work`: the
-        (provider, transcript) pairs that used tokens then. None when no record has it, or records of two CLIs do."""
-        found: list[tuple[float, str, str, int]] = []
+    def find(self, session: Started, at_work: list[tuple[str, str]], family) -> tuple[str, str, str] | None:
+        """(provider, transcript, command) of the agent that started it, out of `at_work`: the (provider, transcript)
+        pairs that used tokens then. The command is only a mark for `used`. None when no record has such a command,
+        or when the sessions that gave one ran on models of more than one `family(provider, transcript)`: which of
+        them it was would decide the line."""
+        found: list[tuple[float, str, str, str]] = []
         for provider, source in at_work:
             if provider in BEFORE_S and session.session not in source:
                 try:
@@ -259,14 +271,13 @@ class Callers:
                     KeyError,
                 ):  # gone, or of another shape
                     continue
-        if len({provider for _, provider, *_ in found}) != 1:
+        if len({(provider, family(provider, source)) for _, provider, source, _ in found}) != 1:
             return None
-        found.sort()
-        _, provider, source, position = found[0]
-        self._used[source, position] += 1
-        return provider, list(dict.fromkeys(source for _, _, source, _ in found))
+        _, provider, source, command = min(found)
+        self._used[command] += 1
+        return provider, source, command
 
-    def _in(self, provider: str, source: str, session: Started) -> list[tuple[float, str, str, int]]:
+    def _in(self, provider: str, source: str, session: Started) -> list[tuple[float, str, str, str]]:
         path, first, last = (
             _record_file(provider, source),
             session.at - BEFORE_S[provider],
@@ -287,6 +298,7 @@ class Callers:
                 at = _epoch(record.get("timestamp") or record.get("created_at"))
                 if at is None or not first <= at <= last:
                     continue
-                if sum(launches(t, session.provider) for t in texts) > self._used[source, position]:
-                    out.append((abs(session.at - at), provider, source, position))
+                command = f"{session.provider}@{position}:{source}"
+                if sum(launches(t, session.provider) for t in texts) > self._used[command]:
+                    out.append((abs(session.at - at), provider, source, command))
         return out

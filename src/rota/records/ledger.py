@@ -681,12 +681,12 @@ class Ledger:
             ).fetchall()
 
     def first_use(self, provider: str) -> dict[str, float]:
-        """Transcript → start of the first hour in which it used tokens."""
+        """Transcript → end of the first hour in which it used tokens: it began before that."""
         with self.history.connect() as db:
             rows = db.execute(
                 "SELECT source, min(hour) FROM token_usage WHERE provider = ? GROUP BY source", (provider,)
             )
-            return {source: hour * 3600.0 for source, hour in rows}
+            return {source: (hour + 1) * 3600.0 for source, hour in rows}
 
     def spend_since(self, since: float) -> list[tuple[str, str, float]]:
         """(provider, transcript, USD at API prices) of the requests newer than `since`.

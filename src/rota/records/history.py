@@ -45,7 +45,7 @@ class History:
                     key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT, callee_session TEXT);
                 CREATE TABLE IF NOT EXISTS started (
                     callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT,
-                    own INTEGER);
+                    own INTEGER, command TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -152,13 +152,17 @@ class History:
 
     def note_started(self, rows) -> None:
         """Remember sessions that a command or another session started: (session, time, caller or "" when it is
-        not known, callee, caller's session, whether it is a subagent)."""
+        not known, callee, caller's session, whether it is a subagent, mark of the command that started it)."""
         with self.connect() as db:
-            db.executemany("INSERT OR IGNORE INTO started VALUES (?, ?, ?, ?, ?, ?)", rows)
+            db.executemany("INSERT OR IGNORE INTO started VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
 
     def started_sessions(self) -> set[str]:
         with self.connect() as db:
             return {session for (session,) in db.execute("SELECT callee_session FROM started")}
+
+    def used_commands(self) -> list[str]:
+        with self.connect() as db:
+            return [command for (command,) in db.execute("SELECT command FROM started WHERE command != ''")]
 
     def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
         """(caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
@@ -180,18 +184,18 @@ class History:
         for at, caller, callee, caller_session, session, own in started:
             if not own and session in seen:
                 continue
-            same = (
-                None
-                if own
-                else next(
+            same = None
+            if not own:
+                same = next(
                     (
                         i
                         for i in nameless
-                        if calls[i][2] == callee and -1 <= at - calls[i][0] <= SESSION_LAG_S
+                        if calls[i][2] == callee
+                        and -1 <= at - calls[i][0] <= SESSION_LAG_S
+                        and caller in ("", calls[i][1])
                     ),
                     None,
                 )
-            )
             if same is None:
                 out.append((caller, callee, caller_session, session))
             else:

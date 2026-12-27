@@ -48,7 +48,7 @@ class Monitor:
         self.mutex = threading.RLock()
         self._models = (0.0, None)  # (read at, which model each session ran on)
         self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
-        self._callers = Callers()
+        self._callers = Callers(self.history.used_commands())
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -230,18 +230,19 @@ class Monitor:
         week = now - running.CALLS_WINDOW_S
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
+            counted = self.ledger.read_at  # before the models: they may be newer than that, never older
             models = running.Models(self.ledger.models_since(week))
             try:
-                self._note_started(week, models)
+                self._note_started(week, counted, models)
             except Exception:  # an extra: the calls seen as processes stay on the board without it
                 pass
             self._models = (now, models)
         return running.build(found, spend, self.history.calls_since(week), models)
 
-    def _note_started(self, since: float, models) -> None:
+    def _note_started(self, since: float, read_at: float, models) -> None:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
         another session. A session waits until the token counts are past its start, because they say who was at
-        work then."""
+        work then. `models` are from the counts read at `read_at` or later."""
         from ..domain.running import session_of
         from ..system import sessions
 
@@ -252,27 +253,29 @@ class Monitor:
         new = [
             s
             for s in sessions.started(self.ledger.roots, since, self._transcripts)
-            if s.session not in known
-            and not s.place.startswith(own_runs)
-            and s.at + CALLER_WAIT_S <= self.ledger.read_at
+            if s.session not in known and not s.place.startswith(own_runs)
         ]
-        first_use = {}
+        first_use = {}  # Antigravity only says when a subagent last did something
         if any(s.provider == "agy" for s in new):
             first_use = {session_of("agy", p)[0]: at for p, at in self.ledger.first_use("agy").items()}
+
+        def family(provider: str, source: str) -> str:
+            return models.of(provider, session_of(provider, source)[0])[0]
+
         rows = []
         for s in new:
-            at = min(s.at, first_use.get(s.session, s.at))
-            if s.own:
-                caller, session = s.provider, s.parent
+            if s.session in first_use:
+                rows.append((s.session, min(s.at, first_use[s.session]), "agy", "agy", s.parent, True, ""))
+            elif s.at + CALLER_WAIT_S > read_at:
+                continue
+            elif s.own:
+                rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
             else:
-                caller, sources = self._callers.find(
-                    s, self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
-                ) or ("", [""])
-                at_it = [session_of(caller, source)[0] for source in sources]
-                session = at_it[0]
-                if len({models.of(caller, x)[0] for x in at_it}) > 1:  # which of them it was decides the line
-                    caller, session = "", ""
-            rows.append((s.session, at, caller, s.provider, session, s.own))
+                at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
+                caller, source, command = self._callers.find(s, at_work, family) or ("", "", "")
+                rows.append(
+                    (s.session, s.at, caller, s.provider, session_of(caller, source)[0], False, command)
+                )
         if rows:
             self.history.note_started(rows)
 
