@@ -501,7 +501,7 @@ class Ledger:
                     (str(path),),
                 ).fetchone()
             try:
-                size = max(size, path.stat().st_size)  # it is read anew
+                size = path.stat().st_size  # it is read anew, and can have become shorter too
             except OSError:
                 return 0
         truncated = bool(row and row[1] > size)

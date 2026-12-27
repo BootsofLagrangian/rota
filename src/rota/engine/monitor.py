@@ -279,7 +279,7 @@ class Monitor:
         found = sessions.started(self.ledger.roots, since, self._transcripts)
         return [s for s in found if not s.place.startswith(own_runs)]
 
-    def _note_started(self, started, read_at: float, models, version: int) -> bool:
+    def _note_started(self, started, read_at: float, models, version) -> bool:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
         another session. The caller of a command is looked for once the token counts are past its start, because
         they say who was at work then. `models` are from the counts read at `read_at` or later. False when another

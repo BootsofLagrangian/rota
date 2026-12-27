@@ -605,7 +605,7 @@ def devices(history, args, console) -> int:
         elif device.who == machine()[0]:
             why = " is this machine"
         else:
-            why = history.register_device(args.name, device.who, *saved(device.said), before)
+            why = history.register_device(args.name, device.who, saved(device.said), before)
             why = why and f" {why}"
         if why:
             console.print(f"{args.name}{why}. Not added.")

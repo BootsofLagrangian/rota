@@ -26,11 +26,12 @@ FAMILIES = {"claude", "codex", "agy"}
 ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
 LIST_MAX = 2_000  # of anything else
 _ODD = re.compile(r"[^\w .,+@/()\[\]:~-]")
-# A public name: a family, then versions and variants. A dot stands before a digit, or it is an address.
+# A public name: a family, then versions and variants. One dot between digits is a version, more
+# of them are an address.
 _FAMILY = r"(?:claude|gpt|chatgpt|codex|codeium|o[1-9]|gemini|gemma|llama|mistral|mixtral|deepseek|qwen|grok|glm|kimi|nova)"
 _VENDORS = r"(?:anthropic|openai|google|meta|mistral|mistralai|amazon|deepseek|qwen|x-ai|moonshotai)"
 _MODEL = re.compile(
-    rf"(?:(?:[a-z]{{2,6}}\.)?{_VENDORS}\.)?{_FAMILY}(?:[a-z0-9]|[-_@]|\.(?=\d))*(?:-v\d{{1,2}}:\d{{1,2}})?",
+    rf"(?:(?:[a-z]{{2,6}}\.)?{_VENDORS}\.)?{_FAMILY}(?:[a-z0-9]|[-_]|\.(?=\d))*(?:-v\d{{1,2}}:\d{{1,2}}|@\d{{8}}|@latest|@default)?",
     re.I | re.ASCII,
 )
 
@@ -42,7 +43,7 @@ def model(name: str) -> str:
         name = name.split(":")[1]
     elif name.startswith("arn:") or re.fullmatch(rf"{_VENDORS}/[^/]+", name):
         name = name.rsplit("/", 1)[-1]
-    if not name or len(name) <= 64 and _MODEL.fullmatch(name) and not re.search(r"\d{10}", name):
+    if not name or len(name) <= 64 and _MODEL.fullmatch(name) and not re.search(r"\d{10}|\d\.\d+\.\d", name):
         return name
     return "other"
 

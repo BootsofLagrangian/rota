@@ -168,10 +168,10 @@ class History:
             )
         self._noted_calls.update((c[0], *c[2:]) for c in new)
 
-    def note_started(self, rows, version: int | None = None) -> bool:
+    def note_started(self, rows, version: tuple[int, int] | None = None) -> bool:
         """Remember sessions that a command or another session started: (session, time, caller or "" when it is
         not known, callee, caller's session, whether it is a subagent, mark of the command that started it). False,
-        and nothing is stored, when another process has written since `version`: it may have used a command."""
+        and nothing is stored, when anybody has written since `version`: it may have used a command."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if version is not None and self._version(db) != version:
@@ -314,11 +314,12 @@ class History:
 
     # ── what another process may have done meanwhile ──
     @staticmethod
-    def _version(db) -> int:
-        return db.execute("PRAGMA data_version").fetchone()[0]
+    def _version(db) -> tuple[int, int]:
+        """Of the writes of other processes, and of those of this one, which has several threads."""
+        return db.execute("PRAGMA data_version").fetchone()[0], db.total_changes
 
-    def changes(self) -> int:
-        """Another number after another process has written."""
+    def changes(self) -> tuple[int, int]:
+        """Something else after anybody has written."""
         with self.connect() as db:
             return self._version(db)
 
@@ -328,9 +329,9 @@ class History:
             db.execute("INSERT OR IGNORE INTO prefs VALUES ('history', ?)", (new_id(),))
             return db.execute("SELECT value FROM prefs WHERE key = 'history'").fetchone()[0]
 
-    def stamp(self, version: int | None) -> int | None:
+    def stamp(self, version: tuple[int, int] | None) -> int | None:
         """The place of a snapshot in the order of all snapshots of this history. No clock is asked, since those are
-        set back. None when another process has written since `version`, so that what was read since then is not
+        set back. None when anybody has written since `version`, so that what was read since then is not
         the state that would get this number."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -349,7 +350,7 @@ class History:
         return {name: (added, who) for name, added, who in rows}
 
     def register_device(
-        self, name: str, who: str, at: int, counts: str, tokens: str, before: str = ""
+        self, name: str, who: str, parts: dict[str, tuple[int, str]], before: str = ""
     ) -> str:
         """Register the machine `who` under this name together with its first answer, or say why not. All in one
         transaction: two commands at the same time cannot register one machine twice. `before` is the registration
@@ -367,26 +368,26 @@ class History:
             if row is None or row[1] != who:
                 db.execute(
                     "INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (name, new_id(), who, at, counts, at, tokens),
+                    (name, new_id(), who, *parts["counts"], *parts["tokens"]),
                 )
             else:
-                self._remember_device(db, name, row[0], at, counts, tokens)
+                self._remember_device(db, name, row[0], parts)
         return ""
 
     @staticmethod
-    def _remember_device(db, name: str, added: str, at: int, counts: str, tokens: str | None) -> None:
-        for part, data in (("counts", counts), ("tokens", tokens)):
-            if data is not None:
-                db.execute(
-                    f"UPDATE devices SET {part}_at = ?, {part} = ? WHERE name = ? AND added = ? AND {part}_at < ?",
-                    (at, data, name, added, at),
-                )
+    def _remember_device(db, name: str, added: str, parts: dict[str, tuple[int, str]]) -> None:
+        for part, (at, data) in parts.items():
+            assert part in {"counts", "tokens"}
+            db.execute(
+                f"UPDATE devices SET {part}_at = ?, {part} = ? WHERE name = ? AND added = ? AND {part}_at < ?",
+                (at, data, name, added, at),
+            )
 
-    def remember_device(self, name: str, added: str, at: int, counts: str, tokens: str | None = None) -> None:
-        """What it said last, `at` its place among the snapshots of that machine. Not when the device was removed or
-        replaced meanwhile, nor over what is later: another board may have got that."""
+    def remember_device(self, name: str, added: str, parts: dict[str, tuple[int, str]]) -> None:
+        """What it said last: "counts" and "tokens", each with its place among the snapshots of that machine. Not when
+        the device was removed or replaced meanwhile, nor over what is later: another board may have got that."""
         with self.connect() as db:
-            self._remember_device(db, name, added, at, counts, tokens)
+            self._remember_device(db, name, added, parts)
 
     def remove_device(self, name: str) -> bool:
         with self.connect() as db:

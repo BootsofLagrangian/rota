@@ -304,9 +304,10 @@ when the sessions that did ran on models of different families; the lower border
 
 ## Other devices
 
-`rota devices add NAME` adds the calls and tokens of another machine to **Running now** and **Pulse**; NAME is what `ssh NAME`
-takes, without a password prompt, and that machine needs the same rota. `rota devices` lists them, `rota devices remove NAME`
-ends it; an open board follows within ten seconds. The cards stay as they are: an account's limits already count every machine.
+`rota devices add NAME` adds the calls and tokens of another machine to **Running now** and **Pulse**; NAME is what `ssh
+NAME` takes, without a password prompt. That machine runs Linux, WSL or macOS and needs the same rota. `rota devices` lists
+them, `rota devices remove NAME` ends it; an open board follows within ten seconds. The cards stay as they are: an account's
+limits already count every machine.
 
 ```
 here     723 calls  ● Claude 2 $9.5  ● Codex 1              ○ idle  Antigravity 8 · Codex 9

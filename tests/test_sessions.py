@@ -406,6 +406,22 @@ def test_a_second_look_for_a_caller_knows_the_models_of_that_moment(disk, board,
     assert board.look(NOW) == [("", "codex", "", called)] and len(done) == 1
 
 
+def test_another_thread_of_the_same_board_counts_as_another_writer(disk, board, monkeypatch):
+    at, command = NOW - 2 * HOUR, "codex exec 'a'"
+    one, two = (disk.claude(name, NOW - DAY, "cli", [(at, command)]) for name in ("s1", "s2"))
+    called = disk.codex("a", at + 2)
+    board.used("claude", one, at, "claude-opus-5-6")
+    used, done = board.history.used_commands, []
+
+    def late():  # Pulse reads the transcripts, on the same connection
+        if not done:
+            done.append(board.used("claude", two, at, "gemini-4-carbon"))
+        return used()
+
+    monkeypatch.setattr(board.history, "used_commands", late)
+    assert board.look(NOW) == [("", "codex", "", called)] and len(done) == 1
+
+
 def test_a_caller_counts_by_the_family_it_ran_on(disk, board):
     """Antigravity runs Claude and Gemini models. Where sessions of both gave a command, no line is drawn."""
     for name, model in (

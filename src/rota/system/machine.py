@@ -16,30 +16,32 @@ def new_id() -> str:
     return secrets.token_hex(8)
 
 
-def _read(file: Path) -> list[str]:
+def _read(file: Path) -> tuple[str, str, int]:
+    """(id, history in use, its number); an empty id when there is no such file, or none that can be read."""
     try:
-        lines = file.read_text(encoding="utf-8", errors="replace").split()
-    except OSError:
-        return []
-    return lines if lines and all(ID.fullmatch(line) for line in lines) else []
+        name, history, number = file.read_text(encoding="utf-8", errors="replace").split()
+        if ID.fullmatch(name) and ID.fullmatch(history):
+            return name, history, int(number)
+    except (OSError, ValueError):
+        pass
+    return "", "", 0
 
 
 def machine(history: str = "") -> tuple[str, int]:
-    """(id of this machine, number of this history among those it had). The id is random, and the same for every rota
-    of this user here, whichever data directory it uses: two of them read the same transcripts. A history that was
-    thrown away has a lower number than the one that follows it. The file stands beside the state directory, which
-    may still have to be moved to its name."""
+    """(id of this machine, number of the history in use). The id is random, and the same for every rota of this user
+    here, whichever data directory it uses: two of them read the same transcripts. The number grows whenever
+    another history comes into use, be it a new one or one that was put back. The file stands beside the state
+    directory, which may still have to be moved to its name."""
     file = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rota-machine"
-    known = _read(file)
-    if not known or (history and history not in known[1:]):
+    name, known, number = _read(file)
+    if not name or (history and history != known):
         file.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(f"{file}.lock", timeout=60):
-            known = _read(file) or [
-                new_id()
-            ]  # one that cannot be read is replaced: devices have to be added again
-            if history and history not in known[1:]:
-                known.append(history)
-            draft = file.with_name(f"{file.name}.new")
-            draft.write_text("\n".join(known) + "\n", encoding="utf-8")
-            os.replace(draft, file)
-    return known[0], known.index(history, 1) if history else 0
+            name, known, number = _read(file)
+            if not name or (history and history != known):
+                name = name or new_id()  # one that cannot be read is replaced: devices have to be added again
+                known, number = history or known or new_id(), number + 1
+                draft = file.with_name(f"{file.name}.new")
+                draft.write_text(f"{name}\n{known}\n{number}\n", encoding="utf-8")
+                os.replace(draft, file)
+    return name, number

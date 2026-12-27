@@ -459,7 +459,7 @@ def told(codex=100, tokens=(ROW,), number=1, who=M1, generation=1):
 
 def register(history, name, codex=5, who=M1, number=0, before=""):
     said = Said(counts(codex=codex), (tuple(ROW),), at=NOW, place=number)
-    return history.register_device(name, who, *saved(said), before)
+    return history.register_device(name, who, saved(said), before)
 
 
 def remembered(history, name="dev"):
@@ -699,15 +699,16 @@ def test_the_order_of_snapshots_is_theirs_and_not_that_of_a_clock(tmp_path):
 def test_a_machine_keeps_its_name_and_counts_its_histories(tmp_path, monkeypatch):
     first, second = new_id(), new_id()
     name, one = machine(first)
-    assert (
-        machine(second) == (name, 2) and machine(first) == (name, one) == (name, 1) and machine() == (name, 0)
-    )
-    assert feed.ID.fullmatch(name) if hasattr(feed, "ID") else len(name) == 16
+    assert machine(first) == machine() == (name, one) and len(name) == 16
+    assert machine(second) == (name, one + 1) and machine(first) == (
+        name,
+        one + 2,
+    )  # put back: later than both
     file = tmp_path / "state" / "rota-machine"
     for broken in ("", "nonsense", f"{name} /home/somebody"):
         file.write_text(broken)
         mended = machine(first)
-        assert mended == machine(first) and len(mended[0]) == 16 and mended[1] == 1 and mended[0] != name
+        assert mended == machine(first) == machine() and len(mended[0]) == 16 and mended[0] != name
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "elsewhere"))
     found, start = [], threading.Barrier(6)
     both = [threading.Thread(target=lambda: (start.wait(), found.append(machine(first)))) for _ in range(6)]
@@ -735,6 +736,71 @@ def test_counts_that_a_busy_history_did_not_take_are_saved_later(board, monkeypa
     until(lambda: not devices._unsaved)
     kept = remembered(devices.history)
     assert kept.running.made == 108 and kept.tokens == (tuple(ROW),)
+
+
+def test_what_is_saved_later_keeps_its_place(tmp_path, monkeypatch):
+    histories = [History(tmp_path), History(tmp_path)]
+    register(histories[0], "dev")
+    slow, fast = (Devices(history) for history in histories)
+    device, other = (Device("dev", *histories[0].devices()["dev"]) for _ in range(2))
+
+    def tokens(n):
+        return [[*ROW[:3], n, *ROW[4:]]]
+
+    remember = History.remember_device
+    monkeypatch.setattr(
+        History, "remember_device", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("locked"))
+    )
+    device.take(told(24, tokens(31), 3)[1].encode(), NOW)
+    slow._remember(device, True)
+    monkeypatch.setattr(History, "remember_device", remember)
+    other.take(told(34, tokens(41), 4)[1].encode(), NOW)
+    fast._remember(other, True)
+    device.take(says(counts(codex=35), 5).encode(), NOW)  # calls alone, with the tokens of before
+    slow._remember(device, False)
+    kept = remembered(histories[0])
+    assert (kept.running.made, kept.tokens[0][3]) == (42, 41) and not slow._unsaved
+
+
+def test_the_end_of_a_board_saves_what_is_left(tmp_path, monkeypatch):
+    history = History(tmp_path)
+    register(history, "dev")
+    devices = Devices(history)
+    device = Device("dev", *history.devices()["dev"])
+    device.take(told(25)[1].encode(), NOW)
+    remember, waits = History.remember_device, threading.Event()
+    monkeypatch.setattr(
+        History, "remember_device", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("locked"))
+    )
+    devices._remember(device, True)
+    monkeypatch.setattr(History, "remember_device", remember)
+    devices.stop()
+    assert remembered(history).running.made == 32 and not devices._unsaved
+    monkeypatch.setattr(
+        History, "remember_device", lambda *a: waits.wait(20)
+    )  # still busy: no reason to wait
+    devices._unsaved["dev", "x"], began = {}, time.time()
+    devices.stop()
+    assert time.time() - began < 3
+    waits.set()
+
+
+def test_a_history_that_was_put_back_goes_on(rota):
+    first, second = new_id(), new_id()
+    rota.says["dev"] = told(10, number=50, generation=machine(first)[1]), ""
+    assert rota("add", "dev")[0] == 0
+    for history, number, made in ((second, 1, 2), (first, 51, 13), (first, 52, 14)):
+        rota.says["dev"] = told(made + 3, number=number, generation=machine(history)[1]), ""
+        assert rota("add", "dev")[0] == 0
+        assert remembered(rota.history).running.made == made + 10
+
+
+def test_reading_leaves_no_thread_behind(board):
+    before = set(threading.enumerate())
+    devices = board(lambda name: speaker(told()), "dev")
+    until(lambda: devices.known["dev"].heard)
+    devices.stop()
+    until(lambda: not {t for t in set(threading.enumerate()) - before if t.is_alive()}, 5)
 
 
 def test_one_machine_is_registered_once(tmp_path):
@@ -894,7 +960,8 @@ def test_the_feed_speaks_at_once_then_only_of_changes_and_ends(tmp_path, monkeyp
         (45.0, "running"),  # nothing new for 30 seconds
         (60.0, "running", "tokens"),
     ]
-    assert [line["at"] for _, line in said] == [[1, 1], [1, 2], [1, 3], [1, 4]]
+    generation = machine()[1]
+    assert [line["at"] for _, line in said] == [[generation, n] for n in (1, 2, 3, 4)]
     assert all(line["v"] == feed.VERSION and line["who"] == machine()[0] for _, line in said)
     assert not any(line["running"]["fresh"] for _, line in said)  # it was there before the first counts
     assert tidied == [NOW]  # once an hour
@@ -1018,6 +1085,10 @@ def test_a_feed_forgets_old_calls_like_a_board_does(tmp_path):
         ("http://10.0.0.2:8000/v1", "other"),
         ("192.0.2.42:8080", "other"),
         ("llm.example.test:4242", "other"),
+        ("gpt@192.0.2.42", "other"),
+        ("gpt-192.0.2.42", "other"),
+        ("claude@localhost", "other"),
+        ("claude-opus-4@default", "claude-opus-4@default"),
         ("gpt.example.test:4242", "other"),
         ("gpt:4242", "other"),
         (f"model-{'42' * 6}", "other"),
@@ -1223,6 +1294,17 @@ def test_a_reader_that_was_overtaken_knows_the_size_of_what_it_read(tmp_path, mo
     path.write_text(requests(1, 2))  # cut off, as after going back in a session
     late.scan(now)
     assert late.rows_since(0)[0][3] == 200
+
+    def cut_off():  # the other one has read all three, and then one of them is taken back
+        fast.scan(now)
+        path.write_text(requests(7, 8))
+
+    path.unlink()
+    path = path.with_name("s2.jsonl")
+    path.write_text(requests(7, 8, 9))
+    overtaken(monkeypatch, late, cut_off)
+    late.scan(now)
+    assert late.rows_since(0)[0][3] == 200 + 200
 
 
 def test_a_scan_that_never_gets_its_turn_is_not_complete(tmp_path, monkeypatch):
