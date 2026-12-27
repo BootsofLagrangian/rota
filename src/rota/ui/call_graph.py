@@ -18,7 +18,7 @@ from .text import fit, provider_color, short_model
 from .theme import CAP, FG, MUTED, OK, PANEL
 
 MIN_WIDTH, MIN_HEIGHT = 46, 5
-MAX_ROWS = 11
+MAX_ROWS = 16
 TWO_LANES = 7  # rows from which the two lower nodes get a lane per direction
 BUSY = 50  # calls from which a line is drawn double
 BETWEEN = 18  # cells that stay free between the two lower nodes
@@ -79,6 +79,7 @@ class _Canvas:
         ] = {}  # line → where its count stands: column, row, width
         self.recent: frozenset[Pair] = frozenset()
         self._still: list[Text] | None = None
+        self._rooms: dict[tuple[int, int, bool], tuple[int, int] | None] = {}
 
     def dot(self, x: float, y: float, style: str) -> None:
         x, y = round(x), round(y)
@@ -95,6 +96,25 @@ class _Canvas:
         """Say that this dot belongs to the line of `pair`, `place` dots away from the caller."""
         if 0 <= x < 2 * self.width and 0 <= y < 4 * self.height:
             self.place[x // 2, y // 4] = (pair, place, color)
+
+    def room(self, width: int, height: int, left: bool) -> tuple[int, int] | None:
+        """Where a text of this size stands free between the lines, in the left or the right half: as near the
+        middle of that half as they allow."""
+        key = (width, height, left)
+        if key not in self._rooms:
+            taken, half = {*self.text, *self.dots}, self.width // 2
+            aim = ((0.27 if left else 0.73) * self.width - width / 2, 0.42 * self.height - height / 2)
+            first, last = (1, half - width - 1) if left else (half + 2, self.width - width - 1)
+            spots = [
+                (x, y)
+                for y in range(1, self.height - height + 1)
+                for x in range(first, last + 1)
+                if not any((x + i, y + j) in taken for j in range(height) for i in range(-1, width + 1))
+            ]
+            self._rooms[key] = min(
+                spots, key=lambda p: (p[0] - aim[0]) ** 2 + 4 * (p[1] - aim[1]) ** 2, default=None
+            )
+        return self._rooms[key]
 
     def lines(self, motion: Motion | None = None) -> list[Text]:
         if self._still is None:
@@ -314,6 +334,12 @@ def graph_lines(
     recent = frozenset((a, b) for a, b, _ in calls) if recent is None else recent
     drawn = _draw(tuple(calls), tuple(own), frozenset(live), width, height, recent, title)
     return [drawn] if isinstance(drawn, Text) else drawn.lines(motion)
+
+
+def graph_room(calls, own, live, width: int, height: int, recent, title: str, size, left: bool):
+    """The place for a text of `size` (cells, rows) inside the same graph, or None."""
+    drawn = _draw(tuple(calls), tuple(own), frozenset(live), width, height, recent, title)
+    return None if isinstance(drawn, Text) else drawn.room(*size, left)
 
 
 @lru_cache(maxsize=8)

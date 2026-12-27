@@ -28,9 +28,9 @@ from rota.system import agents, procs
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
-from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines
+from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines, graph_room
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import RunningPanel, _strip, attention, only, score_lines
+from rota.ui.running_view import RunningPanel, _strip, attention, day_lines, only, score_lines
 from rota.ui.text import provider_color
 from rota.ui.theme import CAP, FG, OK, WARN
 
@@ -143,11 +143,11 @@ async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_pat
         assert (
             text.startswith("Codex 7 requests from old sessions billed to #2") and "example.test" not in text
         )
-        assert "Claude  web" in text and "└─▶ 3 subagents" not in text and "● 3 subagents" in text
+        assert "● Claude 2 $4.9" in text and "● Antigravity 1 $0.3" in text
         await pilot.click("#filter-agy")
         await settle(app, pilot)
         text = app.query_one("#running").render().plain
-        assert "Antigravity  notes" in text and "web" not in text and "Codex" not in text
+        assert "● Antigravity 1 $0.3" in text and "● Claude 2" not in text and "Codex" not in text
 
 
 async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monkeypatch):
@@ -166,7 +166,7 @@ async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monke
         await pilot.press("g")
         await settle(app, pilot)
         text = panel.render().plain
-        assert "Calls" not in text and "Claude  web" in text and "tree only" in app.message
+        assert "Calls" not in text and "Claude  web" in text and app.message == "Running now: tree"
         await pilot.press("g")
         await settle(app, pilot)
         assert not panel.display and pulse.display and pulse.size.width > half + 40  # Pulse takes the row
@@ -273,7 +273,14 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     assert dict(run.idle) == {"agy": 1, "codex": 1, "claude": 1}
     assert (run.working, run.total) == (2, 6)
 
-    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    summary = [line.plain.split() for line in running_lines(run, 60, 20)[:2]]
+    assert summary[0] == ["●", "Claude", "2", "$2.8", "○", "Codex", "2", "$1.1"]
+    assert summary[1] == "○ idle Antigravity 1 · Claude 1 · Codex 2".split() or set(summary[1]) >= {
+        "idle",
+        "Codex",
+    }
+    tree = replace(run, calls=(), own=())
+    text = [line.plain.rstrip() for line in running_lines(tree, 60, 20)]
     assert text[0].startswith("● Claude  dir1") and text[0].endswith("$2.0")
     assert text[1].startswith("├─▶ ○ Codex  dir2  2 threads") and text[2] == "│   └─▶ ● Claude  dir3"
     assert text[3].startswith("└─▶ ● 2 subagents")
@@ -303,10 +310,11 @@ def test_running_lines_fit_any_panel():
         for height in range(1, 32):
             lines = running_lines(run, width, height)
             assert len(lines) <= height and all(line.cell_len <= width for line in lines), (width, height)
-    text = [line.plain for line in running_lines(run, 66, 11)]
-    assert "more" in text[4] and text[5].startswith("○ idle") and text[6].startswith("78 calls · 7 days")
-    wide = running_lines(run, 114, 13)
-    assert wide[0].plain.startswith("● Claude") and "│ Calls · 7 days" in wide[0].plain
+    text = [line.plain for line in running_lines(run, 66, 10)]
+    assert text[0].split() == ["●", "Claude", "6", "$93", "○", "idle", "Codex", "3"] and text[1].strip() == ""
+    assert text[2].startswith("78 calls · 7 days") and len(text) == 10
+    tree = [line.plain for line in running_lines(replace(run, calls=(), own=()), 66, 6)]
+    assert "more" in tree[4] and tree[5].startswith("○ idle")
     assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
 
 
@@ -756,22 +764,49 @@ def test_a_new_call_is_written_on_its_line_and_then_the_count():
     assert {line.cell_len for line in low} == {60}
 
 
-def test_the_score_says_the_week_today_and_the_best_day():
+def test_the_score_stands_between_the_lines_or_in_the_title():
     day = datetime(2027, 1, 12, 9).timestamp()
-    running = Running(calls=(("claude", "codex", 700),), own=(("agy", "a", 15),), tally=Tally(15, 522, day))
-    text = [line.plain for line in score_lines(running, 60)]
-    assert "calls in 7 days" in text[0] and "+15 today" in text[1] and "best day 522 · 01/12" in text[2]
-    assert [line.plain[:11] for line in score_lines(running, 60)] == [
-        "╺━┓ ╺┓  ┏━╸",
-        "  ┃  ┃  ┗━┓",
-        "  ╹ ╺┻╸ ╺━┛",
+    calls = (("agy", "codex", 400), ("agy", "claude", 300))
+    running = Running(calls=calls, own=(("agy", "a", 15),), tally=Tally(15, 522, day))
+    assert [line.plain for line in score_lines(running)] == [
+        "╺━┓ ╺┓  ┏━╸    ",
+        "  ┃  ┃  ┗━┓    ",
+        "  ╹ ╺┻╸ ╺━┛    ",
+        "calls in 7 days",
     ]
+    assert [line.plain.strip() for line in day_lines(running)] == ["+15 today", "best day 522 · 01/12"]
     record = replace(running, tally=Tally(523, 522, day))
-    assert "BEST DAY THIS WEEK" in score_lines(record, 60)[2].plain
-    assert score_lines(running, 20) == []
-    wide = running_lines(running, 140, 11)
-    assert "calls in 7 days" in "\n".join(line.plain for line in wide) and len(wide) == 11
-    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 3))
+    assert day_lines(record)[1].plain == "BEST DAY THIS WEEK" and day_lines(Running()) == []
+    text = [line.plain for line in running_lines(running, 114, 15)]
+    rows = {
+        words: next(y for y, line in enumerate(text) if words in line)
+        for words in ("╹ ╺┻╸ ╺━┛", "calls in 7", "+15")
+    }
+    assert rows["╹ ╺┻╸ ╺━┛"] + 1 == rows["calls in 7"]
+    at = text[rows["calls in 7"]].index("calls in 7"), text[rows["+15"]].index("+15")
+    assert at[0] < 57 < at[1] and not any("7 days ·" in line or "calls · 7" in line for line in text)
+    low = [line.plain for line in running_lines(running, 66, 8)]  # no room between the lines
+    assert low[0].rstrip().endswith("+15 today") and any(
+        line.startswith("715 calls · 7 days") for line in low
+    )
+
+
+def test_a_text_in_the_graph_touches_no_line():
+    calls = (("agy", "codex", 306), ("agy", "claude", 273), ("claude", "codex", 31), ("codex", "agy", 4))
+    for width in range(60, 151, 6):
+        for height in range(9, 17):
+            what = (calls, (), frozenset(), width, height, frozenset(), "Calls")
+            rows = [line.plain for line in graph_lines(*what)]
+            for size in ((15, 4), (22, 2)):
+                for left in (True, False):
+                    place = graph_room(*what, size, left)
+                    if place is None:
+                        continue
+                    x, y = place
+                    assert (x + size[0] < width / 2) == left and x > 0 and x + size[0] < width
+                    assert all(row[x - 1 : x + size[0] + 1].strip() == "" for row in rows[y : y + size[1]])
+            if width >= 90 and height >= 11:
+                assert graph_room(*what, (15, 4), True) and graph_room(*what, (22, 2), False), (width, height)
 
 
 class Board:
@@ -947,8 +982,7 @@ def test_a_look_that_changes_no_layout_repaints_only_the_panel(tmp_path, monkeyp
         monkeypatch.setattr(board.app, "arrange", lambda: arranged.append(1))
         board.app.demo_call()
         assert arranged == []
-        root = Node("codex", "more", True, 1.0)
-        board.app.show_agents(replace(board.app.agents, roots=(*board.app.agents.roots, *[root] * 9)))
+        board.app.show_agents(replace(board.app.agents, calls=(), own=()))  # the tree alone needs fewer rows
         assert arranged == [1]
 
     drive(board, steps)
@@ -975,12 +1009,12 @@ def test_a_frame_repaints_only_the_graph_and_the_number(tmp_path, monkeypatch):
     drive(board, steps)
 
 
-def test_the_number_and_the_graph_use_the_rows_there_are():
+def test_the_graph_takes_the_rows_there_are():
     many = tuple(Node("codex", f"p{i}", True, 1.0) for i in range(8))
-    running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)))
-    text = [line.plain for line in running_lines(running, 140, 16)]
-    assert any("calls in 7 days" in line for line in text) and len(text) == 12
-    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 11))
+    running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)), open=(("codex", 8, 8),))
+    for rows, graph in ((10, 8), (14, 12), (30, 16)):
+        text = [line.plain for line in running_lines(running, 110, rows)]
+        assert text[0].split() == ["●", "Codex", "8", "$8.0"] and len(text) == min(rows, graph + 2)
     alone = Running(many, own=(("agy", "gemini-4-carbon", 5),))  # one family: its graph is one row
     text = [line.plain for line in running_lines(alone, 54, 10)]
     assert sum("Codex" in line for line in text) == 8 and "more" not in "".join(text)
@@ -1049,13 +1083,12 @@ def test_a_frame_never_mixes_two_filters(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("size", [(238, 50), (120, 50)])
 def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, monkeypatch, size):
-    """Every character on the screen has the place it has in the text that is copied, also behind a directory name
-    of wide characters and while the number gets a digit more."""
+    """Every character on the screen has the place it has in the text that is copied, also while the number gets a
+    digit more."""
     board = Board(tmp_path, monkeypatch, {("claude", "codex")})
     start = board.app.monitor.demo_running
     calls = (("claude", "codex", 14 + 99 - start.made), *start.calls[1:])
-    roots = (replace(start.roots[0], place="한글"), *start.roots[1:])
-    board.app.agents = replace(start, calls=calls, roots=roots)
+    board.app.agents = replace(start, calls=calls)
 
     async def steps(pilot):
         panel = board.panel
@@ -1071,18 +1104,28 @@ def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, 
             for piece in panel.render_line(y):
                 assert piece.style.meta["offset"] == (x, y)
                 x += len(piece.text)
-            for words in ("calls in 7 days", "calls · 7 days", "haiku-5-5", "한글", "today", "● Gemini"):
+            for words in ("calls in 7 days", "calls · 7 days", "haiku-5-5", "today", "● Gemini", "GPT"):
                 assert line.find(words) == text[y].find(words), words
-        assert "한글" in "".join(text) and "7 days" in "".join(text)
+        assert "7 days" in "".join(text)
 
     drive(board, steps, size)
+
+
+def test_a_position_counts_characters_and_not_cells():
+    strip = _strip(Text().append("한글", "#112233").append(" dir", "#445566"), 12, 3, 5)
+    assert [(p.text, p.style.meta["offset"]) for p in strip] == [
+        ("한글", (5, 3)),
+        (" dir", (7, 3)),
+        ("    ", (11, 3)),
+    ]
+    assert strip.cell_length == 12
 
 
 def test_a_row_with_styles_over_each_other_is_painted_once():
     row = Text("Codex 8 requests → restart them", style="bold")
     row.stylize("#112233", 0, 20)
     row.stylize("#445566", 17, 31)
-    strip = _strip(row, 40)
+    strip = _strip(row, 40, 0)
     assert strip.text == row.plain.ljust(40) and strip.cell_length == 40 == sum(p.cell_length for p in strip)
     styles = {p.text.strip(): p.style for p in strip if p.text.strip()}
     assert styles["Codex 8 requests"].color.name == "#112233" and styles["→ r"].color.name == "#445566"
@@ -1091,11 +1134,11 @@ def test_a_row_with_styles_over_each_other_is_painted_once():
     stale = Stale("codex", NOW, (SimpleNamespace(role="codex"),))
     for width in range(24, 80):
         for line in attention({"codex": billed}, {"codex": stale}, width):
-            assert _strip(line, width).text == line.plain.ljust(width)
+            assert _strip(line, width, 0).text == line.plain.ljust(width)
 
 
 def test_the_number_lights_up_with_a_new_call():
     running = Running(calls=(("claude", "codex", 7),), own=())
     for glow, color in ((1.0, OK), (0.0, FG)):
-        first = _strip(score_lines(running, 60, 5, glow)[0], 60)._segments[0]
+        first = _strip(score_lines(running, 5, glow)[0], 60, 0)._segments[0]
         assert first.text.startswith("┏━╸") and first.style.color.name == color

@@ -47,7 +47,7 @@ from .theme import ACCENT, BG, FG, MUTED, OK, PANEL, RAISED
 
 AGENT_SCAN_S = 5
 DEMO_CALL_S = 6
-RUNNING_MODES = {"graph": "tree and graph", "tree": "tree only", "off": "hidden"}
+RUNNING_MODES = {"graph": "graph", "tree": "tree", "off": "hidden"}
 
 
 class BoardScreen(_CopyScreenMixin, Screen):
@@ -513,7 +513,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         return self.sees_agents and self.running_mode != "off"
 
     def action_running(self):
-        """Tree and graph → tree only → hidden, remembered across runs."""
+        """Graph → tree → hidden, remembered across runs."""
         if isinstance(self.screen, ModalScreen):
             return
         if not self.sees_agents:
