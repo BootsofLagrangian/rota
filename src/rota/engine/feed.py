@@ -14,7 +14,7 @@ import threading
 import time
 
 from ..domain.running import QUARTER_S, Node, Running, Tally
-from ..system.machine import machine_id
+from ..system.machine import machine
 
 VERSION = 1
 INDEX_S = 1800  # the first reading of all transcripts may take this long
@@ -26,23 +26,25 @@ FAMILIES = {"claude", "codex", "agy"}
 ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
 LIST_MAX = 2_000  # of anything else
 _ODD = re.compile(r"[^\w .,+@/()\[\]:~-]")
-_MODEL = re.compile(r"[\w.-]{1,64}(:\d{1,4})?", re.ASCII)
-_VENDOR = re.compile(
-    r"(?:[a-z]{2,8}\.)?(?:anthropic|openai|google|meta|amazon|mistral|deepseek|qwen)\.[\w.:-]+"
+# A public name: a family, then versions and variants. A dot stands before a digit, or it is an address.
+_FAMILY = r"(?:claude|gpt|chatgpt|codex|codeium|o[1-9]|gemini|gemma|llama|mistral|mixtral|deepseek|qwen|grok|glm|kimi|nova)"
+_VENDORS = r"(?:anthropic|openai|google|meta|mistral|mistralai|amazon|deepseek|qwen|x-ai|moonshotai)"
+_MODEL = re.compile(
+    rf"(?:(?:[a-z]{{2,6}}\.)?{_VENDORS}\.)?{_FAMILY}(?:[a-z0-9]|[-_@]|\.(?=\d))*(?:-v\d{{1,2}}:\d{{1,2}})?",
+    re.I | re.ASCII,
 )
 
 
 def model(name: str) -> str:
-    """A model's name as it may leave the machine: a public one. One can also be configured as a path, an address or
-    a cloud resource with an account in it; of those only the vendor's name at the end is told, if there is one."""
-    if not name.startswith("arn:") and _MODEL.fullmatch(name) and not re.search(r"\d{10}", name):
-        return name
+    """A model's name as it may leave the machine: a public one, else "other". A model can also be configured as a
+    path, an address, or a cloud resource with an account in it."""
     if name.startswith("ft:"):  # a fine-tuned one: base model, organisation, own name
-        base = name.split(":")[1]
-        return base if _MODEL.fullmatch(base) else "other"
-    end = name.rsplit("/", 1)[-1]
-    known = name.startswith("arn:") and _VENDOR.fullmatch(end) and _MODEL.fullmatch(end)
-    return end if known else ("other" if name else "")
+        name = name.split(":")[1]
+    elif name.startswith("arn:") or re.fullmatch(rf"{_VENDORS}/[^/]+", name):
+        name = name.rsplit("/", 1)[-1]
+    if not name or len(name) <= 64 and _MODEL.fullmatch(name) and not re.search(r"\d{10}", name):
+        return name
+    return "other"
 
 
 def _opaque(key: str) -> str:
@@ -95,7 +97,7 @@ def _family(value) -> str:
     return value
 
 
-def _count(value, most: int = 10**9) -> int:
+def count(value, most: int = 10**9) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= most:
         raise ValueError("no count")
     return value
@@ -122,7 +124,7 @@ def unpack(data: dict) -> Running:
         left[0] -= 1
         if left[0] < 0 or depth > 20:
             raise ValueError("too many agents")
-        numbers = amount(usd), _count(threads), _count(subagents), amount(subagents_usd)
+        numbers = amount(usd), count(threads), count(subagents), amount(subagents_usd)
         return Node(
             _family(provider),
             text(place),
@@ -133,7 +135,7 @@ def unpack(data: dict) -> Running:
 
     def opened(row) -> tuple[str, int, int]:
         provider, working, total = row
-        if _count(working) > _count(total):
+        if count(working) > count(total):
             raise ValueError("more at work than there are")
         return _family(provider), working, total
 
@@ -143,15 +145,15 @@ def unpack(data: dict) -> Running:
 
     return Running(
         roots=tuple(node(r) for r in _list(data["roots"])),
-        idle=tuple((_family(p), _count(n)) for p, n in _list(data["idle"])),
-        calls=tuple((_family(a), _family(b), _count(n)) for a, b, n in _list(data["calls"])),
-        own=tuple((_family(f), model(text(m)), _count(n)) for f, m, n in _list(data["own"])),
+        idle=tuple((_family(p), count(n)) for p, n in _list(data["idle"])),
+        calls=tuple((_family(a), _family(b), count(n)) for a, b, n in _list(data["calls"])),
+        own=tuple((_family(f), model(text(m)), count(n)) for f, m, n in _list(data["own"])),
         live=frozenset(pair(p) for p in _list(data["live"])),
         open=tuple(opened(row) for row in _list(data["open"])),
-        unknown=tuple((_family(f), _count(n)) for f, n in _list(data["unknown"])),
+        unknown=tuple((_family(f), count(n)) for f, n in _list(data["unknown"])),
         spent=tuple((_family(p), amount(usd)) for p, usd in _list(data["spent"])),
         tally=Tally(
-            quarters=tuple((_count(q, 2**32 // QUARTER_S), _count(n)) for q, n in _list(data["quarters"])),
+            quarters=tuple((count(q, 2**32 // QUARTER_S), count(n)) for q, n in _list(data["quarters"])),
             last=tuple((pair(p), amount(at, 1e11)) for p, at in _list(data["last"])),
             fresh=tuple((text(key), pair(p)) for key, p in _list(data["fresh"])),
         ),
@@ -165,7 +167,7 @@ def tokens(rows) -> list[tuple]:
         if len(numbers) != 6:
             raise ValueError("another table")
         amounts = [amount(0 if n is None else n, 1e15) for n in numbers]  # a sum of nothing is null
-        if _count(hour) <= latest:
+        if count(hour) <= latest:
             out.append((_family(provider), model(text(name)), hour, *amounts))
     return out
 
@@ -190,7 +192,8 @@ def serve(monitor, write, stop: threading.Event) -> None:
                     return stop.set()
 
     threading.Thread(target=reading, daemon=True).start()
-    who, told, said = machine_id(), None, None
+    who, generation = machine(monitor.history.own_id())
+    told = said = None
     said_at = read_at = tidied_at = float("-inf")  # on a clock that nobody sets back
     while not stop.is_set():
         clock = time.monotonic()
@@ -214,19 +217,13 @@ def serve(monitor, write, stop: threading.Event) -> None:
                 break
             # Of two feeds the one with the higher number never knows less. Another rota that writes all the time
             # cannot keep this one from answering: then the next minute puts it right.
-            stamp = monitor.history.stamp(version if tries < 9 else None)
-            if stamp is None:
+            at = monitor.history.stamp(version if tries < 9 else None)
+            if at is None:
                 continue
             told, said, said_at = ids, counts, clock
             with turn:
                 first.set()
-                line = {
-                    "v": VERSION,
-                    "who": who,
-                    "stamp": stamp,
-                    "running": {**counts, "fresh": new},
-                    **found,
-                }
-                write(json.dumps(line))
+                line = {"v": VERSION, "who": who, "at": [generation, at], "running": {**counts, "fresh": new}}
+                write(json.dumps({**line, **found}))
             break
         stop.wait(LOOK_S)

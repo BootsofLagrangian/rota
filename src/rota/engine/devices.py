@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field, replace
 
 from ..domain.running import CALLS_WINDOW_S, FRESH_S, Running, merge
+from ..system.machine import ID
 from . import feed
 
 NAME = re.compile(r"[A-Za-z0-9][\w.@-]{0,99}")  # never an option of ssh
@@ -37,7 +38,7 @@ class Said:
     running: Running
     tokens: tuple = ()  # rows of the token table; those of the last answer that had them
     at: float = 0.0  # when it came
-    stamp: tuple[str, int] = ("", 0)  # its place among the snapshots of the device
+    place: int = 0  # among all snapshots of that machine
     connection: int = 0  # the how many-th that gave counts; 0 when this was only remembered
 
 
@@ -79,10 +80,13 @@ class Device:
             raise ValueError("needs the same rota")
         if "running" not in data:
             return None
-        who, (order, number) = feed.text(data["who"]), data["stamp"]
+        who, (generation, number) = data["who"], data["at"]
+        if not isinstance(who, str) or not ID.fullmatch(who):
+            raise ValueError("no machine")
         if self.who and who != self.who:
             raise ValueError("another machine")
-        running, stamp = feed.unpack(data["running"]), (feed.text(order), int(feed.amount(number, 2**53)))
+        place = feed.count(generation, 2**20) << 40 | feed.count(number, 2**40 - 1)
+        running = feed.unpack(data["running"])
         whole = "tokens" in data or not self.heard
         tokens = tuple(feed.tokens(data["tokens"])) if whole else self.said.tokens
         if self.heard:  # calls from before this connection are no news
@@ -93,16 +97,16 @@ class Device:
         running = replace(running, tally=replace(running.tally, fresh=fresh))
         connection = (self.said.connection if self.said else 0) + (not self.heard)
         self.who = who
-        self.said = Said(running, tokens, now, stamp, connection)
+        self.said = Said(running, tokens, now, place, connection)
         self.heard, self.trouble = self.heard + 1, ""
         return whole
 
 
-def saved(said: Said) -> tuple[tuple[str, int], str, str]:
-    """(stamp, counts, tokens) as they are kept in the history. The calls that were news here are none later."""
+def saved(said: Said) -> tuple[int, str, str]:
+    """(place, counts, tokens) as they are kept in the history. The calls that were news here are none later."""
     old = {key for key, _ in said.running.tally.fresh}
     counts = {"running": feed.pack(said.running, old), "heard": said.at}
-    return said.stamp, json.dumps(counts), json.dumps(said.tokens)
+    return said.place, json.dumps(counts), json.dumps(said.tokens)
 
 
 def _reason(code: int | None, said: str) -> str:
@@ -142,7 +146,8 @@ class Devices:
         self.known: dict[str, Device] = {}  # replaced as a whole, never changed: other threads go through it
         self._left: dict[str, tuple[threading.Event, threading.Thread]] = {}
         self._open: set[subprocess.Popen] = set()
-        self._lock = threading.Lock()
+        self._unsaved: dict[int, tuple[Device, bool]] = {}  # what a busy history did not take, by device
+        self._lock, self._saving = threading.Lock(), threading.Lock()
         self._stop = threading.Event()
 
     def __bool__(self) -> bool:
@@ -160,6 +165,8 @@ class Devices:
         while not self._stop.wait(REGISTRY_S):
             try:
                 self.sync()
+                for device, whole in [*self._unsaved.values()]:
+                    self._remember(device, whole)
             except Exception:  # the history is busy: later
                 continue
 
@@ -194,11 +201,18 @@ class Devices:
         return device
 
     def _remember(self, device: Device, whole: bool) -> None:
-        stamp, counts, tokens = saved(device.said)
-        try:
-            self.history.remember_device(device.name, device.added, stamp, counts, tokens if whole else None)
-        except sqlite3.Error:
-            pass  # busy: there is another one in a minute
+        """Keep what it said last, `whole` with its tokens. Later when the history is busy, also without a connection."""
+        with self._saving:
+            whole = whole or self._unsaved.get(id(device), (device, False))[1]
+            place, counts, tokens = saved(device.said)
+            try:
+                self.history.remember_device(
+                    device.name, device.added, place, counts, tokens if whole else None
+                )
+            except sqlite3.Error:
+                self._unsaved[id(device)] = device, whole
+            else:
+                self._unsaved.pop(id(device), None)
 
     def _registered(self, device: Device) -> bool:
         try:
@@ -269,6 +283,8 @@ class Devices:
                 until = time.monotonic() + 0.5  # what it said about its end
                 while process.stderr in ready.get_map() and (rest := until - time.monotonic()) > 0:
                     self._part(process, ready, errors, rest)
+        except OSError:
+            return "feed ended"
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             known = [why for why in ("needs the same rota", "another machine") if why in str(exc)]
             return known[0] if known else "sent something else"

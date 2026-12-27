@@ -500,6 +500,10 @@ class Ledger:
                     "SELECT offset, size, last_key, last_model, last_account, last_tier FROM ledger_files WHERE path=?",
                     (str(path),),
                 ).fetchone()
+            try:
+                size = max(size, path.stat().st_size)  # it is read anew
+            except OSError:
+                return 0
         truncated = bool(row and row[1] > size)
         if row and row[1] <= size:
             offset, last_key, last_model, last_account = row[0], row[2], row[3], row[4]
@@ -606,7 +610,7 @@ class Ledger:
                 (
                     str(path),
                     offset,
-                    size,
+                    max(size, offset),  # it may have grown while it was read
                     state.get("last_key"),
                     state.get("model"),
                     state.get("account") or ("" if provider == "codex" else None),

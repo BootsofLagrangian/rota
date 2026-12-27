@@ -197,29 +197,34 @@ def _picture(
 
 
 def _who(open_agents, spent_by: dict[str, float], width: int) -> list[Text]:
-    """By CLI how many agents work and what they spent, then how many are only open: one row, or two. The money
-    gives way when there is no room for all of them."""
+    """By CLI how many agents work and what was spent, then how many are only open: one row, or two. Without room for
+    all of it, who works comes first, and the money of all together after it."""
     counts = {provider: (working, open_) for provider, working, open_ in open_agents}
     order = sorted({*counts, *spent_by}, key=lambda p: (-spent_by.get(p, 0), -counts.get(p, (0, 0))[0], p))
+    total = sum(spent_by.values())
 
-    def at_work(money_too: bool) -> Text:
-        row = Text()
-        for provider in order:
-            color, (working, open_), usd = (
-                provider_color(provider),
-                counts.get(provider, (0, 0)),
-                spent_by.get(provider),
-            )
-            if not (working or usd):
-                continue
-            row.append("  " if row.plain else "")
-            row.append("● " if working else "○ ", color).append(_name(provider), f"bold {color}")
-            if working or open_:
-                row.append(f" {working or open_}", SOFT)
-            if usd and money_too:
-                row.append(f" {money(usd)}", MUTED)
-        return row
+    def entry(row: Text, provider: str, amount: float) -> None:
+        color, (working, open_) = provider_color(provider), counts.get(provider, (0, 0))
+        row.append("  " if row.plain else "")
+        row.append("● " if working else "○ ", color).append(_name(provider), f"bold {color}")
+        if working or open_:
+            row.append(f" {working or open_}", SOFT)
+        if amount:
+            row.append(f" {money(amount)}", MUTED)
 
+    work = Text()
+    for provider in order:
+        if counts.get(provider, (0, 0))[0] or spent_by.get(provider):
+            entry(work, provider, spent_by.get(provider, 0))
+    if work.cell_len > width:
+        work = Text()
+        for provider in sorted(order, key=lambda p: -counts.get(p, (0, 0))[0]):
+            if counts.get(provider, (0, 0))[0]:
+                entry(work, provider, 0)
+        if total:
+            spent = Text("  " if work.plain else "○ ", MUTED).append(f"{money(total)} spent", MUTED)
+            if work.cell_len + spent.cell_len <= width or not work.plain:
+                work += spent
     idle = Text()
     for provider in order:
         working, open_ = counts.get(provider, (0, 0))
@@ -227,9 +232,6 @@ def _who(open_agents, spent_by: dict[str, float], width: int) -> list[Text]:
             idle.append(" · " if idle.plain else "○ idle  ", MUTED).append(
                 f"{_name(provider)} {quiet}", MUTED
             )
-    work = at_work(True)
-    if work.cell_len > width:
-        work = at_work(False)
     rows = [row for row in (work, idle) if row.plain]
     if len(rows) == 2 and work.cell_len + 4 + idle.cell_len <= width:
         rows = [fit(work, width - idle.cell_len) + idle]

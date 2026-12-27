@@ -11,6 +11,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from ..domain.models import Account
+from ..system.machine import new_id
 
 RESET_DROP = 5.0  # points a window must fall back by to count as a reset
 RESET_MARGIN = 300.0  # seconds before the advertised reset time: earlier than this is off-schedule
@@ -61,8 +62,7 @@ class History:
                     own INTEGER, command TEXT);
                 CREATE TABLE IF NOT EXISTS devices (
                     name TEXT PRIMARY KEY, added TEXT, who TEXT UNIQUE,
-                    counts_of TEXT, counts_seq INTEGER, counts TEXT,
-                    tokens_of TEXT, tokens_seq INTEGER, tokens TEXT);
+                    counts_at INTEGER, counts TEXT, tokens_at INTEGER, tokens TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -322,22 +322,23 @@ class History:
         with self.connect() as db:
             return self._version(db)
 
-    def stamp(self, version: int | None) -> tuple[str, int] | None:
-        """The place of a snapshot in the order of all snapshots of this history: (an id of the history, a number).
-        No clock is asked, since those are set back. None when another process has written since `version`, so
-        that what was read since then is not the state that would get this number."""
+    def own_id(self) -> str:
+        """A random id of this history: one that begins anew has another."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO prefs VALUES ('history', ?)", (new_id(),))
+            return db.execute("SELECT value FROM prefs WHERE key = 'history'").fetchone()[0]
+
+    def stamp(self, version: int | None) -> int | None:
+        """The place of a snapshot in the order of all snapshots of this history. No clock is asked, since those are
+        set back. None when another process has written since `version`, so that what was read since then is not
+        the state that would get this number."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if version is not None and self._version(db) != version:
                 return None
-            db.execute(
-                "INSERT OR IGNORE INTO prefs VALUES ('snapshots_of', hex(randomblob(8))), ('snapshots', '0')"
-            )
+            db.execute("INSERT OR IGNORE INTO prefs VALUES ('snapshots', '0')")
             db.execute("UPDATE prefs SET value = value + 1 WHERE key = 'snapshots'")
-            found = dict(
-                db.execute("SELECT key, value FROM prefs WHERE key IN ('snapshots_of', 'snapshots')")
-            )
-        return found["snapshots_of"], int(found["snapshots"])
+            return int(db.execute("SELECT value FROM prefs WHERE key = 'snapshots'").fetchone()[0])
 
     # ── other machines: a row is a registered one ──
     def devices(self) -> dict[str, tuple[str, str]]:
@@ -347,7 +348,9 @@ class History:
             rows = db.execute("SELECT name, added, who FROM devices ORDER BY rowid").fetchall()
         return {name: (added, who) for name, added, who in rows}
 
-    def register_device(self, name: str, who: str, stamp, counts: str, tokens: str, before: str = "") -> str:
+    def register_device(
+        self, name: str, who: str, at: int, counts: str, tokens: str, before: str = ""
+    ) -> str:
         """Register the machine `who` under this name together with its first answer, or say why not. All in one
         transaction: two commands at the same time cannot register one machine twice. `before` is the registration
         that the name had when the machine was asked."""
@@ -363,28 +366,27 @@ class History:
                 return "" if row[1] == who else "was registered meanwhile for another machine"
             if row is None or row[1] != who:
                 db.execute(
-                    "INSERT OR REPLACE INTO devices VALUES (?, hex(randomblob(8)), ?, ?, ?, ?, ?, ?, ?)",
-                    (name, who, *stamp, counts, *stamp, tokens),
+                    "INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (name, new_id(), who, at, counts, at, tokens),
                 )
             else:
-                self._remember_device(db, name, row[0], stamp, counts, tokens)
+                self._remember_device(db, name, row[0], at, counts, tokens)
         return ""
 
     @staticmethod
-    def _remember_device(db, name: str, added: str, stamp, counts: str, tokens: str | None) -> None:
+    def _remember_device(db, name: str, added: str, at: int, counts: str, tokens: str | None) -> None:
         for part, data in (("counts", counts), ("tokens", tokens)):
             if data is not None:
                 db.execute(
-                    f"UPDATE devices SET {part}_of = ?, {part}_seq = ?, {part} = ? "
-                    f"WHERE name = ? AND added = ? AND ({part}_of != ? OR {part}_seq < ?)",
-                    (*stamp, data, name, added, *stamp),
+                    f"UPDATE devices SET {part}_at = ?, {part} = ? WHERE name = ? AND added = ? AND {part}_at < ?",
+                    (at, data, name, added, at),
                 )
 
-    def remember_device(self, name: str, added: str, stamp, counts: str, tokens: str | None = None) -> None:
-        """What it said last. Not when it was removed or replaced meanwhile, nor over what is later in the order of
-        its snapshots: another board may have got that."""
+    def remember_device(self, name: str, added: str, at: int, counts: str, tokens: str | None = None) -> None:
+        """What it said last, `at` its place among the snapshots of that machine. Not when the device was removed or
+        replaced meanwhile, nor over what is later: another board may have got that."""
         with self.connect() as db:
-            self._remember_device(db, name, added, stamp, counts, tokens)
+            self._remember_device(db, name, added, at, counts, tokens)
 
     def remove_device(self, name: str) -> bool:
         with self.connect() as db:

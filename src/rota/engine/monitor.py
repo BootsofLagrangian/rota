@@ -245,54 +245,64 @@ class Monitor:
         week = now - running.CALLS_WINDOW_S
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
-            counted = self.ledger.read_at  # before the models: they may be newer than that, never older
-            models = running.Models(*self.ledger.models_since(week))
-            try:
-                self._note_started(week, counted, models)
-            except Exception:  # an extra: the calls seen as processes stay on the board without it
-                pass
+            models = self._read_models(week)
             self._models = (now, models)
         dated = self.history.dated_calls(week)
         found = running.build(found, spend, [row[1:5] for row in dated], models)
         found = replace(found, tally=running.tally(dated, models, now))
         return found if alone or not self.devices else self.devices.merged(found, now)
 
-    def _note_started(self, since: float, read_at: float, models) -> None:
-        """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
-        another session. The caller of a command is looked for once the token counts are past its start, because
-        they say who was at work then. `models` are from the counts read at `read_at` or later."""
-        from ..domain.running import session_of
+    def _read_models(self, since: float):
+        """Which model each session ran on, after the calls that only left a session behind were noted. Both come from
+        the same state of the history: when another process wrote meanwhile, all of it is read again. What is left
+        over after five times comes in a minute."""
+        from ..domain.running import Models
+
+        started = None
+        for _ in range(5):
+            version, counted = self.history.changes(), self.ledger.read_at
+            models = Models(*self.ledger.models_since(since))
+            try:
+                started = self._started(since) if started is None else started
+                if self._note_started(started, counted, models, version):
+                    break
+            except Exception:  # an extra: the calls seen as processes stay on the board without it
+                break
+        return models
+
+    def _started(self, since: float) -> list:
         from ..system import sessions
-        from ..system.sessions import Callers
 
         own_runs = str(
             Path.home() / ".cache" / "rota"
         )  # `rota doctor` starts agents too, but no agent called them
-        found = [
-            s
-            for s in sessions.started(self.ledger.roots, since, self._transcripts)
-            if not s.place.startswith(own_runs)
-        ]
+        found = sessions.started(self.ledger.roots, since, self._transcripts)
+        return [s for s in found if not s.place.startswith(own_runs)]
+
+    def _note_started(self, started, read_at: float, models, version: int) -> bool:
+        """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
+        another session. The caller of a command is looked for once the token counts are past its start, because
+        they say who was at work then. `models` are from the counts read at `read_at` or later. False when another
+        process has written since `version`: it may have used a command, or know more about a session."""
+        from ..domain.running import session_of
+        from ..system.sessions import Callers
 
         def family(provider: str, source: str) -> str:
             return models.of(provider, session_of(provider, source)[0])[0]
 
-        for _ in range(5):  # again when another process wrote meanwhile; what is left over comes in a minute
-            version = self.history.changes()
-            known, rows, callers = self.history.started_sessions(), [], None
-            for s in found:
-                if s.session in known:
-                    continue
-                if s.own:
-                    rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
-                elif s.at + CALLER_WAIT_S <= read_at:
-                    callers = callers or Callers(self.history.used_commands())
-                    at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
-                    caller, source, command = callers.find(s, at_work, family) or ("", "", "")
-                    session = session_of(caller, source)[0]
-                    rows.append((s.session, s.at, caller, s.provider, session, False, command))
-            if not rows or self.history.note_started(rows, version):
-                return
+        known, rows, callers = self.history.started_sessions(), [], None
+        for s in started:
+            if s.session in known:
+                continue
+            if s.own:
+                rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
+            elif s.at + CALLER_WAIT_S <= read_at:
+                callers = callers or Callers(self.history.used_commands())
+                at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
+                caller, source, command = callers.find(s, at_work, family) or ("", "", "")
+                session = session_of(caller, source)[0]
+                rows.append((s.session, s.at, caller, s.provider, session, False, command))
+        return not rows or self.history.note_started(rows, version)
 
     def stale_holders(self, providers: list[str]):
         """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""

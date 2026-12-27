@@ -380,7 +380,9 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
     # Beside each other they need enough distance for the lines between them.
     room = width - 2 - sum(len(NODES[node]) for node in below)
     least = 0 if row else sum(len(_own_calls(own, node, width, 0)) for node in below)  # only the counts
-    room = max(room - BETWEEN, min(room - CLOSER, least))
+    counts = [count.get(pair, 0) for pair in ((below[0], below[1]), (below[1], below[0]))] if across else []
+    line = 8 + sum(len(str(n)) for n in counts)  # what `◀ 4 ⠤⠤ 14 ▶` takes
+    room = max(room - max(BETWEEN, line), min(room - max(CLOSER, line), least))
     for node in below[1:]:  # the right one leaves the left one what it needs, up to half
         need = len(_own_calls(own, below[0], room, 1, before=True))
         beside[node] = "" if row else _own_calls(own, node, room - min(need, room // 2), 1)
@@ -400,7 +402,9 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
     beside[top] = _own_calls(own, top, width - first - len(name), 3)
     at[top] = (max(first, min(middle, width - len(name) - len(beside[top]))), 0, name)
     said = {top: beside[top], **(dict(zip(below, under)) if row else {node: beside[node] for node in below})}
-    if any(n and not said[node] for node, _, n in own):
+    ends = [at[node][0] + len(NODES[node]) for node in (top, *below)]
+    tight = ends[0] + len(beside[top]) > width or (across and at[below[1]][0] - ends[1] < line)
+    if tight or any(n and not said[node] for node, _, n in own):
         return _one_line(calls, own, width, title)  # it says less, and says so
 
     def color(caller: str, callee: str) -> str:

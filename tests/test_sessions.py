@@ -334,7 +334,7 @@ class Board:
 
     def look(self, read_at, since=NOW - 7 * DAY):
         self.monitor.ledger.read_at = read_at
-        self.monitor._note_started(since, read_at, Models(*self.monitor.ledger.models_since(since)))
+        self.monitor._read_models(since)
         return sorted(self.history.calls_since(since))
 
     def graph(self, since=NOW - 7 * DAY):
@@ -387,6 +387,23 @@ def test_two_boards_at_the_same_time_find_the_same_callers(disk, board, tmp_path
 
     monkeypatch.setattr(board.history, "used_commands", late)
     assert board.look(NOW) == expected and done == [True]
+
+
+def test_a_second_look_for_a_caller_knows_the_models_of_that_moment(disk, board, tmp_path, monkeypatch):
+    """Two sessions gave the same command; that they ran on two families makes the caller unknown."""
+    at, command = NOW - 2 * HOUR, "codex exec 'a'"
+    one, two = (disk.claude(name, NOW - DAY, "cli", [(at, command)]) for name in ("s1", "s2"))
+    called, other = disk.codex("a", at + 2), Board(disk, tmp_path / "state")
+    board.used("claude", one, at, "claude-opus-5-6")
+    used, done = board.history.used_commands, []
+
+    def late():
+        if not done:
+            done.append(other.used("claude", two, at, "gemini-4-carbon"))
+        return used()
+
+    monkeypatch.setattr(board.history, "used_commands", late)
+    assert board.look(NOW) == [("", "codex", "", called)] and len(done) == 1
 
 
 def test_a_caller_counts_by_the_family_it_ran_on(disk, board):
@@ -495,7 +512,11 @@ def test_models_are_never_older_than_the_reading_that_admits_a_session(disk, boa
     ledger.read_at = 1.0
     monkeypatch.setattr("rota.system.agents.scan", lambda now: [])
     monkeypatch.setattr(ledger, "models_since", lambda since: setattr(ledger, "read_at", 2.0) or ([], {}))
-    monkeypatch.setattr(board.monitor, "_note_started", lambda since, read_at, models: given.append(read_at))
+    monkeypatch.setattr(
+        board.monitor,
+        "_note_started",
+        lambda started, read_at, models, version: given.append(read_at) or True,
+    )
     board.monitor.running(NOW)
     assert given == [1.0]
 

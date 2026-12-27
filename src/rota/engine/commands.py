@@ -584,7 +584,7 @@ def feed(data_dir) -> int:
 
 def devices(history, args, console) -> int:
     """List, add or remove the machines that the board adds to this one."""
-    from ..system.machine import machine_id
+    from ..system.machine import machine
     from .devices import NAME, Devices, saved
 
     if args.devices_command == "remove":
@@ -602,7 +602,7 @@ def devices(history, args, console) -> int:
             device = Devices(history).ask(args.name)
         if not device.heard:
             why = f": {device.trouble}"
-        elif device.who == machine_id():
+        elif device.who == machine()[0]:
             why = " is this machine"
         else:
             why = history.register_device(args.name, device.who, *saved(device.said), before)
