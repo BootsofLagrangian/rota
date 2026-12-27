@@ -21,7 +21,7 @@ from rota.engine.monitor import Monitor
 from rota.engine.replay import pack, unpack
 from rota.providers.builtin import benefits_from_usage
 from rota.providers.demo import providers, seed_history
-from rota.system import agents
+from rota.system import agents, procs
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
@@ -468,7 +468,7 @@ def test_a_running_call_is_brighter_than_history():
     assert len(line(set())) == 1
 
 
-def test_a_call_counts_once_per_process(tmp_path):
+def test_a_call_counts_once_per_process(tmp_path, monkeypatch):
     found = [agent(1, "claude"), agent(2, "codex", 1), agent(3, "agy", 1, age=1.0)]  # 3 just forked
     calls = new_calls(found, NOW)
     assert calls == [("boot:2:1", NOW - HOUR, "claude", "codex", "", "")]
@@ -482,12 +482,19 @@ def test_a_call_counts_once_per_process(tmp_path):
     first.note_calls(calls)  # a board that still sees no session does not erase it
     assert second.calls_since(NOW - DAY) == [("claude", "codex", "s1", "b")]
     assert second.calls_since(NOW) == []
+    with (
+        monkeypatch.context() as m
+    ):  # the same process, dated a little differently by the next look: no write
+        m.setattr(second, "connect", lambda: pytest.fail("wrote a call it already knows"))
+        second.note_calls([(k, at + 0.3, *rest) for k, at, *rest in new_calls(found, NOW)])
     second.record([], NOW + 40 * DAY)  # kept for 30 days, whether or not new calls come
     assert second.calls_since(0) == []
 
 
 @pytest.mark.skipif(not agents.available(), reason="needs /proc")
-def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path):
+def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path, monkeypatch):
+    # A board open for a day under WSL, where the wall time of the boot moves: what it read then is an hour off.
+    monkeypatch.setattr(procs, "_boot_time", lambda: time.time() + HOUR)
     for name, real in (("claude", "sh"), ("rota", "sh"), ("codex", "sleep"), ("agy-bin", "sleep")):
         shutil.copy(Path(shutil.which(real)).resolve(), tmp_path / name)
     if subprocess.run([tmp_path / "codex", "0"]).returncode:
