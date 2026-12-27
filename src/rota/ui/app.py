@@ -141,7 +141,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse_panel = None
         self.pulse_view: bool = False
         self.agents: Running | None = monitor.demo_running if demo else None
-        self._devices = () if demo else monitor.device_names
+        self._devices = () if demo else monitor.device_state
         saved = None if demo else monitor.history.get_pref("running_panel")
         self.running_mode = saved if saved in RUNNING_MODES else "graph"
         self._looking = False
@@ -208,8 +208,8 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             self._looking = False
         if seen != self.agents:
             self.show_agents(seen)
-        if (names := self.monitor.device_names) != self._devices:  # the panel may come or go with them
-            self._devices = names
+        if (devices := self.monitor.device_state) != self._devices:  # the panel may come or go with them
+            self._devices = devices
             self.arrange()
             self.run_worker(self.refresh_pulse(), exclusive=True, group="pulse")
 

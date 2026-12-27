@@ -292,15 +292,23 @@ class History:
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
 
+    def changes(self) -> int:
+        """Another number after another process has written."""
+        with self.connect() as db:
+            return db.execute("PRAGMA data_version").fetchone()[0]
+
     # ── other machines: a row is a registered one ──
     def devices(self) -> dict[str, str]:
         """Name → an id of the registration: a device that was removed and added again has another one."""
         with self.connect() as db:
             return dict(db.execute("SELECT name, added FROM devices ORDER BY rowid").fetchall())
 
-    def add_device(self, name: str) -> None:
+    def add_device(self, name: str) -> str:
+        """The id of the new registration, "" when there is one already."""
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO devices (name) VALUES (?)", (name,))
+            if not db.execute("INSERT OR IGNORE INTO devices (name) VALUES (?)", (name,)).rowcount:
+                return ""
+            return db.execute("SELECT added FROM devices WHERE name = ?", (name,)).fetchone()[0]
 
     def remove_device(self, name: str) -> bool:
         with self.connect() as db:

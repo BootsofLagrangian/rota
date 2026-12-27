@@ -130,6 +130,21 @@ def tokens(rows) -> list[tuple]:
     return out
 
 
+def _look(monitor, now: float, whole: bool) -> tuple[dict, float]:
+    """The counts, if `whole` with the tokens, and when they were taken. They are of that moment: when another rota
+    wrote in between, they are read again. So of two feeds the later one never knows less."""
+    for _ in range(10):
+        before, found = monitor.history.changes(), {}
+        if whole:
+            since = int((now - DAYS * 86400) // 3600)
+            found["tokens"] = monitor.ledger.rows_since(since)[-ROWS_MAX:]
+        found["running"] = pack(monitor.running(now, alone=True))
+        taken = time.time()
+        if not whole or monitor.history.changes() == before:
+            break
+    return found, taken
+
+
 def serve(monitor, write, stop: threading.Event) -> None:
     """Say what there is, and then what changes, until `stop`. Tokens never come without the counts of the same
     moment. The first reading can take minutes: empty lines meanwhile show that it goes on. After it only counts
@@ -151,16 +166,14 @@ def serve(monitor, write, stop: threading.Event) -> None:
     threading.Thread(target=reading, daemon=True).start()
     said, said_at, read_at = None, 0.0, 0.0
     while not stop.is_set():
-        now, extra = time.time(), {}
-        if now - read_at >= READ_S:
+        now = time.time()
+        if whole := now - read_at >= READ_S:
             read_at = now
             monitor.ledger.scan(now)
-            extra["tokens"] = monitor.ledger.rows_since(int((now - DAYS * 86400) // 3600))[-ROWS_MAX:]
-        running = pack(monitor.running(now, alone=True))
-        if extra or running != said or now - said_at >= QUIET_S:
-            said, said_at = running, now
-            taken = time.time()  # not before the reading, which can take long: another feed may be faster
+        found, taken = _look(monitor, now, whole)
+        if whole or found["running"] != said or now - said_at >= QUIET_S:
+            said, said_at = found["running"], now
             with turn:
                 first.set()
-                write(json.dumps({"v": VERSION, "at": taken, "running": running, **extra}))
+                write(json.dumps({"v": VERSION, "at": taken, **found}))
         stop.wait(LOOK_S)

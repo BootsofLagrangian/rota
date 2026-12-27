@@ -213,8 +213,10 @@ class Monitor:
         )
 
     @property
-    def device_names(self) -> tuple[str, ...]:
-        return tuple(self.devices.known) if self.devices else ()
+    def device_state(self) -> tuple:
+        """Changes when a device was added, removed, replaced under its name, or told its first counts."""
+        known = self.devices.known.values() if self.devices else ()
+        return tuple((d.name, d.added, d.running is not None) for d in known)
 
     @property
     def sees_agents(self) -> bool:

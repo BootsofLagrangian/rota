@@ -596,15 +596,18 @@ def devices(history, args, console) -> int:
         if not NAME.fullmatch(args.name):
             console.print("That is not a name for ssh.")
             return 1
-        asked = Devices(history)
+        asked, before = Devices(history), history.devices().get(args.name)
         with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
             device = asked.ask(args.name)
         if not device.heard:
             console.print(f"{args.name}: {device.trouble}. Not added.")
             return 1
-        history.add_device(args.name)
-        device.added = history.devices().get(args.name, "")
+        # What it said belongs to the registration of this command, not to one that was made while it asked.
+        device.added = before or history.add_device(args.name)
         asked._remember(device)
+        if args.name not in history.devices():
+            console.print(f"{args.name} was removed meanwhile. Not added.")
+            return 1
         console.print(f"{args.name} added: {device.running.made:,} calls in 7 days.")
         return 0
     names = history.devices()

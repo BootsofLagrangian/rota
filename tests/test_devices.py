@@ -579,7 +579,7 @@ def test_the_feed_speaks_at_once_then_only_of_changes_and_ends(tmp_path, monkeyp
     monkeypatch.setattr(stop, "wait", wait)
     feed.serve(monitor, lambda line: said.append((now[0] - NOW, json.loads(line))), stop)
     assert all(line["at"] == NOW + at for at, line in said)
-    assert [(at, *(k for k in line if k not in {"v", "at"})) for at, line in said] == [
+    assert [(at, *sorted(line.keys() - {"v", "at"})) for at, line in said] == [
         (0.0, "running", "tokens"),
         (15.0, "running"),  # a change
         (45.0, "running"),  # nothing new for 30 seconds
@@ -652,6 +652,34 @@ def test_counts_are_dated_when_they_were_taken(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "running", lambda at, alone: now.__setitem__(0, now[0] + 2) or counts())
     feed.serve(monitor, lambda line: (said.append(json.loads(line)), stop.set()), stop)
     assert said[0]["at"] == NOW + 42  # another feed that began later may have read less
+
+
+def test_a_feed_reads_again_when_another_one_wrote_meanwhile(tmp_path, monkeypatch):
+    one, other = (Monitor({}, tmp_path, ledger=False, aftercare=False) for _ in range(2))
+    looks, said, stop = [], [], threading.Event()
+    hour = int(time.time() // 3600)
+
+    def request(monitor, source):
+        with monitor.history.connect() as db:
+            row = ("claude", "claude-opus-5-6", hour, source, 100, 0, 0, 0, 0)
+            db.execute("INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+
+    def running(now, alone):
+        looks.append(time.time())
+        if len(looks) == 1:
+            request(other, "/b")  # after the tokens were read
+        return counts()
+
+    request(one, "/a")
+    monkeypatch.setattr(one, "running", running)
+    feed.serve(one, lambda line: (said.append(json.loads(line)), stop.set()), stop)
+    (row,) = said[0]["tokens"]
+    assert row[3] == 200 and len(looks) == 2 and said[0]["at"] >= looks[1]
+    # A board that writes all the time does not keep it from answering.
+    monkeypatch.setattr(one, "running", lambda now, alone: request(other, f"/{time.time()}") or counts())
+    stop.clear()
+    feed.serve(one, lambda line: (said.append(json.loads(line)), stop.set()), stop)
+    assert len(said) == 2
 
 
 def test_a_feed_that_gets_stuck_falls_silent(tmp_path, monkeypatch):
@@ -773,6 +801,10 @@ async def test_an_open_board_shows_what_was_added_and_drops_what_was_removed(tmp
             monitor.history.add_device("dev")
             await comes(lambda: app.shows_running and app.query_one("#running").display and cost())
             await comes(lambda: "107 calls" in app.query_one("#running").render().plain)
+            before, row[3] = cost(), 4e6
+            monitor.history.remove_device("dev")
+            monitor.history.add_device("dev")  # another machine, before the board has looked
+            await comes(lambda: cost() > before)
             monitor.history.remove_device("dev")
             await comes(lambda: not app.shows_running and not cost())
             assert not app.query_one("#running").display
@@ -815,6 +847,35 @@ def test_the_command_lists_adds_and_removes(tmp_path, monkeypatch, capsys):
         assert rota("add", "--", name)[0] == 1
     assert rota("remove", "dev")[0] == 0 and rota("remove", "dev")[0] == 1
     assert list(history.devices()) == ["empty"]
+
+
+def test_an_answer_belongs_to_the_registration_it_was_asked_for(tmp_path, monkeypatch, capsys):
+    history, ask = History(tmp_path), Devices.ask
+
+    def add(meanwhile):
+        def slow(self, name):
+            device = ask(self, name)
+            meanwhile()
+            return device
+
+        monkeypatch.setattr(Devices.__init__, "__defaults__", (lambda name: speaker(told(10, at=NOW + 99)),))
+        monkeypatch.setattr(Devices, "ask", slow)
+        code = cli.main(["--data-dir", str(tmp_path), "devices", "add", "dev"])
+        return code, " ".join(capsys.readouterr().out.split())
+
+    def replaced():
+        history.remove_device("dev")
+        device = Device("dev", counts(codex=200), history.add_device("dev"), [tuple(ROW)], at=NOW, taken=NOW)
+        Devices(history)._remember(device)
+
+    history.add_device("dev")
+    for now in (replaced, lambda: history.remove_device("dev") and replaced()):
+        assert add(now)[0] == 0 and Devices(history)._remembered("dev", "").running.made == 207
+    assert add(lambda: history.remove_device("dev")) == (1, "dev was removed meanwhile. Not added.")
+    assert (
+        add(replaced)[0] == 0 and Devices(history)._remembered("dev", "").running.made == 207
+    )  # a first one
+    assert add(lambda: None)[0] == 0 and Devices(history)._remembered("dev", "").running.made == 17
 
 
 def test_devices_added_at_the_same_time_are_all_kept(tmp_path):
