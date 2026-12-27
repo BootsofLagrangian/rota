@@ -213,6 +213,7 @@ class Ledger:
         self.prices = prices or _BUILTIN_BOOK
         self.roots = ROOTS if roots is None else roots
         self.max_age = max_age_days * 86400
+        self.read_at = 0.0  # when the last complete scan of this run began
         with history.connect() as db:
             columns = {row[1] for row in db.execute("PRAGMA table_info(token_usage)")}
             if (
@@ -362,6 +363,7 @@ class Ledger:
         with self.history.connect() as db:
             db.execute("DELETE FROM recent_requests WHERE ts < ?", (now - RECENT_WINDOW,))
             self._backfill_logins(db, known=known)
+        self.read_at = now
         return added
 
     def _backfill_logins(self, db, known: dict | None = None):
@@ -668,6 +670,14 @@ class Ledger:
             return db.execute(
                 "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
                 (int(since // 3600),),
+            ).fetchall()
+
+    def at_work(self, first: float, last: float) -> list[tuple[str, str]]:
+        """(provider, transcript) of the sessions that used tokens between the two times, to the hour."""
+        with self.history.connect() as db:
+            return db.execute(
+                "SELECT DISTINCT provider, source FROM token_usage WHERE hour BETWEEN ? AND ?",
+                (int(first // 3600), int(last // 3600)),
             ).fetchall()
 
     def spend_since(self, since: float) -> list[tuple[str, str, float]]:

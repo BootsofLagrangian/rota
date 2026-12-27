@@ -14,6 +14,7 @@ RESET_DROP = 5.0  # points a window must fall back by to count as a reset
 RESET_MARGIN = 300.0  # seconds before the advertised reset time: earlier than this is off-schedule
 RESET_KEEP = 30 * 86400  # how long off-schedule reset events are retained
 CALLS_KEEP = 30 * 86400
+SESSION_LAG_S = 15  # a session begins at most this long after its process
 
 
 class History:
@@ -42,6 +43,9 @@ class History:
                     PRIMARY KEY (account, window, at));
                 CREATE TABLE IF NOT EXISTS calls (
                     key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT, callee_session TEXT);
+                CREATE TABLE IF NOT EXISTS started (
+                    callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT,
+                    own INTEGER, command TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -103,6 +107,7 @@ class History:
             db.execute("DELETE FROM samples WHERE observed < ?", (now - 7 * 86400,))
             db.execute("DELETE FROM resets WHERE at < ?", (now - RESET_KEEP,))
             db.execute("DELETE FROM calls WHERE at < ?", (now - CALLS_KEEP,))
+            db.execute("DELETE FROM started WHERE at < ?", (now - CALLS_KEEP,))
 
     @staticmethod
     def _note_early_reset(db, account: str, window: str, observed: float, used: float, prev) -> None:
@@ -145,12 +150,59 @@ class History:
             )
         self._noted_calls.update((c[0], *c[2:]) for c in new)
 
-    def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
+    def note_started(self, rows) -> None:
+        """Remember sessions that a command or another session started: (session, time, caller or "" when it is
+        not known, callee, caller's session, whether it is a subagent, mark of the command that started it)."""
         with self.connect() as db:
-            return db.execute(
-                "SELECT caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
+            db.executemany("INSERT OR IGNORE INTO started VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+
+    def started_sessions(self) -> set[str]:
+        with self.connect() as db:
+            return {session for (session,) in db.execute("SELECT callee_session FROM started")}
+
+    def used_commands(self) -> list[str]:
+        with self.connect() as db:
+            return [command for (command,) in db.execute("SELECT command FROM started WHERE command != ''")]
+
+    def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
+        """(caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
+        record; their caller may be "". A process that was gone before its session was known is the session of the
+        same CLI that began right after it. A subagent runs inside a process, so it is always a call of its own."""
+        with self.connect() as db:
+            calls = db.execute(
+                "SELECT at, caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
                 (since,),
             ).fetchall()
+            started = db.execute(
+                "SELECT at, caller, callee, caller_session, callee_session, own FROM started WHERE at >= ? "
+                "ORDER BY at",
+                (since,),
+            ).fetchall()
+        seen = {row[4] for row in calls}
+        nameless = [i for i, row in enumerate(calls) if not row[4]]
+        out = [row[1:] for row in calls]
+        for at, caller, callee, caller_session, session, own in started:
+            if not own and session in seen:
+                continue
+            same = None
+            if not own:
+                same = next(
+                    (
+                        i
+                        for i in nameless
+                        if calls[i][2] == callee
+                        and -1 <= at - calls[i][0] <= SESSION_LAG_S
+                        and caller in ("", calls[i][1])
+                        and (not caller_session or calls[i][3] in ("", caller_session))
+                    ),
+                    None,
+                )
+            if same is None:
+                out.append((caller, callee, caller_session, session))
+            else:
+                nameless.remove(same)
+                out[same] = (*out[same][:2], out[same][2] or caller_session, session)
+        return out
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):
         """Record an off-schedule reset directly (demo seeding, imports)."""

@@ -12,6 +12,8 @@ from ..domain.models import ProviderState, SwitchResult
 from ..domain.rotation import Policy, decide
 from ..records.history import History
 
+CALLER_WAIT_S = 60  # what the caller did until this long after the start has to be in the token counts
+
 
 def explain(exc: Exception) -> str:
     """Internal lifecycle exceptions carry user-facing text with no credential material; keep it.
@@ -44,6 +46,7 @@ class Monitor:
         self.directory = directory
         self.mutex = threading.RLock()
         self._models = (0.0, None)  # (read at, which model each session ran on)
+        self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -225,9 +228,51 @@ class Monitor:
         week = now - running.CALLS_WINDOW_S
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
+            counted = self.ledger.read_at  # before the models: they may be newer than that, never older
             models = running.Models(self.ledger.models_since(week))
+            try:
+                self._note_started(week, counted, models)
+            except Exception:  # an extra: the calls seen as processes stay on the board without it
+                pass
             self._models = (now, models)
         return running.build(found, spend, self.history.calls_since(week), models)
+
+    def _note_started(self, since: float, read_at: float, models) -> None:
+        """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
+        another session. The caller of a command is looked for once the token counts are past its start, because
+        they say who was at work then. `models` are from the counts read at `read_at` or later."""
+        from ..domain.running import session_of
+        from ..system import sessions
+        from ..system.sessions import Callers
+
+        own_runs = str(
+            Path.home() / ".cache" / "rota"
+        )  # `rota doctor` starts agents too, but no agent called them
+        known = self.history.started_sessions()
+        new = [
+            s
+            for s in sessions.started(self.ledger.roots, since, self._transcripts)
+            if s.session not in known and not s.place.startswith(own_runs)
+        ]
+
+        def family(provider: str, source: str) -> str:
+            return models.of(provider, session_of(provider, source)[0])[0]
+
+        rows, callers = [], None
+        for s in new:
+            if s.own:
+                rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
+            elif s.at + CALLER_WAIT_S <= read_at:
+                callers = callers or Callers(
+                    self.history.used_commands()
+                )  # another board may have added some
+                at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
+                caller, source, command = callers.find(s, at_work, family) or ("", "", "")
+                rows.append(
+                    (s.session, s.at, caller, s.provider, session_of(caller, source)[0], False, command)
+                )
+        if rows:
+            self.history.note_started(rows)
 
     def stale_holders(self, providers: list[str]):
         """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""

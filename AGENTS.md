@@ -11,5 +11,9 @@
 - Writing or changing board text (labels, alerts, Pulse rows)? Follow section 6 of the same file.
 - The extension contract for providers is in [docs/providers.md](docs/providers.md); visual design in
   [docs/design.md](docs/design.md).
+- About to merge a change that an agent wrote? Get it reviewed by a model of **another family** first: what Claude wrote goes
+  to Codex (`codex exec -m gpt-6.3-astra`, in a separate clone), what Codex wrote goes to Claude. A second session of
+  the same family does not count. Ask for one exhaustive pass, blocking defects only, and report the verdict. No quota for
+  it? Say so and ask; do not merge on a same-family review.
 - Checks before any commit: `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .`, and a
   grep of the staged diff for real emails, tokens and client ids. Test values use the 4242 convention.

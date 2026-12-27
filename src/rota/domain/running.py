@@ -40,6 +40,7 @@ class Running:
     own: tuple[tuple[str, str, int], ...] = ()  # (family, model called or "", times) inside one
     live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
+    unknown: tuple[tuple[str, int], ...] = ()  # (family called, times) where the caller is not known
 
     @property
     def working(self) -> int:
@@ -64,12 +65,29 @@ def _session(agent) -> str:
     return agent.sessions[-1] if agent.sessions else ""  # Codex: rollout names start with their time
 
 
+def _called_session(agent) -> str:
+    """The session a process was started for. Later ones are subagents inside it."""
+    return agent.sessions[0] if agent.sessions else ""
+
+
+def _known_session(agent) -> str:
+    """The session of a process that has only one. Which of several gave a command cannot be seen from outside."""
+    return agent.sessions[0] if len(agent.sessions) == 1 else ""
+
+
 def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]:
     """(key, time, caller, callee, caller's session, callee's session) of every running agent that another agent
     started."""
     by_pid = {a.pid: a for a in agents}
     return [
-        (a.key, a.started, by_pid[a.parent].provider, a.provider, _session(by_pid[a.parent]), _session(a))
+        (
+            a.key,
+            a.started,
+            by_pid[a.parent].provider,
+            a.provider,
+            _known_session(by_pid[a.parent]),
+            _called_session(a),
+        )
         for a in agents
         if a.parent in by_pid and now - a.started >= SETTLED_S
     ]
@@ -107,11 +125,16 @@ class Models:
 
 def build(agents, spend, calls=(), models: Models | None = None) -> Running:
     """`spend` rows are (provider, source, usd) of the last 15 minutes, `calls` rows (caller, callee, caller's
-    session, callee's session) of the last 7 days. Sessions that are open but idle are only counted; a tree stays
+    session, callee's session) of the last 7 days, the caller "" when it is not known. Sessions that
+    are open but idle are only counted; a tree stays
     as long as anything in it works or spent something."""
     models = models or Models()
     edges = Counter(models.subagent_calls)
+    unknown: Counter = Counter()
     for caller, callee, caller_session, callee_session in calls:
+        if not caller:
+            unknown[models.of(callee, callee_session)[0]] += 1
+            continue
         edges[models.of(caller, caller_session), models.of(callee, callee_session)] += 1
     between: Counter = Counter()
     within: Counter = Counter()
@@ -122,7 +145,7 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             between[caller[0], callee[0]] += n
     by_pid = {a.pid: a for a in agents}
     live = {
-        (models.of(up.provider, _session(up)), models.of(a.provider, _session(a)))
+        (models.of(up.provider, _session(up)), models.of(a.provider, _called_session(a)))
         for a in agents
         if (up := by_pid.get(a.parent)) is not None
     }
@@ -171,4 +194,5 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
             for p in sorted({n.provider for n in everyone})
         ),
+        tuple(unknown.most_common()),
     )

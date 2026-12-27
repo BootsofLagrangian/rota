@@ -154,7 +154,19 @@ def only(running: Running | None, provider: str) -> Running | None:
         tuple(c for c in running.own if c[0] == provider),
         running.live,
         tuple(o for o in running.open if o[0] == provider),
+        tuple(u for u in running.unknown if u[0] == provider),
     )
+
+
+def footnote(running: Running | None, graph: bool) -> str:
+    """The panel's lower border: calls that no line of the graph shows, and what the amounts mean."""
+    if running is None:
+        return ""
+    unknown = sum(n for _, n in running.unknown) if graph else 0
+    parts = [f"{unknown} more call{'s' * (unknown != 1)}, caller unknown"] if unknown else []
+    if any(r.total for r in running.roots):
+        parts.append("$ in the last 15 min")
+    return f" {' · '.join(parts)} " if parts else ""
 
 
 class RunningPanel(Widget):
@@ -186,9 +198,9 @@ class RunningPanel(Widget):
         running = only(self.app.agents, self.app.filter)
         if running is not None and running.total:
             self.border_title = f" Running now · {running.working} of {running.total} working "
-            self.border_subtitle = " $ in the last 15 min " if any(r.total for r in running.roots) else ""
         else:
-            self.border_title, self.border_subtitle = " Running now ", ""
+            self.border_title = " Running now "
+        self.border_subtitle = footnote(running, self.app.running_mode == "graph")
         return join_lines(
             self.lines(max(20, self.content_size.width or 40), max(1, self.content_size.height))
         )
