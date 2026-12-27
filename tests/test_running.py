@@ -282,10 +282,11 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     }
     tree = replace(run, calls=(), own=())
     text = [line.plain.rstrip() for line in running_lines(tree, 60, 20)]
+    assert text[0].startswith("● Claude 2 $12") and text[1].startswith("○ idle  ") and len(text) == 6
+    text = text[2:]
     assert text[0].startswith("● Claude  dir1") and text[0].endswith("$2.0")
     assert text[1].startswith("├─▶ ○ Codex  dir2  2 threads") and text[2] == "│   └─▶ ● Claude  dir3"
     assert text[3].startswith("└─▶ ● 2 subagents")
-    assert text[4] == "○ idle  Antigravity 1 · Codex 1 · Claude 1"
     assert set(run.calls) == {("claude", "codex", 3), ("codex", "claude", 1)}
     assert dict((model, n) for _, model, n in run.own) == {"claude-haiku-5-5": 2, "claude-opus-5-6": 1}
     assert run.live == {("claude", "codex"), ("codex", "claude"), ("claude", "claude")}
@@ -422,7 +423,7 @@ def test_many_alike_calls_share_a_row():
     codex = [Node("codex", f"job-{i}", i == 0, 0.5) for i in range(8)]
     parent = Node("codex", "lead", True, calls=(Node("claude", "x", True),))
     run = Running((Node("agy", "paper", True, 1.0, calls=(*codex, parent)),))
-    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)]
+    text = [line.plain.rstrip() for line in running_lines(run, 60, 20)][1:]  # under who works
     assert text[1].startswith("├─▶ ● Codex ×8  1 working") and text[1].endswith("$4.0")
     assert text[2].startswith("└─▶ ● Codex  lead") and len(text) == 4
     lead = Node("claude", "web", True, subagents=2, calls=tuple(codex[:3]))
@@ -1044,7 +1045,7 @@ def test_the_graph_takes_the_rows_there_are():
         assert text[0].split() == ["●", "Codex", "8", "$8.0"] and len(text) == min(rows, graph + 2)
     alone = Running(many, own=(("agy", "gemini-4-carbon", 5),))  # one family: its graph is one row
     text = [line.plain for line in running_lines(alone, 54, 10)]
-    assert sum("Codex" in line for line in text) == 8 and "more" not in "".join(text)
+    assert sum("Codex  p" in line for line in text) == 8 and "more" not in "".join(text)
 
 
 def test_a_device_that_comes_adds_its_week_at_once(tmp_path, monkeypatch):
@@ -1062,6 +1063,12 @@ def test_a_device_that_comes_adds_its_week_at_once(tmp_path, monkeypatch):
             board.now += passed
             numbers.append(board.panel._frame()[1])
         assert numbers[0] == before + 107 and numbers[-1] == before + 108
+        # A device may claim more new calls than it has: the number stays one.
+        fresh = tuple((f"n{i}", ("claude", "codex")) for i in range(9))
+        few = Running(calls=(("claude", "codex", 1),), own=(("claude", "", 1),))
+        app.show_agents(replace(few, tally=replace(few.tally, fresh=fresh)))
+        board.painted()
+        assert board.panel._frame()[1] == 0 and board.painted()
 
     drive(board, steps)
 

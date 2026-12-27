@@ -269,7 +269,7 @@ Calls                                             ● Claude ↻ haiku-5-5 31 ·
 
 On top, who works: by CLI how many agents, and what it cost in the last 15 minutes at API prices, sessions that
 ended included. `●` works, `○` is open but
-quiet. `g` shows them as a tree from caller to callee instead of the graph, with their working directories; a Codex process
+quiet. `g` shows a tree from caller to callee instead of the graph, with their working directories; a Codex process
 that runs several sessions says `3 threads`, and which of them started which is not known.
 Above all that, one row when old Codex sessions still use the login from before a switch.
 

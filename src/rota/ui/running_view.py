@@ -249,32 +249,30 @@ def _at_the_end(rows: list[Text], what: Text, width: int) -> None:
 
 def running_parts(running: Running | None, width: int, height: int) -> tuple[list[Text], Spot | None]:
     """Who works, in a row or two, and under it the graph of calls in all the space there is; and where the graph
-    stands, when it is there and can move. Without a graph the space is for the agents as a tree."""
+    stands, when it is there and can move. Without a graph the space is for a tree of the agents."""
     if running is None:
         return [Text("Collecting…", style=MUTED)], None
     top = summary_lines(running, width)
 
     def agents(rows: int) -> list[Text]:
-        """The tree, which also says who works. When it does not fit, or for several devices, their rows come
-        first, and then as much of it as there is space for."""
-        paid = {
-            provider for provider, _ in running.spent
-        }  # also by sessions that ended, which are in no tree
-        if not running.parts and paid <= set().union(*(root.providers() for root in running.roots)):
-            if len(tree := _work_lines(running, width, 1000)) <= rows:
-                return tree
-        rest = rows - len(top)
-        below = _work_lines(replace(running, idle=()), width, rest) if rest > 1 and running.roots else []
+        """Who works, and under it as much of the tree as there is space for."""
+        rest, tree, below = rows - len(top), replace(running, idle=()), []
+        if running.roots:
+            whole = _work_lines(tree, width, 1000)
+            if len(whole) <= rest:
+                below = whole
+            elif rest > 1:
+                below = _work_lines(tree, width, rest)
         return [*top, *below][:rows]
 
     if not (running.calls or running.own):
         return agents(height)[:height], None
     spare = height - len(top)
-    if spare < 1 and (running.parts or height < 2):
+    if spare < 1:
         return top[:height], None
     gap = spare > MIN_HEIGHT
     across = min(width, GRAPH_MAX)
-    spot = Spot((width - across) // 2, len(top) + gap, across, max(1, min(spare - gap, MAX_ROWS)), "Calls")
+    spot = Spot((width - across) // 2, len(top) + gap, across, min(spare - gap, MAX_ROWS), "Calls")
     picture = _picture(running, spot)
     total, blank = f"{running.made:,} {TITLE_CALLS}", Text("")
     today = Text(f"+{running.tally.today:,} today", f"bold {OK}") if running.tally.today else None
@@ -484,7 +482,8 @@ class RunningPanel(Widget):
             new
         ):  # on its way up by the calls that just came: fast first, then slower. A device that comes adds its
             left = max(0.0, 1 - (now - self._since) / CLIMB_S)  # whole week, which is not news
-            number -= round(sum(n for pair, n in self._came.items() if seen(pair)) * left**3)
+            came = sum(n for pair, n in self._came.items() if seen(pair))
+            number -= round(min(came, number) * left**3)
         return (
             Motion(now * FLOW_DOTS_S, live, new, beat),
             number,

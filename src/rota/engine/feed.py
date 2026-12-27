@@ -159,7 +159,8 @@ def serve(monitor, write, stop: threading.Event) -> None:
         running = pack(monitor.running(now, alone=True))
         if extra or running != said or now - said_at >= QUIET_S:
             said, said_at = running, now
+            taken = time.time()  # not before the reading, which can take long: another feed may be faster
             with turn:
                 first.set()
-                write(json.dumps({"v": VERSION, "at": now, "running": running, **extra}))
+                write(json.dumps({"v": VERSION, "at": taken, "running": running, **extra}))
         stop.wait(LOOK_S)

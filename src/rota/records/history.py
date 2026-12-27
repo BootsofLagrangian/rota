@@ -46,7 +46,9 @@ class History:
                 CREATE TABLE IF NOT EXISTS started (
                     callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT,
                     own INTEGER, command TEXT);
-                CREATE TABLE IF NOT EXISTS devices (name TEXT PRIMARY KEY, at REAL DEFAULT 0, data TEXT DEFAULT '');
+                CREATE TABLE IF NOT EXISTS devices (
+                    name TEXT PRIMARY KEY, added TEXT DEFAULT (hex(randomblob(8))), at REAL DEFAULT 0,
+                    data TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -291,9 +293,10 @@ class History:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
 
     # ── other machines: a row is a registered one ──
-    def device_names(self) -> list[str]:
+    def devices(self) -> dict[str, str]:
+        """Name → an id of the registration: a device that was removed and added again has another one."""
         with self.connect() as db:
-            return [name for (name,) in db.execute("SELECT name FROM devices ORDER BY rowid")]
+            return dict(db.execute("SELECT name, added FROM devices ORDER BY rowid").fetchall())
 
     def add_device(self, name: str) -> None:
         with self.connect() as db:
@@ -308,13 +311,13 @@ class History:
             row = db.execute("SELECT data FROM devices WHERE name = ?", (name,)).fetchone()
         return row[0] if row else ""
 
-    def remember_device(self, name: str, at: float, data: str) -> None:
+    def remember_device(self, name: str, added: str, at: float, data: str) -> None:
         """What it said last, with the time it was taken. Not when it was removed meanwhile, nor over later counts
         that another board got; far later ones are from before its clock was set back."""
         with self.connect() as db:
             db.execute(
-                "UPDATE devices SET at = ?, data = ? WHERE name = ? AND (at < ? OR at > ?)",
-                (at, data, name, at, at + 600),
+                "UPDATE devices SET at = ?, data = ? WHERE name = ? AND added = ? AND (at < ? OR at > ?)",
+                (at, data, name, added, at, at + 600),
             )
 
     def get_pref(self, key: str, default: str | None = None) -> str | None:

@@ -29,6 +29,7 @@ SSH += ("-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--")
 class Device:
     name: str
     running: Running | None = None
+    added: str = ""  # which registration this is, "" for none
     tokens: list[tuple] = field(default_factory=list)
     at: float = 0.0  # when these counts came
     taken: float = 0.0  # and when they were taken, by the clock of the device
@@ -125,13 +126,18 @@ class Devices:
 
     def sync(self) -> None:
         """Follow the registry: another terminal may have added or removed a device."""
-        names = [n for n in self.history.device_names() if NAME.fullmatch(n)]
-        # A worker ends by itself when its device was removed; that one may be here again.
-        gone = [n for n, (_, worker) in self._left.items() if n not in names or not worker.is_alive()]
+        names = {n: added for n, added in self.history.devices().items() if NAME.fullmatch(n)}
+        gone = [
+            n
+            for n, (_, worker) in self._left.items()
+            if names.get(n) != self.known[n].added or not worker.is_alive()
+        ]
         new = [n for n in names if n in gone or n not in self._left]
         if not gone and not new:
             return
-        self.known = {n: self._remembered(n) if n in new else self.known[n] for n in names}
+        self.known = {
+            n: self._remembered(n, added) if n in new else self.known[n] for n, added in names.items()
+        }
         for name in gone:
             self._left.pop(name)[0].set()
             with self._lock:
@@ -147,8 +153,8 @@ class Devices:
         self._left[device.name] = left, worker
         worker.start()
 
-    def _remembered(self, name: str) -> Device:
-        device = Device(name)
+    def _remembered(self, name: str, added: str) -> Device:
+        device = Device(name, added=added)
         try:
             data = json.loads(self.history.device_data(name))
             running, tokens = feed.unpack(data["running"]), feed.tokens(data["tokens"])
@@ -162,13 +168,13 @@ class Devices:
         data = {"running": feed.pack(device.running), "tokens": device.tokens}
         data |= {"at": device.taken, "heard": device.at}
         try:
-            self.history.remember_device(device.name, device.taken, json.dumps(data))
+            self.history.remember_device(device.name, device.added, device.taken, json.dumps(data))
         except sqlite3.Error:
             pass  # busy: there is another one in a minute
 
-    def _registered(self, name: str) -> bool:
+    def _registered(self, device: Device) -> bool:
         try:
-            return name in self.history.device_names()
+            return self.history.devices().get(device.name) == device.added
         except sqlite3.Error:
             return True  # busy: asked again before the next connection
 
@@ -213,7 +219,7 @@ class Devices:
 
     def _keep(self, device: Device, left: threading.Event) -> None:
         tries = 0
-        while not (self._stop.is_set() or left.is_set()) and self._registered(device.name):
+        while not (self._stop.is_set() or left.is_set()) and self._registered(device):
             device.connect()
             device.trouble = self._listen(device, left) or "feed ended"
             tries = 0 if device.heard else tries + 1
@@ -226,7 +232,8 @@ class Devices:
             process = subprocess.Popen(self.command(device.name), stdin=pipe, stdout=pipe, stderr=pipe)
         except OSError:
             return "no ssh here"
-        spoke, said = [time.monotonic()], bytearray()
+        began, said = time.monotonic(), bytearray()
+        spoke = [began]
         with self._lock:
             self._open[device.name] = process, spoke
 
@@ -244,8 +251,10 @@ class Devices:
                 if not line.endswith(b"\n"):
                     break  # cut off in the middle, or no line at all
                 whole = device.take(line, time.time())
-                if whole is not None or not device.heard:
+                if whole is not None:
                     spoke[0] = time.monotonic()
+                elif not device.heard:  # it still reads, which has an end
+                    spoke[0] = min(time.monotonic(), began + feed.INDEX_S)
                 if once and device.heard:
                     return ""
                 if whole and not left.is_set():

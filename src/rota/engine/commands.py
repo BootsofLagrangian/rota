@@ -603,10 +603,11 @@ def devices(history, args, console) -> int:
             console.print(f"{args.name}: {device.trouble}. Not added.")
             return 1
         history.add_device(args.name)
+        device.added = history.devices().get(args.name, "")
         asked._remember(device)
         console.print(f"{args.name} added: {device.running.made:,} calls in 7 days.")
         return 0
-    names = history.device_names()
+    names = history.devices()
     if not names:
         console.print("No other devices. Add one with: rota devices add NAME")
     for name in names:
