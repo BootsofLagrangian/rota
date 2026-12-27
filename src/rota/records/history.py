@@ -193,6 +193,7 @@ class History:
                         if calls[i][2] == callee
                         and -1 <= at - calls[i][0] <= SESSION_LAG_S
                         and caller in ("", calls[i][1])
+                        and (not caller_session or calls[i][3] in ("", caller_session))
                     ),
                     None,
                 )

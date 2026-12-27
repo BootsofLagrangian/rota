@@ -22,9 +22,9 @@ PREFIXES = {  # word in front of a command → its options that take a value
     "xargs": ("-I", "-n", "-P", "-L", "-d", "-a", "-s"),
 }
 SHELLS = {"bash", "sh", "zsh", "dash"}
-TMUX_RUNS = {  # the tmux operations that run or type what they are given
+TMUX_RUNS = {  # the tmux operations that run what they are given; what `send-keys` types may be for any program
     *("new", "new-session", "neww", "new-window", "splitw", "split-window"),
-    *("respawnp", "respawn-pane", "respawnw", "respawn-window", "send", "send-keys"),
+    *("respawnp", "respawn-pane", "respawnw", "respawn-window"),
 }
 CODEX_VALUES = {  # options of codex that take a value, before the subcommand
     *("-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval"),
@@ -118,15 +118,22 @@ def commands(text: str) -> list[list[str]]:
         words, word, quoted, _ = outer.pop()
 
 
+def _after(words: list[str], with_value: tuple[str, ...]) -> list[str]:
+    """The words behind the options, numbers and durations that a prefix takes."""
+    while words and (words[0].startswith("-") or DURATION.fullmatch(words[0])):
+        words = words[2 if words[0] in with_value else 1 :]
+    return words
+
+
 def _launch(words: list[str], agent: str, depth: int) -> int:
     while words:
         name = os.path.basename(words[0])
         if ASSIGNMENT.match(words[0]):
             words = words[1:]
+        elif name in REPEATERS:
+            return MANY if _launch(_after(words[1:], PREFIXES[name]), agent, depth) else 0
         elif name in PREFIXES:
-            words = words[1:]
-            while words and (words[0].startswith("-") or DURATION.fullmatch(words[0])):
-                words = words[2 if words[0] in PREFIXES[name] else 1 :]
+            words = _after(words[1:], PREFIXES[name])
         else:
             break
     if not words:
@@ -164,6 +171,6 @@ def launches(command: str, agent: str, depth: int = 0) -> int:
     for words in commands(command):
         loops += next((w for w in words if w not in OPENERS), "") in LOOPS
         if started := _launch(words, agent, depth):
-            count += MANY if loops or REPEATERS.intersection(words) else started
+            count += MANY if loops else started
         loops -= words[0] == "done" and loops > 0
     return min(count, MANY)

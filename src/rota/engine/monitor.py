@@ -11,7 +11,6 @@ from ..domain.contract import Provider
 from ..domain.models import ProviderState, SwitchResult
 from ..domain.rotation import Policy, decide
 from ..records.history import History
-from ..system.sessions import Callers
 
 CALLER_WAIT_S = 60  # what the caller did until this long after the start has to be in the token counts
 
@@ -48,7 +47,6 @@ class Monitor:
         self.mutex = threading.RLock()
         self._models = (0.0, None)  # (read at, which model each session ran on)
         self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
-        self._callers = Callers(self.history.used_commands())
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -241,10 +239,11 @@ class Monitor:
 
     def _note_started(self, since: float, read_at: float, models) -> None:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
-        another session. A session waits until the token counts are past its start, because they say who was at
-        work then. `models` are from the counts read at `read_at` or later."""
+        another session. The caller of a command is looked for once the token counts are past its start, because
+        they say who was at work then. `models` are from the counts read at `read_at` or later."""
         from ..domain.running import session_of
         from ..system import sessions
+        from ..system.sessions import Callers
 
         own_runs = str(
             Path.home() / ".cache" / "rota"
@@ -255,24 +254,20 @@ class Monitor:
             for s in sessions.started(self.ledger.roots, since, self._transcripts)
             if s.session not in known and not s.place.startswith(own_runs)
         ]
-        first_use = {}  # Antigravity only says when a subagent last did something
-        if any(s.provider == "agy" for s in new):
-            first_use = {session_of("agy", p)[0]: at for p, at in self.ledger.first_use("agy").items()}
 
         def family(provider: str, source: str) -> str:
             return models.of(provider, session_of(provider, source)[0])[0]
 
-        rows = []
+        rows, callers = [], None
         for s in new:
-            if s.session in first_use:
-                rows.append((s.session, min(s.at, first_use[s.session]), "agy", "agy", s.parent, True, ""))
-            elif s.at + CALLER_WAIT_S > read_at:
-                continue
-            elif s.own:
+            if s.own:
                 rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
-            else:
+            elif s.at + CALLER_WAIT_S <= read_at:
+                callers = callers or Callers(
+                    self.history.used_commands()
+                )  # another board may have added some
                 at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
-                caller, source, command = self._callers.find(s, at_work, family) or ("", "", "")
+                caller, source, command = callers.find(s, at_work, family) or ("", "", "")
                 rows.append(
                     (s.session, s.at, caller, s.provider, session_of(caller, source)[0], False, command)
                 )

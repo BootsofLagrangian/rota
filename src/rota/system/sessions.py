@@ -38,10 +38,10 @@ STAMP = re.compile(rb'"(?:timestamp|created_at)":\s*"(\d{4}-[^"]{10,40})"')
 ENTRY = re.compile(rb'"entrypoint":\s*"([^"]+)"')
 CWD = re.compile(rb'"cwd":\s*"([^"]+)"')
 TEXT = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""
-COMMENT = re.compile(rf"({TEXT})|//[^\n]*|/\*.*?\*/", re.S)
 CODE = re.compile(  # Codex runs commands from a script: tools.exec_command({workdir: "…", cmd: "…"})
     rf"""\bexec_command\s*\(\s*\{{(?:\s*["']?\w+["']?\s*:\s*(?:{TEXT}|[^,{{}}"'`]*),)*"""
-    rf"""\s*["']?cmd["']?\s*:\s*(?:String\.raw\s*)?({TEXT})""",
+    rf"""\s*["']?cmd["']?\s*:\s*(?:String\.raw\s*)?({TEXT})"""
+    rf"""|{TEXT}|//[^\n]*|/\*.*?\*/""",  # other texts and comments, whole, so that nothing inside them is found
     re.S,
 )
 ESCAPES = {"n": "\n", "t": "\t", "\n": ""}
@@ -129,29 +129,37 @@ def _claude_start(path: str, size: int) -> Started | int | None:
     return size
 
 
-def _agy(root: Path, since: float) -> list[Started]:
-    """The list has no start, only the last change; the caller of `started` knows better from the token counts."""
+def _agy(root: Path, since: float, known: dict[str, Started | int | None]) -> list[Started]:
     path = root.parent / "conversation_summaries.db"
     if not path.exists():
         return []
     day = datetime.fromtimestamp(since - 86400).strftime("%Y-%m-%d")  # stored as text, with a time zone
-    rows = _query(
+    out = []
+    for name, parent in _query(
         path,
-        "SELECT conversation_id, last_modified_time, parent_conversation_id FROM conversation_summaries "
+        "SELECT conversation_id, parent_conversation_id FROM conversation_summaries "
         "WHERE last_modified_time >= ? AND parent_conversation_id != ''",
         (day,),
-    )
-    dated = [(c, _epoch(t), parent) for c, t, parent in rows]
-    return [
-        Started("agy", c, at, "", True, parent) for c, at, parent in dated if at is not None and at >= since
-    ]
+    ):
+        if name not in known:  # the list only has the last change; the first record has the start
+            try:
+                with open(_record_file("agy", str(root / f"{name}.db")), "rb") as f:
+                    at = _dated(f.read(HEAD))
+            except OSError:
+                continue
+            if at is None:
+                continue
+            known[name] = Started("agy", name, at, "", True, parent)
+        if known[name].at >= since:
+            out.append(known[name])
+    return out
 
 
 def started(roots: dict[str, Path], since: float, known: dict) -> list[Started]:
     """Sessions since then that no person opened, oldest first. `roots` are the transcript folders; `known` is kept
     by the caller between looks, so that a transcript is opened once."""
     out: list[Started] = []
-    looks = {"codex": _codex, "claude": lambda *a: _claude(*a, known), "agy": _agy}
+    looks = {"codex": _codex, "claude": lambda *a: _claude(*a, known), "agy": lambda *a: _agy(*a, known)}
     for provider, look in looks.items():
         if provider in roots:
             try:
@@ -195,8 +203,7 @@ def _commands(provider: str, record: dict) -> list[str]:
     else:
         call = record.get("payload") or {}
         if call.get("type") == "custom_tool_call" and call.get("name") == "exec":
-            script = COMMENT.sub(lambda m: m[1] or "", call.get("input") or "")
-            return [_unquote(m[1]) for m in CODE.finditer(script)]
+            return [_unquote(m[1]) for m in CODE.finditer(call.get("input") or "") if m[1]]
         if call.get("type") != "function_call" or call.get("name") not in {
             "exec_command",
             "shell",
@@ -248,7 +255,7 @@ def _around(f, first: float, last: float):
 
 class Callers:
     """Finds who started a session. A command accounts for as many sessions as it starts, so sessions have to be
-    asked for in order of time. `used` are the commands that sessions of an earlier run were found to come from."""
+    asked for in order of time. `used` are the commands that sessions already on record were found to come from."""
 
     def __init__(self, used=()):
         self._used: Counter = Counter(used)

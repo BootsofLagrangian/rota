@@ -68,14 +68,19 @@ class Disk:
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
         return str(dated(path, max([at, *(when for when, _ in commands)])))
 
-    def agy(self, name, at, parent="", commands=()):
+    def agy(self, name, at, parent="", commands=(), began=None):
+        """A conversation that last changed at `at`."""
         with sqlite3.connect(self.roots["agy"].parent / "conversation_summaries.db") as db:
             stamp = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S.123456789+00:00")
             db.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?)", (name, stamp, parent))
         log = self.roots["agy"].parent / "brain" / name / ".system_generated" / "logs" / "transcript.jsonl"
         log.parent.mkdir(parents=True)
         log.write_text(
-            "".join(
+            json.dumps(
+                {"created_at": iso(min([began or at, *(when for when, _ in commands)])), "type": "USER_INPUT"}
+            )
+            + "\n"
+            + "".join(
                 json.dumps(
                     {
                         "created_at": iso(when),
@@ -273,7 +278,8 @@ def test_only_tools_that_run_a_command_count(disk):
     script = 'const r = await tools.exec_command({cmd: "cd web\\ncodex exec \\"go\\"", yield_time_ms: 1});'
     assert codex({"type": "custom_tool_call", "name": "exec", "input": script})
     assert not codex({"type": "custom_tool_call", "name": "apply_patch", "input": script})
-    for unused in ("// " + script, "/* " + script + " */", 'text({cmd: "codex exec demo"})'):
+    quoted = "text('tools.exec_command({cmd: \"codex exec demo\"})')"
+    for unused in ("// " + script, "/* " + script + " */", 'text({cmd: "codex exec demo"})', quoted):
         assert not codex({"type": "custom_tool_call", "name": "exec", "input": unused})
     placed = 'tools.exec_command({workdir: "https://example.test//a", "cmd": `codex exec x`})'
     assert codex({"type": "custom_tool_call", "name": "exec", "input": placed})
@@ -381,15 +387,17 @@ def test_a_caller_counts_by_the_family_it_ran_on(disk, board):
 def test_a_subagent_of_antigravity_has_its_parents_family_and_its_own_date(disk, board):
     parent = disk.agy("parent", NOW - HOUR)
     board.used("agy", parent, NOW - HOUR, "claude-opus-5-6")
-    child = disk.agy("child", NOW - HOUR, parent="parent")
-    board.used("agy", child, NOW - HOUR, "gemini-4-carbon")
-    old = disk.agy("old", NOW - HOUR, parent="parent")  # touched today, at work ten days ago
-    board.used("agy", old, NOW - 10 * DAY, "gemini-4-carbon")
-    busy = disk.agy("busy", NOW, parent="parent")  # still at work, so its last change is always just now
     week = NOW - 7 * DAY + 20 * MINUTE
-    board.used("agy", busy, week + MINUTE, "gemini-4-carbon")  # and it began right after the week did
-    board.look(NOW, week)
-    assert board.graph(week) == ({("claude", "agy", 2)}, set(), {})
+    began = {
+        "child": NOW - HOUR,
+        "busy": NOW - 5,  # still at work: the token counts have not been read since
+        "first": week + MINUTE,
+        "before": week - MINUTE,  # both changed today
+    }
+    for name, at in began.items():
+        board.used("agy", disk.agy(name, NOW, parent="parent", began=at), at, "gemini-4-carbon")
+    board.look(NOW - MINUTE, week)
+    assert board.graph(week) == ({("claude", "agy", 3)}, set(), {})
 
 
 def test_a_process_and_its_session_are_one_call(disk, board):
@@ -419,19 +427,22 @@ def test_a_session_does_not_hide_the_process_of_another_caller(disk, board):
     launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - HOUR, "codex exec a")])
     board.used("claude", launcher, NOW - HOUR, "claude-opus-5-6")
     board.history.note_calls([("boot:1:1", NOW - HOUR, "agy", "codex", "conv", "")])  # keeps no transcript
+    board.history.note_calls([("boot:2:1", NOW - HOUR, "claude", "codex", "s2", "")])  # nor this one
     disk.codex("named", NOW - HOUR + 1)
     board.look(NOW)
-    assert board.graph() == ({("agy", "codex", 1), ("claude", "codex", 1)}, set(), {})
+    assert board.graph() == ({("agy", "codex", 1), ("claude", "codex", 2)}, set(), {})
 
 
-def test_a_restart_remembers_which_commands_are_accounted_for(disk, board, tmp_path):
+def test_every_board_knows_which_commands_are_accounted_for(disk, board, tmp_path):
     launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - HOUR, "codex exec a")])
     board.used("claude", launcher, NOW - HOUR, "claude-opus-5-6")
     disk.codex("first", NOW - HOUR + 1)
     board.look(NOW)
-    disk.codex("second", NOW - HOUR + 12)
-    Board(disk, tmp_path / "state").look(NOW)
-    assert board.graph() == ({("claude", "codex", 1)}, set(), {"codex": 1})
+    open_too = Board(disk, tmp_path / "state")
+    for i, other in enumerate((open_too, board, Board(disk, tmp_path / "state"))):
+        disk.codex(f"later{i}", NOW - HOUR + 6 + i)
+        other.look(NOW)
+    assert board.graph() == ({("claude", "codex", 1)}, set(), {"codex": 3})
 
 
 def test_models_are_never_older_than_the_reading_that_admits_a_session(disk, board, monkeypatch):
