@@ -441,6 +441,11 @@ class Ledger:
         except Exception:
             return 0  # locked or half-written database: try again on the next refresh
         with self.history.connect() as db:
+            # Another board, or a feed, may have read a later state meanwhile: that one stays.
+            db.execute("BEGIN IMMEDIATE")
+            stored = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
+            if (stored and tuple(stored)) != (row and tuple(row[:2])):
+                return 0
             db.execute("DELETE FROM token_usage WHERE provider=? AND source=?", (provider, str(path)))
             db.execute("DELETE FROM recent_requests WHERE source=?", (str(path),))
             self._store_requests(db, requests)
@@ -609,7 +614,7 @@ class Ledger:
             return db.execute(
                 "SELECT provider, model, hour, SUM(input), SUM(cache_read), SUM(cache_write_5m), "
                 "SUM(cache_write_1h), SUM(output), COUNT(*) "
-                "FROM token_usage WHERE hour >= ? GROUP BY provider, model, hour",
+                "FROM token_usage WHERE hour >= ? GROUP BY provider, model, hour ORDER BY hour",
                 (hour,),
             ).fetchall()
 

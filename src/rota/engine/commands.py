@@ -602,13 +602,19 @@ def devices(history, args, console) -> int:
         if not device.heard:
             console.print(f"{args.name}: {device.trouble}. Not added.")
             return 1
+        others = [asked._remembered(name, "") for name in history.devices() if name != args.name]
+        known = {other.said.who: other.name for other in others if other.said}
+        known[history.machine_id()] = "this machine"
+        if same := known.get(device.said.who):  # its calls would count twice
+            console.print(f"{args.name} is the same as {same}. Not added.")
+            return 1
         # What it said belongs to the registration of this command, not to one that was made while it asked.
         device.added = before or history.add_device(args.name)
         asked._remember(device)
         if args.name not in history.devices():
             console.print(f"{args.name} was removed meanwhile. Not added.")
             return 1
-        console.print(f"{args.name} added: {device.running.made:,} calls in 7 days.")
+        console.print(f"{args.name} added: {device.said.running.made:,} calls in 7 days.")
         return 0
     names = history.devices()
     if not names:

@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from ..domain.running import Running, merge
+from ..domain.running import CALLS_WINDOW_S, DAY_S, FRESH_S, Running, merge
 from . import feed
 
 NAME = re.compile(r"[A-Za-z0-9][\w.@-]{0,99}")  # never an option of ssh
@@ -25,37 +25,47 @@ SSH = ("ssh", "-T", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 SSH += ("-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--")
 
 
+@dataclass(frozen=True)
+class Said:
+    """What a device told, all of one moment. It is replaced as a whole: a reader in another thread sees either all of
+    it or what was there before."""
+
+    running: Running
+    tokens: tuple = ()  # rows of the token table; those of the last answer that had them
+    at: float = 0.0  # when it came
+    taken: float = 0.0  # and when it was taken, by the clock of the device
+    who: str = ""  # an id of the machine: two names can lead to one
+    connection: int = 0  # the how many-th that gave counts; 0 when this was only remembered
+
+
 @dataclass
 class Device:
+    """One registered device. Only the thread of its connection changes it."""
+
     name: str
-    running: Running | None = None
     added: str = ""  # which registration this is, "" for none
-    tokens: list[tuple] = field(default_factory=list)
-    at: float = 0.0  # when these counts came
-    taken: float = 0.0  # and when they were taken, by the clock of the device
-    trouble: str = "connecting"  # why there are no newer ones, "" while they come
+    said: Said | None = None
+    trouble: str = "connecting"  # why nothing newer comes, "" while it does
     heard: int = 0  # answers with counts on this connection
-    connected: int = 0  # connections that gave counts
-    _old: frozenset[str] = frozenset()  # ids of the calls that were there when it connected: no news
+    _news: dict[str, tuple] = field(default_factory=dict)  # id of a new call → (when it was told, its line)
 
-    def note(self, now: float) -> str:
-        """What a reader has to know about the age of these counts; "" when they are of this moment."""
-        if self.heard and not self.trouble and now - self.at < STALE_S:
-            return ""
-        if self.running is None:
-            return self.trouble or "connecting"
-        minutes = max(0, int((now - self.at) // 60))
-        ago = (
-            f"{minutes}m"
-            if minutes < 60
-            else f"{minutes // 60}h"
-            if minutes < 48 * 60
-            else f"{minutes // 1440}d"
-        )
-        return f"{ago} ago"
-
-    def connect(self) -> None:
-        self.heard = 0
+    def now(self, now: float) -> tuple[Running | None, str]:
+        """Its counts, as far as they still belong to the week, and what a reader has to know about their age; ""
+        when they are of this moment."""
+        said, trouble = self.said, self.trouble
+        if said is None:
+            return None, trouble or "connecting"
+        age = max(0.0, now - said.at)
+        if said.connection and not trouble and age < STALE_S:
+            return said.running, ""
+        minutes = int(age // 60)
+        ago = f"{minutes}m"
+        if minutes >= 60:
+            ago = f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // 1440}d"
+        running = said.running if age < CALLS_WINDOW_S else None
+        if running is not None and age >= DAY_S:
+            running = replace(running, tally=replace(running.tally, recent=frozenset()))
+        return running, f"{ago} ago"
 
     def take(self, line: bytes, now: float) -> bool | None:
         """One line of its feed. None when it only shows that the first reading goes on; True when it had tokens:
@@ -65,17 +75,22 @@ class Device:
             raise ValueError("needs the same rota")
         if "running" not in data:
             return None
-        running, taken = feed.unpack(data["running"]), feed.amount(data["at"], 1e11)
-        tokens = feed.tokens(data["tokens"]) if "tokens" in data or not self.heard else None
-        if not self.heard:
-            self.connected += 1
-            self._old = frozenset(key for key, _ in running.tally.fresh)
-        news = tuple(row for row in running.tally.fresh if row[0] not in self._old)
-        self.running = replace(running, tally=replace(running.tally, fresh=news))
-        if tokens is not None:
-            self.tokens = tokens
-        self.at, self.taken, self.trouble, self.heard = now, taken, "", self.heard + 1
-        return tokens is not None
+        running, taken, who = (
+            feed.unpack(data["running"]),
+            feed.amount(data["at"], 1e11),
+            feed.text(data["who"]),
+        )
+        whole = "tokens" in data or not self.heard
+        tokens = tuple(feed.tokens(data["tokens"])) if whole else self.said.tokens
+        if self.heard:  # calls from before this connection are no news
+            self._news |= {key: (now, pair) for key, pair in running.tally.fresh}
+        self._news = {key: row for key, row in self._news.items() if now - row[0] < FRESH_S}
+        fresh = tuple((key, pair) for key, (_, pair) in self._news.items())
+        running = replace(running, tally=replace(running.tally, fresh=fresh))
+        connection = (self.said.connection if self.said else 0) + (not self.heard)
+        self.said = Said(running, tokens, now, taken, who, connection)
+        self.heard, self.trouble = self.heard + 1, ""
+        return whole
 
 
 def _reason(code: int | None, said: str) -> str:
@@ -123,7 +138,10 @@ class Devices:
 
     # ── the registry ──
     def start(self) -> None:
-        self.sync()
+        try:
+            self.sync()
+        except sqlite3.Error:
+            pass  # busy: the board opens all the same, and asks again in a moment
         threading.Thread(target=self._watch, name="devices", daemon=True).start()
 
     def sync(self) -> None:
@@ -156,21 +174,23 @@ class Devices:
         worker.start()
 
     def _remembered(self, name: str, added: str) -> Device:
-        device = Device(name, added=added)
+        device = Device(name, added)
         try:
             data = json.loads(self.history.device_data(name))
-            running, tokens = feed.unpack(data["running"]), feed.tokens(data["tokens"])
-            device.at, device.taken = feed.amount(data["heard"], 1e11), feed.amount(data["at"], 1e11)
+            running, tokens = feed.unpack(data["running"]), tuple(feed.tokens(data["tokens"]))
+            at, taken = feed.amount(data["heard"], 1e11), feed.amount(data["at"], 1e11)
+            device.said = Said(running, tokens, at, taken, feed.text(data["who"]))
         except (ValueError, KeyError, TypeError, sqlite3.Error):
-            return device
-        device.running, device.tokens = running, tokens
+            pass
         return device
 
     def _remember(self, device: Device) -> None:
-        data = {"running": feed.pack(device.running), "tokens": device.tokens}
-        data |= {"at": device.taken, "heard": device.at}
+        said = device.said
+        old = {key for key, _ in said.running.tally.fresh}  # no news for the next board
+        data = {"running": feed.pack(said.running, old), "tokens": said.tokens}
+        data |= {"at": said.taken, "heard": said.at, "who": said.who}
         try:
-            self.history.remember_device(device.name, device.added, device.taken, json.dumps(data))
+            self.history.remember_device(device.name, device.added, said.taken, json.dumps(data))
         except sqlite3.Error:
             pass  # busy: there is another one in a minute
 
@@ -222,7 +242,7 @@ class Devices:
     def _keep(self, device: Device, left: threading.Event) -> None:
         tries = 0
         while not (self._stop.is_set() or left.is_set()) and self._registered(device):
-            device.connect()
+            device.heard = 0
             device.trouble = self._listen(device, left) or "feed ended"
             tries = 0 if device.heard else tries + 1
             left.wait(RETRY_S[min(tries, len(RETRY_S) - 1)])
@@ -281,7 +301,7 @@ class Devices:
     # ── what they say ──
     def merged(self, here: Running, now: float) -> Running:
         known = self.known.values()
-        return merge(here, [(d.name, d.running, d.note(now)) for d in known], now) if known else here
+        return merge(here, [(d.name, *d.now(now)) for d in known], now) if known else here
 
     def tokens(self) -> list[tuple]:
-        return [row for device in self.known.values() for row in device.tokens]
+        return [row for d in self.known.values() if (said := d.said) is not None for row in said.tokens]

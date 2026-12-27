@@ -550,6 +550,8 @@ def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path, monkeyp
         assert sorted(parents, key=bool) == [None, caller.pid]  # the one started through rota has no caller
         assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]
         assert all(abs(a.started - time.time()) < 60 for a in here)
+        monkeypatch.setenv("HOME", str(tmp_path))  # the name of a home is that of its user
+        assert [a.place for a in agents.scan() if a.pid == caller.pid] == ["~"]
         dead = subprocess.Popen([codex, "0"])  # exited, not reaped yet
         time.sleep(0.3)
         assert dead.pid not in {a.pid for a in agents.scan()}

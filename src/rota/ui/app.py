@@ -211,7 +211,8 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         if (devices := self.monitor.device_state) != self._devices:  # the panel may come or go with them
             self._devices = devices
             self.arrange()
-            self.run_worker(self.refresh_pulse(), exclusive=True, group="pulse")
+            if self.states:  # else the first lookup brings Pulse, with all devices
+                self.run_worker(self.refresh_pulse(), exclusive=True, group="pulse")
 
     @property
     def sees_agents(self) -> bool:

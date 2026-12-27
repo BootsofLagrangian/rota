@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 
+from rich.cells import cell_len
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
@@ -26,6 +27,7 @@ from .theme import FG, LINE, MUTED, OK, PANEL, SOFT, WARN
 
 GRAPH_MAX = 150  # cells across
 SCORE_ROWS = 9  # rows from which the large number stands in the graph
+NAME_W = 14  # cells for the name of a device
 LABEL, TITLE_CALLS = "calls in 7 days", "calls · 7 days"  # under the large number, or behind it in the title
 # Movement. A wave runs along every line now and then, and all the time while such a call runs.
 FPS, FLOW_DOTS_S = 8, 30
@@ -228,10 +230,11 @@ def summary_lines(running: Running, width: int) -> list[Text]:
     if not running.parts:
         rows = _who(running.open, dict(running.spent), width)
         return [fit(row, width) for row in rows] or [Text("No agent is running", style=MUTED)]
-    out, name_w = [], max(len(part.name) for part in running.parts)
+    names = [fit(Text(part.name), min(NAME_W, cell_len(part.name))).plain for part in running.parts]
+    out, name_w = [], max(cell_len(name) for name in names)
     made_w = max(len(f"{part.made:,}") for part in running.parts)
-    for part in running.parts:
-        head = Text().append(f"{part.name:<{name_w}}  ", SOFT).append(f"{part.made:>{made_w},}", f"bold {FG}")
+    for name, part in zip(names, running.parts):
+        head = Text().append(f"{name:<{name_w}}  ", SOFT).append(f"{part.made:>{made_w},}", f"bold {FG}")
         head.append(" calls  ", MUTED)
         rows = _who(part.open, dict(part.spent), width - head.cell_len)
         row = rows[0] if rows else Text().append(part.note or "quiet", WARN if part.note else MUTED)

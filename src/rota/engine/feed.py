@@ -23,7 +23,7 @@ DAYS = 33  # of tokens: a month of the reader begins at most this long ago, what
 FAMILIES = {"claude", "codex", "agy"}
 ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
 LIST_MAX = 2_000  # of anything else
-_ODD = re.compile(r"[^\w .,+@/()\[\]:-]")
+_ODD = re.compile(r"[^\w .,+@/()\[\]:~-]")
 
 
 def _opaque(key: str) -> str:
@@ -31,7 +31,9 @@ def _opaque(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def pack(r: Running) -> dict:
+def pack(r: Running, told=()) -> dict:
+    """The counts, without the new calls whose ids are in `told`."""
+
     def node(n: Node) -> list:
         row = [n.provider, n.place, n.busy, n.usd, n.threads, n.subagents, n.subagents_usd]
         return [*row, [node(c) for c in n.calls]]
@@ -47,11 +49,11 @@ def pack(r: Running) -> dict:
         "spent": r.spent,
         "quarters": r.tally.quarters,
         "recent": sorted(r.tally.recent),
-        "fresh": [(_opaque(key), pair) for key, pair in r.tally.fresh[-LIST_MAX:]],
+        "fresh": [(_opaque(key), pair) for key, pair in r.tally.fresh if key not in told][:LIST_MAX],
     }
 
 
-def _text(value) -> str:
+def text(value) -> str:
     return _ODD.sub("", str(value))[:80]
 
 
@@ -91,7 +93,7 @@ def unpack(data: dict) -> Running:
         numbers = amount(usd), _count(threads), _count(subagents), amount(subagents_usd)
         return Node(
             _family(provider),
-            _text(place),
+            text(place),
             bool(busy),
             *numbers,
             tuple(node(c, depth + 1) for c in _list(calls)),
@@ -105,7 +107,7 @@ def unpack(data: dict) -> Running:
         roots=tuple(node(r) for r in _list(data["roots"])),
         idle=tuple((_family(p), _count(n)) for p, n in _list(data["idle"])),
         calls=tuple((_family(a), _family(b), _count(n)) for a, b, n in _list(data["calls"])),
-        own=tuple((_family(f), _text(m), _count(n)) for f, m, n in _list(data["own"])),
+        own=tuple((_family(f), text(m), _count(n)) for f, m, n in _list(data["own"])),
         live=frozenset(pair(p) for p in _list(data["live"])),
         open=tuple((_family(p), _count(w), _count(n)) for p, w, n in _list(data["open"])),
         unknown=tuple((_family(f), _count(n)) for f, n in _list(data["unknown"])),
@@ -113,7 +115,7 @@ def unpack(data: dict) -> Running:
         tally=Tally(
             quarters=tuple((_count(q, 2**32 // QUARTER_S), _count(n)) for q, n in _list(data["quarters"])),
             recent=frozenset(pair(p) for p in _list(data["recent"])),
-            fresh=tuple((_text(key), pair(p)) for key, p in _list(data["fresh"])),
+            fresh=tuple((text(key), pair(p)) for key, p in _list(data["fresh"])),
         ),
     )
 
@@ -126,11 +128,11 @@ def tokens(rows) -> list[tuple]:
             raise ValueError("another table")
         amounts = (amount(n or 0, 1e15) for n in numbers)
         if _count(hour) <= latest:
-            out.append((_family(provider), _text(model), hour, *amounts))
+            out.append((_family(provider), text(model), hour, *amounts))
     return out
 
 
-def _look(monitor, now: float, whole: bool) -> tuple[dict, float]:
+def _look(monitor, now: float, whole: bool) -> tuple[Running, dict, float]:
     """The counts, if `whole` with the tokens, and when they were taken. They are of that moment: when another rota
     wrote in between, they are read again. So of two feeds the later one never knows less."""
     for _ in range(10):
@@ -139,17 +141,18 @@ def _look(monitor, now: float, whole: bool) -> tuple[dict, float]:
             monitor.forget_models()  # they count the subagents, and may be a minute older than the tokens
             since = int((now - DAYS * 86400) // 3600)
             found["tokens"] = monitor.ledger.rows_since(since)[-ROWS_MAX:]
-        found["running"] = pack(monitor.running(now, alone=True))
+        running = monitor.running(now, alone=True)
         taken = time.time()
         if not whole or monitor.history.changes() == before:
             break
-    return found, taken
+    return running, found, taken
 
 
 def serve(monitor, write, stop: threading.Event) -> None:
     """Say what there is, and then what changes, until `stop`. Tokens never come without the counts of the same
     moment. The first reading can take minutes: empty lines meanwhile show that it goes on. After it only counts
-    are a sign of life, so that the reader notices when they stop."""
+    are a sign of life, so that the reader notices when they stop. A call is told as new once; those from before the
+    first counts never are."""
     first, turn = threading.Event(), threading.Lock()
 
     def reading() -> None:
@@ -165,16 +168,22 @@ def serve(monitor, write, stop: threading.Event) -> None:
                     return stop.set()
 
     threading.Thread(target=reading, daemon=True).start()
-    said, said_at, read_at = None, 0.0, 0.0
+    who, told, said, said_at, read_at = monitor.history.machine_id(), None, None, 0.0, 0.0
     while not stop.is_set():
         now = time.time()
         if whole := now - read_at >= READ_S:
             read_at = now
             monitor.ledger.scan(now)
-        found, taken = _look(monitor, now, whole)
-        if whole or found["running"] != said or now - said_at >= QUIET_S:
-            said, said_at = found["running"], now
+        running, found, taken = _look(monitor, now, whole)
+        ids = {
+            key for key, _ in running.tally.fresh
+        }  # one that is not among them any more is too old to come back
+        found["running"] = pack(running, ids if told is None else told)
+        new = found["running"].pop("fresh")
+        if whole or new or found["running"] != said or now - said_at >= QUIET_S:
+            told, said, said_at = ids, dict(found["running"]), now
+            found["running"]["fresh"] = new
             with turn:
                 first.set()
-                write(json.dumps({"v": VERSION, "at": taken, **found}))
+                write(json.dumps({"v": VERSION, "who": who, "at": taken, **found}))
         stop.wait(LOOK_S)

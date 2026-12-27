@@ -292,6 +292,12 @@ class History:
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
 
+    def machine_id(self) -> str:
+        """A random name for this machine, which says nothing about it."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO prefs VALUES ('machine', hex(randomblob(8)))")
+            return db.execute("SELECT value FROM prefs WHERE key = 'machine'").fetchone()[0]
+
     def changes(self) -> int:
         """Another number after another process has written."""
         with self.connect() as db:

@@ -217,7 +217,7 @@ class Monitor:
         """Changes when a device was added, removed, replaced under its name, or told its first counts on a new
         connection, which can be much more than what was remembered of it."""
         known = self.devices.known.values() if self.devices else ()
-        return tuple((d.name, d.added, d.connected) for d in known)
+        return tuple((d.name, d.added, (said := d.said) and said.connection) for d in known)
 
     @property
     def sees_agents(self) -> bool:
