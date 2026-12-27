@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from filelock import FileLock
@@ -48,6 +49,7 @@ class Monitor:
         self._models = (0.0, None)  # (read at, which model each session ran on)
         self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
+        self.demo_call = None  # and the calls that keep coming there
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
         try:
@@ -229,13 +231,15 @@ class Monitor:
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
             counted = self.ledger.read_at  # before the models: they may be newer than that, never older
-            models = running.Models(self.ledger.models_since(week))
+            models = running.Models(*self.ledger.models_since(week))
             try:
                 self._note_started(week, counted, models)
             except Exception:  # an extra: the calls seen as processes stay on the board without it
                 pass
             self._models = (now, models)
-        return running.build(found, spend, self.history.calls_since(week), models)
+        dated = self.history.dated_calls(week)
+        found = running.build(found, spend, [row[1:5] for row in dated], models)
+        return replace(found, tally=running.tally(dated, models, now))
 
     def _note_started(self, since: float, read_at: float, models) -> None:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by

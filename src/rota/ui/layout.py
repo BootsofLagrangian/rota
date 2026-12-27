@@ -241,9 +241,10 @@ class BoardLayoutMixin:
     def below_height(self, width: int, room: int, pulse: bool) -> int:
         """Rows the area under the cards needs: its content, never more than there is."""
         running = self.shows_running
-        inner = (width - 1) // 2 - 4 if pulse and running else width - 4
-        rows = len(self.query_one(RunningPanel).lines(inner, room - 2)) if running else 0
+        half = (width - 1) // 2 if pulse and running else width
+        rows = len(self.query_one(RunningPanel).lines(half - 4, room - 2)) if running else 0
         if pulse:
+            inner = (width - 1 - half if running else width) - 4  # an odd cell goes to the right one
             rows = max(rows, PulsePanel.rows_needed(self.pulse, inner, room - 2) if self.pulse else 7)
         return min(room, rows + 2)
 

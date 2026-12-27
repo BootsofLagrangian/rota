@@ -72,6 +72,15 @@ def short_model(model: str) -> str:
     return model.replace("claude-", "").replace("gemini-", "gem-")
 
 
+def tokens(n: float) -> str:
+    """A token count in three digits: 18.7M, 6.25B."""
+    for unit, size in (("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if n >= size * 0.9995:
+            value = n / size
+            return f"{value:.{max(0, 2 - len(str(int(value + 0.0005))) + 1)}f}{unit}"
+    return f"{n:.0f}"
+
+
 def usage_color(used, *, for_bar: bool = False):
     if used >= 90:
         return BAD

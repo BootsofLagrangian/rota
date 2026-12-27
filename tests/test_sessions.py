@@ -334,11 +334,11 @@ class Board:
 
     def look(self, read_at, since=NOW - 7 * DAY):
         self.monitor.ledger.read_at = read_at
-        self.monitor._note_started(since, read_at, Models(self.monitor.ledger.models_since(since)))
+        self.monitor._note_started(since, read_at, Models(*self.monitor.ledger.models_since(since)))
         return sorted(self.history.calls_since(since))
 
     def graph(self, since=NOW - 7 * DAY):
-        r = build([], [], self.history.calls_since(since), Models(self.monitor.ledger.models_since(since)))
+        r = build([], [], self.history.calls_since(since), Models(*self.monitor.ledger.models_since(since)))
         return set(r.calls), {(family, n) for family, _, n in r.own}, dict(r.unknown)
 
 
@@ -473,7 +473,7 @@ def test_models_are_never_older_than_the_reading_that_admits_a_session(disk, boa
     ledger, given = board.monitor.ledger, []
     ledger.read_at = 1.0
     monkeypatch.setattr("rota.system.agents.scan", lambda now: [])
-    monkeypatch.setattr(ledger, "models_since", lambda since: setattr(ledger, "read_at", 2.0) or [])
+    monkeypatch.setattr(ledger, "models_since", lambda since: setattr(ledger, "read_at", 2.0) or ([], {}))
     monkeypatch.setattr(board.monitor, "_note_started", lambda since, read_at, models: given.append(read_at))
     board.monitor.running(NOW)
     assert given == [1.0]

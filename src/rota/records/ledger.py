@@ -53,6 +53,10 @@ class Totals:
     cache_write_1h: float = 0.0
     output: float = 0.0
 
+    @property
+    def total(self) -> float:
+        return self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h + self.output
+
     def add(self, other: Totals):
         self.input += other.input
         self.cache_read += other.cache_read
@@ -177,6 +181,7 @@ class Summary:
     cache: dict[str, float] = field(default_factory=dict)  # provider → USD for cache reads (re-read context)
     tokens: dict[str, Totals] = field(default_factory=dict)
     by_model: dict[str, float] = field(default_factory=dict)  # model → USD
+    model_tokens: dict[str, Totals] = field(default_factory=dict)
     daily: list[tuple[str, float]] = field(default_factory=list)  # (label, USD) oldest → newest
     daily_split: list[tuple[str, float, float]] = field(default_factory=list)  # (label, generation, cache)
     hourly: list[float] = field(default_factory=lambda: [0.0] * 24)  # USD per local hour
@@ -616,7 +621,9 @@ class Ledger:
             summary.generation[provider] = summary.generation.get(provider, 0.0) + generation
             summary.cache[provider] = summary.cache.get(provider, 0.0) + cache
             summary.by_model[model] = summary.by_model.get(model, 0.0) + usd
-            summary.tokens.setdefault(provider, Totals()).add(Totals(inp, read, w5, w1, out))
+            used = Totals(inp, read, w5, w1, out)
+            summary.tokens.setdefault(provider, Totals()).add(used)
+            summary.model_tokens.setdefault(model, Totals()).add(used)
             local = local_hours.get(hour)
             if local is None:
                 local = local_hours[hour] = datetime.fromtimestamp(hour * 3600)
@@ -664,13 +671,31 @@ class Ledger:
                 (since,),
             ).fetchall()
 
-    def models_since(self, since: float) -> list[tuple[str, str, str, float]]:
-        """(provider, transcript, model, output tokens) since that hour."""
+    def models_since(self, since: float) -> tuple[list[tuple[str, str, str, float]], dict[str, float]]:
+        """What `domain.running.Models` is made of, read in one go so that its parts agree: (provider, transcript,
+        model, output tokens) since that hour, and when each Claude Code subagent that began since then did. That is
+        exact while its first request is on record (two days), and to the hour before that."""
+        subagents = "provider = 'claude' AND source LIKE '%/subagents/%'"
+        hour = int(since // 3600)
         with self.history.connect() as db:
-            return db.execute(
+            rows = db.execute(
                 "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
-                (int(since // 3600),),
+                (hour,),
             ).fetchall()
+            hours = db.execute(
+                f"SELECT source, min(hour) FROM token_usage WHERE {subagents} GROUP BY source HAVING max(hour) >= ?",
+                (hour,),
+            ).fetchall()
+            first = dict(
+                db.execute(
+                    f"SELECT source, min(ts) FROM recent_requests WHERE {subagents} GROUP BY source"
+                ).fetchall()
+            )
+        starts = {}
+        for source, began in hours:
+            at = first.get(source, 0.0)
+            starts[source] = at if at // 3600 == began else began * 3600.0
+        return rows, {source: at for source, at in starts.items() if at >= since}
 
     def at_work(self, first: float, last: float) -> list[tuple[str, str]]:
         """(provider, transcript) of the sessions that used tokens between the two times, to the hour."""
