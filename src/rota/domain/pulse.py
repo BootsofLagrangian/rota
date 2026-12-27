@@ -7,7 +7,7 @@ Everything here is derived from the local 7-day sample history and the plan badg
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import insights as insight_rules
 from .models import Account, ProviderState, empty_ultra_window, is_short_key
@@ -247,7 +247,7 @@ def compute(
         pulse.hourly[stamp.hour] += delta
         daily[stamp.date()] = daily.get(stamp.date(), 0.0) + delta
     for offset in range(days - 1, -1, -1):
-        day = datetime.fromtimestamp(now - offset * 86400).date()
+        day = datetime.fromtimestamp(now).date() - timedelta(offset)  # a day can have 23 or 25 hours
         label = "Today" if day == today else day.strftime("%a")
         pulse.daily.append((label, daily.get(day, 0.0)))
     for state in states:

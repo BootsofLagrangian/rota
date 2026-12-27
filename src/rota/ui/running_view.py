@@ -197,31 +197,42 @@ def _picture(
 
 
 def _who(open_agents, spent_by: dict[str, float], width: int) -> list[Text]:
-    """By CLI how many agents work and what they spent, then how many are only open: one row, or two."""
-    at_work, idle = Text(), Text()
+    """By CLI how many agents work and what they spent, then how many are only open: one row, or two. The money
+    gives way when there is no room for all of them."""
     counts = {provider: (working, open_) for provider, working, open_ in open_agents}
-    for provider in sorted(
-        {*counts, *spent_by}, key=lambda p: (-spent_by.get(p, 0), -counts.get(p, (0, 0))[0], p)
-    ):
-        color, (working, open_), usd = (
-            provider_color(provider),
-            counts.get(provider, (0, 0)),
-            spent_by.get(provider),
-        )
-        if working or usd:
-            at_work.append("  " if at_work.plain else "")
-            at_work.append("● " if working else "○ ", color).append(_name(provider), f"bold {color}")
+    order = sorted({*counts, *spent_by}, key=lambda p: (-spent_by.get(p, 0), -counts.get(p, (0, 0))[0], p))
+
+    def at_work(money_too: bool) -> Text:
+        row = Text()
+        for provider in order:
+            color, (working, open_), usd = (
+                provider_color(provider),
+                counts.get(provider, (0, 0)),
+                spent_by.get(provider),
+            )
+            if not (working or usd):
+                continue
+            row.append("  " if row.plain else "")
+            row.append("● " if working else "○ ", color).append(_name(provider), f"bold {color}")
             if working or open_:
-                at_work.append(f" {working or open_}", SOFT)
-            if usd:
-                at_work.append(f" {money(usd)}", MUTED)
+                row.append(f" {working or open_}", SOFT)
+            if usd and money_too:
+                row.append(f" {money(usd)}", MUTED)
+        return row
+
+    idle = Text()
+    for provider in order:
+        working, open_ = counts.get(provider, (0, 0))
         if quiet := open_ - working:
             idle.append(" · " if idle.plain else "○ idle  ", MUTED).append(
                 f"{_name(provider)} {quiet}", MUTED
             )
-    rows = [row for row in (at_work, idle) if row.plain]
-    if len(rows) == 2 and at_work.cell_len + 4 + idle.cell_len <= width:
-        rows = [fit(at_work, width - idle.cell_len) + idle]
+    work = at_work(True)
+    if work.cell_len > width:
+        work = at_work(False)
+    rows = [row for row in (work, idle) if row.plain]
+    if len(rows) == 2 and work.cell_len + 4 + idle.cell_len <= width:
+        rows = [fit(work, width - idle.cell_len) + idle]
     return rows
 
 
@@ -242,12 +253,24 @@ def summary_lines(running: Running, width: int) -> list[Text]:
     return out
 
 
-def _at_the_end(rows: list[Text], what: Text, width: int) -> None:
-    """Put it at the right of the first row that has space for it; else the last one gives way."""
-    room = width - what.cell_len - 2
-    lengths = [len(row.plain.rstrip()) for row in rows]
-    y = next((y for y, row in enumerate(rows) if row[: lengths[y]].cell_len <= room), len(rows) - 1)
-    rows[y] = fit(rows[y][: lengths[y]], room) + Text("  ") + what
+def _length(row: Text) -> int:
+    return cell_len(row.plain.rstrip())
+
+
+def _words(rows: list[Text]) -> list[str]:
+    return " ".join(row.plain for row in rows).split()
+
+
+def _fold(running: Running, rows: list[Text], height: int) -> list[Text]:
+    """The rows of the devices in fewer rows: the last one stands for those that have none."""
+    if len(rows) <= height:
+        return rows
+    rest = running.parts[height - 1 :]
+    text = f"+{len(rest)} devices" if height > 1 else f"{len(rest)} devices"
+    row = Text().append(f"{text}  ", SOFT).append(f"{sum(part.made for part in rest):,}", f"bold {FG}")
+    working = sum(at_work for part in rest for _, at_work, _ in part.open)
+    row.append(f" calls  {working} working" if working else " calls", MUTED)
+    return [*rows[: height - 1], fit(row, rows[0].cell_len)]
 
 
 def running_parts(running: Running | None, width: int, height: int) -> tuple[list[Text], Spot | None]:
@@ -268,6 +291,8 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
                 below = _work_lines(tree, width, rest)
         return [*top, *below][:rows]
 
+    if running.parts:
+        top = _fold(running, top, height)
     if not (running.calls or running.own):
         return agents(height)[:height], None
     spare = height - len(top)
@@ -279,29 +304,43 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
     picture = _picture(running, spot)
     total, blank = f"{running.made:,} {TITLE_CALLS}", Text("")
     today = Text(f"+{running.tally.today:,} today", f"bold {OK}") if running.tally.today else None
-    if len(picture) == 1:  # a line says it all
-        title = " · ".join([total, *([today.plain] if today else [])])
-        return [*agents(height - 1), *_picture(running, replace(spot, title=title))], None
+    titles = [f"{x} · {today.plain}" for x in (total, total.removesuffix(" · 7 days"))] if today else []
+
+    def titled(title: str) -> tuple[Spot, list[Text]]:
+        s = replace(spot, title=title)
+        return s, _picture(running, s)
+
+    if len(picture) == 1:  # a line says it all, if it can
+        lines = [titled(title)[1] for title in (*titles, total)]
+        return [*agents(height - 1), *next((x for x in lines if "…" not in x[0].plain), lines[0])], None
     if not any(LABEL in row.plain for row in picture):  # no room for the number between the lines
-        spot = replace(spot, title=total)
-        picture = _picture(running, spot)
-    if today and not any(" today" in row.plain for row in picture):
-        if running.parts:  # in a row it would seem to be the count of that device
-            longer = replace(spot, title=f"{spot.title} · {today.plain}")
-            rows, own = _picture(running, longer), picture[0].plain[len(spot.title) :].split()
-            if rows[0].plain[len(longer.title) :].split() == own:
-                spot, picture = longer, rows
-            elif gap:
-                blank = fit(Text(""), width - today.cell_len) + today
-            else:  # the names of models give way, but never the calls at the top node
-                shorter = replace(spot, title=longer.title.replace(" · 7 days", ""))
-                rows = _picture(running, shorter)
-                if len(rows) > 1 and ("↻" in own) == ("↻" in rows[0].plain):
-                    spot, picture = shorter, rows
+        for title in (total, total.removesuffix(" · 7 days")):
+            named = titled(title)
+            if len(named[1]) > 1:
+                break
         else:
-            closer = summary_lines(running, width - today.cell_len - 2)
-            top = closer if len(closer) == len(top) == 1 else top
-            _at_the_end(top, today, width)
+            return [*agents(height - 1), *titled((*titles, total)[0])[1]], None
+        spot, picture = named
+    if today is None or any(" today" in row.plain for row in picture):
+        return [*top, *([blank] * gap), *(Text(" " * spot.x) + row for row in picture)], spot
+    # Today's calls go where nothing gives way to them; in the row of a device they would seem to be those of it.
+    room = width - today.cell_len - 2
+    own = picture[0].plain[len(spot.title) :].split()  # the top node and its calls
+    closer = [] if running.parts else summary_lines(running, room)
+    if closer and len(closer) == len(top) and _words(closer) == _words(top):
+        top = [fit(closer[0], room) + Text("  ") + today, *closer[1:]]
+    elif closer and len(top) > 1 and _length(top[-1]) <= room:
+        top[-1] = fit(top[-1][: len(top[-1].plain.rstrip())], room) + Text("  ") + today
+    else:
+        longer, rows = titled(f"{spot.title} · {today.plain}")
+        if rows[0].plain[len(longer.title) :].split() == own:
+            spot, picture = longer, rows
+        elif gap:
+            blank = fit(Text(""), width - today.cell_len) + today
+        else:  # the names of models give way, but never the calls at the top node
+            shorter, rows = titled(longer.title.replace(" · 7 days", ""))
+            if len(rows) > 1:
+                spot, picture = shorter, rows
     return [*top, *([blank] * gap), *(Text(" " * spot.x) + row for row in picture)], spot
 
 
@@ -444,7 +483,7 @@ class RunningPanel(Widget):
         """New counts: let the number climb and light up the lines that got a call."""
         new, now = arrived(self._known, running) if self._known is not None else {}, time.monotonic()
         if running is not None:
-            self._known = {*(self._known or ()), *(key for key, _ in running.tally.fresh)}
+            self._known = {key for key, _ in running.tally.fresh}  # one that leaves is too old to come back
         if new:
             self._new = {k: v for k, v in self._new.items() if now - v[1] < GLOW_S}
             self._new.update({pair: (n, now) for pair, n in new.items()})

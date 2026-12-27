@@ -268,31 +268,31 @@ class Monitor:
         own_runs = str(
             Path.home() / ".cache" / "rota"
         )  # `rota doctor` starts agents too, but no agent called them
-        known = self.history.started_sessions()
-        new = [
+        found = [
             s
             for s in sessions.started(self.ledger.roots, since, self._transcripts)
-            if s.session not in known and not s.place.startswith(own_runs)
+            if not s.place.startswith(own_runs)
         ]
 
         def family(provider: str, source: str) -> str:
             return models.of(provider, session_of(provider, source)[0])[0]
 
-        rows, callers = [], None
-        for s in new:
-            if s.own:
-                rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
-            elif s.at + CALLER_WAIT_S <= read_at:
-                callers = callers or Callers(
-                    self.history.used_commands()
-                )  # another board may have added some
-                at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
-                caller, source, command = callers.find(s, at_work, family) or ("", "", "")
-                rows.append(
-                    (s.session, s.at, caller, s.provider, session_of(caller, source)[0], False, command)
-                )
-        if rows:
-            self.history.note_started(rows)
+        for _ in range(5):  # again when another process wrote meanwhile; what is left over comes in a minute
+            version = self.history.changes()
+            known, rows, callers = self.history.started_sessions(), [], None
+            for s in found:
+                if s.session in known:
+                    continue
+                if s.own:
+                    rows.append((s.session, s.at, s.provider, s.provider, s.parent, True, ""))
+                elif s.at + CALLER_WAIT_S <= read_at:
+                    callers = callers or Callers(self.history.used_commands())
+                    at_work = self.ledger.at_work(s.at - 180, s.at + CALLER_WAIT_S)
+                    caller, source, command = callers.find(s, at_work, family) or ("", "", "")
+                    session = session_of(caller, source)[0]
+                    rows.append((s.session, s.at, caller, s.provider, session, False, command))
+            if not rows or self.history.note_started(rows, version):
+                return
 
     def stale_holders(self, providers: list[str]):
         """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""

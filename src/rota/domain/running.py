@@ -43,13 +43,13 @@ class Tally:
     today: int = 0
     best: int = 0  # the most on one earlier day of the week
     best_day: float = 0.0  # a time on it
-    # (caller, callee) families with a call in the last 24 hours
-    recent: frozenset[tuple[str, str]] = frozenset()
+    recent: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) with a call in the last 24 hours
     # (id, (caller, callee) families) of the calls of the last minutes
     fresh: tuple[tuple[str, tuple[str, str]], ...] = ()
     # (quarter of an hour since 1970, calls): what `today` and `best` come from. A day begins on a quarter in every
     # time zone, so that a board can count the calls of another machine by its own days.
     quarters: tuple[tuple[int, int], ...] = ()
+    last: tuple[tuple[tuple[str, str], float], ...] = ()  # when each pair had its last call: for `recent`
 
 
 @dataclass(frozen=True)
@@ -174,17 +174,17 @@ def tally(calls, models: Models, now: float) -> Tally:
         if (found := models.subagent(source)) is not None:
             pairs.append((at, source, (found[0][0], found[1][0])))
     quarters: Counter = Counter()
-    recent, fresh = set(), []
+    last, fresh = {}, []
     for at, key, pair in pairs:
         quarters[int(at // QUARTER_S)] += 1
-        if pair[0] and pair[0] != pair[1] and at >= now - DAY_S:
-            recent.add(pair)
+        if pair[0] and pair[0] != pair[1]:
+            last[pair] = max(at, last.get(pair, at))
         if at >= now - FRESH_S:
             fresh.append((key, pair))
-    return by_day(quarters, now, frozenset(recent), tuple(fresh))
+    return by_day(quarters, now, last, tuple(fresh))
 
 
-def by_day(quarters, now: float, recent=frozenset(), fresh=()) -> Tally:
+def by_day(quarters, now: float, last=(), fresh=()) -> Tally:
     """Today, and the best of the days before it, in the time zone of this machine and within the last 7 days."""
     days: Counter = Counter()
     kept = {
@@ -197,7 +197,9 @@ def by_day(quarters, now: float, recent=frozenset(), fresh=()) -> Tally:
     today = days.pop(date.fromtimestamp(now), 0)
     best, best_day = max(((n, day) for day, n in days.items()), default=(0, None))
     at = datetime.combine(best_day, datetime.min.time()).timestamp() if best_day else 0.0
-    return Tally(today, best, at, recent, fresh, tuple(sorted(kept.items())))
+    last = dict(last)
+    recent = frozenset(pair for pair, when in last.items() if when >= now - DAY_S)
+    return Tally(today, best, at, recent, fresh, tuple(sorted(kept.items())), tuple(sorted(last.items())))
 
 
 def made_with(r: Running, family: str) -> int:
@@ -227,8 +229,11 @@ def merge(here: Running, others, now: float) -> Running:
     everyone = [here, *(r for _, r in there)]
     speaking = [here, *(r for _, r in now_there)]
     quarters: Counter = Counter()
+    last: dict[tuple[str, str], float] = {}
     for r in everyone:
         quarters.update(dict(r.tally.quarters))
+        for pair, when in r.tally.last:
+            last[pair] = max(when, last.get(pair, when))
     fresh = [
         *here.tally.fresh,
         *((f"{name}:{key}", pair) for name, r in there for key, pair in r.tally.fresh),
@@ -250,7 +255,7 @@ def merge(here: Running, others, now: float) -> Running:
         frozenset().union(*(r.live for r in speaking)),
         tuple((p, opened[p, "working"], opened[p, "open"]) for p in providers),
         add(row for r in everyone for row in r.unknown),
-        by_day(quarters, now, frozenset().union(*(r.tally.recent for r in everyone)), tuple(fresh)),
+        by_day(quarters, now, last, tuple(fresh)),
         (part("here", here, ""), *(part(*other) for other in others)),
         add(row for r in speaking for row in r.spent),
     )

@@ -14,16 +14,35 @@ import threading
 import time
 
 from ..domain.running import QUARTER_S, Node, Running, Tally
+from ..system.machine import machine_id
 
 VERSION = 1
 INDEX_S = 1800  # the first reading of all transcripts may take this long
 LOOK_S, READ_S = 5, 60  # look at the processes, read the transcripts,
 QUIET_S = 30  # and say something at least this often
+TIDY_S = 3600
 DAYS = 33  # of tokens: a month of the reader begins at most this long ago, whatever its time zone
 FAMILIES = {"claude", "codex", "agy"}
 ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
 LIST_MAX = 2_000  # of anything else
 _ODD = re.compile(r"[^\w .,+@/()\[\]:~-]")
+_MODEL = re.compile(r"[\w.-]{1,64}(:\d{1,4})?", re.ASCII)
+_VENDOR = re.compile(
+    r"(?:[a-z]{2,8}\.)?(?:anthropic|openai|google|meta|amazon|mistral|deepseek|qwen)\.[\w.:-]+"
+)
+
+
+def model(name: str) -> str:
+    """A model's name as it may leave the machine: a public one. One can also be configured as a path, an address or
+    a cloud resource with an account in it; of those only the vendor's name at the end is told, if there is one."""
+    if not name.startswith("arn:") and _MODEL.fullmatch(name) and not re.search(r"\d{10}", name):
+        return name
+    if name.startswith("ft:"):  # a fine-tuned one: base model, organisation, own name
+        base = name.split(":")[1]
+        return base if _MODEL.fullmatch(base) else "other"
+    end = name.rsplit("/", 1)[-1]
+    known = name.startswith("arn:") and _VENDOR.fullmatch(end) and _MODEL.fullmatch(end)
+    return end if known else ("other" if name else "")
 
 
 def _opaque(key: str) -> str:
@@ -42,19 +61,32 @@ def pack(r: Running, told=()) -> dict:
         "roots": [node(n) for n in r.roots],
         "idle": r.idle,
         "calls": r.calls,
-        "own": r.own,
+        "own": [(family, model(name), n) for family, name, n in r.own],
         "unknown": r.unknown,
         "live": sorted(r.live),
         "open": r.open,
         "spent": r.spent,
         "quarters": r.tally.quarters,
-        "recent": sorted(r.tally.recent),
+        "last": r.tally.last,
         "fresh": [(_opaque(key), pair) for key, pair in r.tally.fresh if key not in told][:LIST_MAX],
     }
 
 
+def pack_tokens(rows) -> list[tuple]:
+    """Rows of the token table, the oldest left out when there are too many."""
+    return [(provider, model(name), *rest) for provider, name, *rest in rows[-ROWS_MAX:]]
+
+
 def text(value) -> str:
-    return _ODD.sub("", str(value))[:80]
+    if not isinstance(value, str):
+        raise ValueError("no text")
+    return _ODD.sub("", value)[:80]
+
+
+def _flag(value) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("neither yes nor no")
+    return value
 
 
 def _family(value) -> str:
@@ -94,10 +126,16 @@ def unpack(data: dict) -> Running:
         return Node(
             _family(provider),
             text(place),
-            bool(busy),
+            _flag(busy),
             *numbers,
             tuple(node(c, depth + 1) for c in _list(calls)),
         )
+
+    def opened(row) -> tuple[str, int, int]:
+        provider, working, total = row
+        if _count(working) > _count(total):
+            raise ValueError("more at work than there are")
+        return _family(provider), working, total
 
     def pair(row) -> tuple[str, str]:
         caller, callee = row
@@ -107,14 +145,14 @@ def unpack(data: dict) -> Running:
         roots=tuple(node(r) for r in _list(data["roots"])),
         idle=tuple((_family(p), _count(n)) for p, n in _list(data["idle"])),
         calls=tuple((_family(a), _family(b), _count(n)) for a, b, n in _list(data["calls"])),
-        own=tuple((_family(f), text(m), _count(n)) for f, m, n in _list(data["own"])),
+        own=tuple((_family(f), model(text(m)), _count(n)) for f, m, n in _list(data["own"])),
         live=frozenset(pair(p) for p in _list(data["live"])),
-        open=tuple((_family(p), _count(w), _count(n)) for p, w, n in _list(data["open"])),
+        open=tuple(opened(row) for row in _list(data["open"])),
         unknown=tuple((_family(f), _count(n)) for f, n in _list(data["unknown"])),
         spent=tuple((_family(p), amount(usd)) for p, usd in _list(data["spent"])),
         tally=Tally(
             quarters=tuple((_count(q, 2**32 // QUARTER_S), _count(n)) for q, n in _list(data["quarters"])),
-            recent=frozenset(pair(p) for p in _list(data["recent"])),
+            last=tuple((pair(p), amount(at, 1e11)) for p, at in _list(data["last"])),
             fresh=tuple((text(key), pair(p)) for key, p in _list(data["fresh"])),
         ),
     )
@@ -123,29 +161,13 @@ def unpack(data: dict) -> Running:
 def tokens(rows) -> list[tuple]:
     """Rows of the token table as another device sent them, without those of a future hour."""
     out, latest = [], int(time.time() // 3600) + 1
-    for provider, model, hour, *numbers in _list(rows, ROWS_MAX):
+    for provider, name, hour, *numbers in _list(rows, ROWS_MAX):
         if len(numbers) != 6:
             raise ValueError("another table")
-        amounts = (amount(n or 0, 1e15) for n in numbers)
+        amounts = [amount(0 if n is None else n, 1e15) for n in numbers]  # a sum of nothing is null
         if _count(hour) <= latest:
-            out.append((_family(provider), text(model), hour, *amounts))
+            out.append((_family(provider), model(text(name)), hour, *amounts))
     return out
-
-
-def _look(monitor, now: float, whole: bool) -> tuple[Running, dict, float]:
-    """The counts, if `whole` with the tokens, and when they were taken. They are of that moment: when another rota
-    wrote in between, they are read again. So of two feeds the later one never knows less."""
-    for _ in range(10):
-        before, found = monitor.history.changes(), {}
-        if whole:
-            monitor.forget_models()  # they count the subagents, and may be a minute older than the tokens
-            since = int((now - DAYS * 86400) // 3600)
-            found["tokens"] = monitor.ledger.rows_since(since)[-ROWS_MAX:]
-        running = monitor.running(now, alone=True)
-        taken = time.time()
-        if not whole or monitor.history.changes() == before:
-            break
-    return running, found, taken
 
 
 def serve(monitor, write, stop: threading.Event) -> None:
@@ -168,22 +190,43 @@ def serve(monitor, write, stop: threading.Event) -> None:
                     return stop.set()
 
     threading.Thread(target=reading, daemon=True).start()
-    who, told, said, said_at, read_at = monitor.history.machine_id(), None, None, 0.0, 0.0
+    who, told, said = machine_id(), None, None
+    said_at = read_at = tidied_at = float("-inf")  # on a clock that nobody sets back
     while not stop.is_set():
-        now = time.time()
-        if whole := now - read_at >= READ_S:
-            read_at = now
-            monitor.ledger.scan(now)
-        running, found, taken = _look(monitor, now, whole)
-        ids = {
-            key for key, _ in running.tally.fresh
-        }  # one that is not among them any more is too old to come back
-        found["running"] = pack(running, ids if told is None else told)
-        new = found["running"].pop("fresh")
-        if whole or new or found["running"] != said or now - said_at >= QUIET_S:
-            told, said, said_at = ids, dict(found["running"]), now
-            found["running"]["fresh"] = new
+        clock = time.monotonic()
+        if clock - tidied_at >= TIDY_S:  # a machine without a board has nothing else that does it
+            tidied_at = clock
+            monitor.history.forget_old_calls(time.time())
+        if whole := clock - read_at >= READ_S:
+            read_at = clock
+            monitor.ledger.scan(time.time())
+        for tries in range(10):
+            version, now, found = monitor.history.changes(), time.time(), {}
+            if whole:
+                monitor.forget_models()  # they count the subagents, and may be a minute older than the tokens
+                since = int((now - DAYS * 86400) // 3600)
+                found["tokens"] = pack_tokens(monitor.ledger.rows_since(since))
+            running = monitor.running(now, alone=True)
+            ids = {key for key, _ in running.tally.fresh}  # one that is missing now is too old to come back
+            counts = pack(running, ids if told is None else told)
+            new = counts.pop("fresh")
+            if not (whole or new or counts != said or clock - said_at >= QUIET_S):
+                break
+            # Of two feeds the one with the higher number never knows less. Another rota that writes all the time
+            # cannot keep this one from answering: then the next minute puts it right.
+            stamp = monitor.history.stamp(version if tries < 9 else None)
+            if stamp is None:
+                continue
+            told, said, said_at = ids, counts, clock
             with turn:
                 first.set()
-                write(json.dumps({"v": VERSION, "who": who, "at": taken, **found}))
+                line = {
+                    "v": VERSION,
+                    "who": who,
+                    "stamp": stamp,
+                    "running": {**counts, "fresh": new},
+                    **found,
+                }
+                write(json.dumps(line))
+            break
         stop.wait(LOOK_S)

@@ -119,7 +119,7 @@ def scan(now: float | None = None) -> list[Agent] | None:
             up = table[up][1]
         return None
 
-    out, home = [], str(Path.home())
+    out, home = [], os.path.realpath(Path.home())  # as /proc gives it
     for pid, (name, _, ticks) in table.items():
         provider = NAMES.get(name)
         if provider is None:

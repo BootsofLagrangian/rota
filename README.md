@@ -316,14 +316,15 @@ macmini   39 calls  12m ago
 
 While a board is open it keeps one ssh connection to each device, on which `rota feed` writes counts, model names and the
 names of working directories (`~` for the home directory): 3 to 14 KB a minute, and less than one KB when something changes,
-so a call shows up within seconds. No account, login, address, transcript, path or command is sent; the id that tells one new
-call from another is a hash, the one that tells one machine from another is random, and an error is told by its kind only.
-What comes in is checked, and a board that gets no counts for 90 seconds connects again.
+so a call shows up within seconds. No account, login, address, transcript, path or command is sent, also when a model is
+configured as one of those; the id that tells one new call from another is a hash, the one that tells one machine from
+another is random, and an error is told by its kind only. What comes in is checked, and a board that gets no counts for 90
+seconds connects again.
 
 A device that is off keeps the calls it told last, with their age, until they are a week old; its tokens stay in the months
 they belong to. "Today" and "this month" are those of the machine you look at. A machine counts once: `add` refuses a second
-name for one that is there already, and the one you are on. On macOS there is no process list, so its row says only what was
-spent.
+name for one that is there already, and the one you are on. A name that leads to another machine by now has to be added
+again. On macOS there is no process list, so its row says only what was spent.
 
 ## Account insights
 

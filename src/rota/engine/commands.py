@@ -584,7 +584,8 @@ def feed(data_dir) -> int:
 
 def devices(history, args, console) -> int:
     """List, add or remove the machines that the board adds to this one."""
-    from .devices import NAME, Devices
+    from ..system.machine import machine_id
+    from .devices import NAME, Devices, saved
 
     if args.devices_command == "remove":
         if not history.remove_device(args.name):
@@ -596,23 +597,18 @@ def devices(history, args, console) -> int:
         if not NAME.fullmatch(args.name):
             console.print("That is not a name for ssh.")
             return 1
-        asked, before = Devices(history), history.devices().get(args.name)
+        before = history.devices().get(args.name, ("",))[0]
         with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
-            device = asked.ask(args.name)
+            device = Devices(history).ask(args.name)
         if not device.heard:
-            console.print(f"{args.name}: {device.trouble}. Not added.")
-            return 1
-        others = [asked._remembered(name, "") for name in history.devices() if name != args.name]
-        known = {other.said.who: other.name for other in others if other.said}
-        known[history.machine_id()] = "this machine"
-        if same := known.get(device.said.who):  # its calls would count twice
-            console.print(f"{args.name} is the same as {same}. Not added.")
-            return 1
-        # What it said belongs to the registration of this command, not to one that was made while it asked.
-        device.added = before or history.add_device(args.name)
-        asked._remember(device)
-        if args.name not in history.devices():
-            console.print(f"{args.name} was removed meanwhile. Not added.")
+            why = f": {device.trouble}"
+        elif device.who == machine_id():
+            why = " is this machine"
+        else:
+            why = history.register_device(args.name, device.who, *saved(device.said), before)
+            why = why and f" {why}"
+        if why:
+            console.print(f"{args.name}{why}. Not added.")
             return 1
         console.print(f"{args.name} added: {device.said.running.made:,} calls in 7 days.")
         return 0

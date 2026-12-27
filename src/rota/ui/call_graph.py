@@ -23,7 +23,10 @@ TWO_LANES = 7  # rows from which the two lower nodes get a lane per direction
 OWN_ROW = 7  # rows from which the own calls of the lower nodes stand in a row under them
 CLEAR = ((4, 1), (3, 1), (3, 0), (2, 0))  # (cells, rows) that stay free around a text in the graph, at best
 BUSY = 50  # calls from which a line is drawn double
-BETWEEN = 18  # cells that stay free between the two lower nodes
+BETWEEN, CLOSER = (
+    18,
+    10,
+)  # cells that stay free between the two lower nodes, and when their own calls need the room
 SHIFT = 4  # cells that the top node may move for its own calls
 NODES = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
 TITLE = "Calls · 7 days"
@@ -169,6 +172,12 @@ class _Canvas:
         return row.append(run, last)
 
 
+def _shown(model: str) -> str:
+    """A model's short name; one cell per character, since the graph is laid out by characters."""
+    name = short_model(model)
+    return name if name.isascii() and name.isprintable() else "other"
+
+
 def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:
     """`↻ haiku-5-5 31 · opus-5-6 12 · +4`: the family's own models by count, as many as fit. `before` puts them
     on the other side of the node: `31 haiku-5-5 ↻`. Calls whose model is not known only count."""
@@ -176,7 +185,7 @@ def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> st
     nameless = sum(n for family, m, n in own if family == node and not m)
     for shown in range(min(most, len(models)), -1, -1):
         rest = nameless + sum(n for _, n in models[shown:])
-        parts = [f"{short_model(m)} {n}" for m, n in models[:shown]]
+        parts = [f"{_shown(m)} {n}" for m, n in models[:shown]]
         if rest:
             parts.append(f"+{rest}" if shown else str(rest))
         text = " · ".join(parts) + " ↻ " if before else " ↻ " + " · ".join(parts)
@@ -315,7 +324,7 @@ def _one_line(calls, own, width: int, title: str = TITLE) -> Text:
         row.append(" · " if i else "  ", style=MUTED)
         row.append(NODES[a][2:], style=provider_color(a))
         row.append(" ↻" if a == b else " → ", style=MUTED)
-        row.append((model and f" {short_model(model)}") if a == b else NODES[b][2:], style=provider_color(b))
+        row.append((model and f" {_shown(model)}") if a == b else NODES[b][2:], style=provider_color(b))
         row.append(f" {n}", style=FG)
     return fit(row, width)
 
@@ -369,7 +378,9 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
     canvas.put(0, 0, title, f"bold {FG}")
     at, beside = {}, {}  # {node: (left cell, row, name)}, {node: its own calls}
     # Beside each other they need enough distance for the lines between them.
-    room = width - 2 - sum(len(NODES[node]) for node in below) - BETWEEN
+    room = width - 2 - sum(len(NODES[node]) for node in below)
+    least = 0 if row else sum(len(_own_calls(own, node, width, 0)) for node in below)  # only the counts
+    room = max(room - BETWEEN, min(room - CLOSER, least))
     for node in below[1:]:  # the right one leaves the left one what it needs, up to half
         need = len(_own_calls(own, below[0], room, 1, before=True))
         beside[node] = "" if row else _own_calls(own, node, room - min(need, room // 2), 1)
@@ -388,6 +399,9 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
     first = max(len(title) + 2, middle - SHIFT) if below else len(title) + 2
     beside[top] = _own_calls(own, top, width - first - len(name), 3)
     at[top] = (max(first, min(middle, width - len(name) - len(beside[top]))), 0, name)
+    said = {top: beside[top], **(dict(zip(below, under)) if row else {node: beside[node] for node in below})}
+    if any(n and not said[node] for node, _, n in own):
+        return _one_line(calls, own, width, title)  # it says less, and says so
 
     def color(caller: str, callee: str) -> str:
         bright, pair = provider_color(caller), (caller, callee)

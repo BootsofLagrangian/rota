@@ -143,7 +143,7 @@ async def test_old_sessions_come_first_and_a_filter_keeps_only_its_trees(tmp_pat
         assert (
             text.startswith("Codex 7 requests from old sessions billed to #2") and "example.test" not in text
         )
-        assert "● Claude 2 $4.9" in text and "● Antigravity 1 $0.3" in text
+        assert "● Claude 2" in text and "● Antigravity 1" in text
         await pilot.click("#filter-agy")
         await settle(app, pilot)
         text = app.query_one("#running").render().plain
@@ -551,6 +551,10 @@ def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path, monkeyp
         assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]
         assert all(abs(a.started - time.time()) < 60 for a in here)
         monkeypatch.setenv("HOME", str(tmp_path))  # the name of a home is that of its user
+        assert [a.place for a in agents.scan() if a.pid == caller.pid] == ["~"]
+        link = tmp_path.with_name(tmp_path.name + "-link")
+        link.symlink_to(tmp_path)
+        monkeypatch.setenv("HOME", str(link))
         assert [a.place for a in agents.scan() if a.pid == caller.pid] == ["~"]
         dead = subprocess.Popen([codex, "0"])  # exited, not reaped yet
         time.sleep(0.3)
@@ -1048,6 +1052,19 @@ def test_the_graph_takes_the_rows_there_are():
     alone = Running(many, own=(("agy", "gemini-4-carbon", 5),))  # one family: its graph is one row
     text = [line.plain for line in running_lines(alone, 54, 10)]
     assert sum("Codex  p" in line for line in text) == 8 and "more" not in "".join(text)
+
+
+def test_the_panel_forgets_ids_that_cannot_come_back(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+
+    async def steps(pilot):
+        app = board.app
+        for n in range(4):
+            fresh = tuple((f"{n}-{i}", ("claude", "codex")) for i in range(50))
+            app.show_agents(replace(app.agents, tally=replace(app.agents.tally, fresh=fresh)))
+        assert board.panel._known == {f"3-{i}" for i in range(50)}
+
+    drive(board, steps)
 
 
 def test_a_device_that_comes_adds_its_week_at_once(tmp_path, monkeypatch):

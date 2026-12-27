@@ -368,6 +368,27 @@ def test_the_board_adds_them_to_the_calls_it_saw(disk, board, tmp_path):
     assert board.history.calls_since(0) == [] and board.history.started_sessions() == set()
 
 
+def test_two_boards_at_the_same_time_find_the_same_callers(disk, board, tmp_path, monkeypatch):
+    launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - 2 * HOUR, "codex exec 'a'; codex exec 'b'")])
+    first, second = disk.codex("a", NOW - 2 * HOUR + 2), disk.codex("b", NOW - 2 * HOUR + 3)
+    alone, other = Board(disk, tmp_path / "alone"), Board(disk, tmp_path / "state")
+    for each in (board, alone):
+        each.used("claude", launcher, NOW - 2 * HOUR, "claude-opus-5-6")
+    expected = [("claude", "codex", "s1", first), ("claude", "codex", "s1", second)]
+    assert alone.look(NOW) == expected
+    with alone.history.connect() as db:
+        row = db.execute("SELECT * FROM started WHERE callee_session = ?", (first,)).fetchone()
+    used, done = board.history.used_commands, []
+
+    def late():  # the other one stores the first session after this one has looked which are known
+        if not done:
+            done.append(other.history.note_started([row]))
+        return used()
+
+    monkeypatch.setattr(board.history, "used_commands", late)
+    assert board.look(NOW) == expected and done == [True]
+
+
 def test_a_caller_counts_by_the_family_it_ran_on(disk, board):
     """Antigravity runs Claude and Gemini models. Where sessions of both gave a command, no line is drawn."""
     for name, model in (

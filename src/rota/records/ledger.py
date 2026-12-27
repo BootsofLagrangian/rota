@@ -12,7 +12,7 @@ import json
 import os
 import statistics
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .prices import BUILTIN as PRICES  # noqa: F401  (kept for backwards compatibility)
@@ -206,6 +206,10 @@ class CodexCreditStats:
     )  # account_id → (overage_sessions, overage_usd)
 
 
+class _Overtaken(Exception):
+    """Another process wrote about the same file first."""
+
+
 class Ledger:
     def __init__(
         self,
@@ -219,7 +223,7 @@ class Ledger:
         self.roots = ROOTS if roots is None else roots
         self.max_age = max_age_days * 86400
         self.read_at = 0.0  # when the last complete scan of this run began
-        with history.connect() as db:
+        with history.setup(), history.connect() as db:
             columns = {row[1] for row in db.execute("PRAGMA table_info(token_usage)")}
             if (
                 columns and "source" not in columns
@@ -349,7 +353,7 @@ class Ledger:
                     "SELECT path, offset, size, last_key, last_model, last_account, last_tier FROM ledger_files"
                 ).fetchall()
             }
-        added = 0
+        added, complete = 0, True
         for provider, root in self.roots.items():
             if not root.is_dir():
                 continue
@@ -361,14 +365,22 @@ class Ledger:
                 if now - stat.st_mtime > self.max_age:
                     continue
                 row = known.get(str(path))
-                if provider == "agy":
-                    added += self._scan_sqlite(provider, path, stat, now, row=row)
+                for _ in range(5):  # again from where another process left off, when that one was faster
+                    try:
+                        if provider == "agy":
+                            added += self._scan_sqlite(provider, path, stat, now, row=row)
+                        else:
+                            added += self._scan_file(provider, path, stat.st_size, now, row=row)
+                        break
+                    except _Overtaken:
+                        row = self._UNSET
                 else:
-                    added += self._scan_file(provider, path, stat.st_size, now, row=row)
+                    complete = False
         with self.history.connect() as db:
             db.execute("DELETE FROM recent_requests WHERE ts < ?", (now - RECENT_WINDOW,))
             self._backfill_logins(db, known=known)
-        self.read_at = now
+        if complete:
+            self.read_at = now
         return added
 
     def _backfill_logins(self, db, known: dict | None = None):
@@ -413,6 +425,15 @@ class Ledger:
                     (account, source),
                 )
 
+    @staticmethod
+    def _alone(db, path: Path, row) -> None:
+        """Begin to write what was read of this file. Another board, or a feed, may have added the same lines, or a
+        later state, while it was read: then nothing of it counts."""
+        db.execute("BEGIN IMMEDIATE")
+        stored = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
+        if (stored and tuple(stored)) != (row and tuple(row[:2])):
+            raise _Overtaken
+
     def _scan_sqlite(self, provider: str, path: Path, stat, now: float = 0.0, row=_UNSET) -> int:
         """Antigravity conversation DBs are rewritten in place: re-read the whole file when size/mtime change."""
         stamp = int(stat.st_mtime)
@@ -421,6 +442,11 @@ class Ledger:
                 row = db.execute(
                     "SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)
                 ).fetchone()
+            try:
+                stat = path.stat()  # it is read anew
+            except OSError:
+                return 0
+            stamp = int(stat.st_mtime)
         if row and row[0] == stamp and row[1] == stat.st_size:
             return 0
         from . import agy_tokens as agy_usage
@@ -441,11 +467,7 @@ class Ledger:
         except Exception:
             return 0  # locked or half-written database: try again on the next refresh
         with self.history.connect() as db:
-            # Another board, or a feed, may have read a later state meanwhile: that one stays.
-            db.execute("BEGIN IMMEDIATE")
-            stored = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
-            if (stored and tuple(stored)) != (row and tuple(row[:2])):
-                return 0
+            self._alone(db, path, row)
             db.execute("DELETE FROM token_usage WHERE provider=? AND source=?", (provider, str(path)))
             db.execute("DELETE FROM recent_requests WHERE source=?", (str(path),))
             self._store_requests(db, requests)
@@ -535,11 +557,7 @@ class Ledger:
         except OSError:
             return 0
         with self.history.connect() as db:
-            # Another board, or a feed, may have added the same lines while these were read: the first one counts.
-            db.execute("BEGIN IMMEDIATE")
-            stored = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
-            if (stored and tuple(stored)) != (row and tuple(row[:2])):
-                return 0
+            self._alone(db, path, row)
             if truncated:
                 db.execute("DELETE FROM token_usage WHERE provider=? AND source=?", (provider, str(path)))
                 db.execute("DELETE FROM codex_overage WHERE source=?", (str(path),))
@@ -621,8 +639,11 @@ class Ledger:
     def summary(self, now: float, days: int = 7, since: float | None = None, more=()) -> Summary:
         """Totals since `since` (epoch) or over the last `days`; daily buckets always cover `days`. `more` are rows
         like those of `rows_since`, from other devices."""
-        since_hour = int(((now - days * 86400) if since is None else since) // 3600)
-        rows = [*self.rows_since(since_hour), *(row for row in more if row[2] >= since_hour)]
+        since_hour, last_hour = (
+            int(((now - days * 86400) if since is None else since) // 3600),
+            int(now // 3600),
+        )
+        rows = [row for row in (*self.rows_since(since_hour), *more) if since_hour <= row[2] <= last_hour]
         summary = Summary()
         today = datetime.fromtimestamp(now).date()
         per_day: dict = {}
@@ -648,7 +669,7 @@ class Ledger:
             per_hour[hour] = per_hour.get(hour, 0.0) + usd
             summary.events += cnt
         for offset in range(days - 1, -1, -1):
-            day = datetime.fromtimestamp(now - offset * 86400).date()
+            day = today - timedelta(offset)  # not by seconds: a day can have 23 or 25 hours
             label = "Today" if day == today else day.strftime("%a")
             gen, cache = per_day.get(day, (0.0, 0.0))
             summary.daily.append((label, gen + cache))
