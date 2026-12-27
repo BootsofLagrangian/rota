@@ -1047,6 +1047,25 @@ def test_the_graph_takes_the_rows_there_are():
     assert sum("Codex" in line for line in text) == 8 and "more" not in "".join(text)
 
 
+def test_a_device_that_comes_adds_its_week_at_once(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+
+    async def steps(pilot):
+        board.settle()
+        app, before = board.app, board.app.agents.made
+        calls = (("claude", "codex", 14 + 107 + 1), *app.agents.calls[1:])
+        fresh = (("mine", ("claude", "codex")),)  # one call here, in the same look that brought the device
+        app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        board.painted()
+        numbers = []
+        for passed in (0.0, 0.3, 2.0):
+            board.now += passed
+            numbers.append(board.panel._frame()[1])
+        assert numbers[0] == before + 107 and numbers[-1] == before + 108
+
+    drive(board, steps)
+
+
 def test_both_panels_are_measured_as_wide_as_they_are_drawn(tmp_path, monkeypatch):
     board, asked = Board(tmp_path, monkeypatch), {}
     needed, lines = PulsePanel.rows_needed, RunningPanel.lines

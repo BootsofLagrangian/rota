@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -30,6 +31,7 @@ class Device:
     running: Running | None = None
     tokens: list[tuple] = field(default_factory=list)
     at: float = 0.0  # when these counts came
+    taken: float = 0.0  # and when they were taken, by the clock of the device
     trouble: str = "connecting"  # why there are no newer ones, "" while they come
     heard: int = 0  # answers with counts on this connection
     _old: frozenset[str] = frozenset()  # ids of the calls that were there when it connected: no news
@@ -53,22 +55,23 @@ class Device:
     def connect(self) -> None:
         self.heard = 0
 
-    def take(self, line: bytes, now: float) -> bool:
-        """One line of its feed. True when it had tokens: then all of its counts are of one moment."""
+    def take(self, line: bytes, now: float) -> bool | None:
+        """One line of its feed. None when it only shows that the first reading goes on; True when it had tokens:
+        then all of its counts are of one moment. The first counts of a connection always have them."""
         data = json.loads(line)
         if not isinstance(data, dict) or data.get("v") != feed.VERSION:
             raise ValueError("needs the same rota")
         if "running" not in data:
-            return False
-        running = feed.unpack(data["running"])
-        tokens = feed.tokens(data["tokens"]) if "tokens" in data else None
+            return None
+        running, taken = feed.unpack(data["running"]), feed.amount(data["at"], 1e11)
+        tokens = feed.tokens(data["tokens"]) if "tokens" in data or not self.heard else None
         if not self.heard:
             self._old = frozenset(key for key, _ in running.tally.fresh)
         news = tuple(row for row in running.tally.fresh if row[0] not in self._old)
         self.running = replace(running, tally=replace(running.tally, fresh=news))
         if tokens is not None:
             self.tokens = tokens
-        self.at, self.trouble, self.heard = now, "", self.heard + 1
+        self.at, self.taken, self.trouble, self.heard = now, taken, "", self.heard + 1
         return tokens is not None
 
 
@@ -123,10 +126,12 @@ class Devices:
     def sync(self) -> None:
         """Follow the registry: another terminal may have added or removed a device."""
         names = [n for n in self.history.device_names() if NAME.fullmatch(n)]
-        gone, new = [n for n in self.known if n not in names], [n for n in names if n not in self.known]
+        # A worker ends by itself when its device was removed; that one may be here again.
+        gone = [n for n, (_, worker) in self._left.items() if n not in names or not worker.is_alive()]
+        new = [n for n in names if n in gone or n not in self._left]
         if not gone and not new:
             return
-        self.known = {n: self.known.get(n) or self._remembered(n) for n in names}
+        self.known = {n: self._remembered(n) if n in new else self.known[n] for n in names}
         for name in gone:
             self._left.pop(name)[0].set()
             with self._lock:
@@ -145,19 +150,39 @@ class Devices:
     def _remembered(self, name: str) -> Device:
         device = Device(name)
         try:
-            at, data = self.history.device_data(name)
-            data = json.loads(data)
+            data = json.loads(self.history.device_data(name))
             running, tokens = feed.unpack(data["running"]), feed.tokens(data["tokens"])
-        except (ValueError, KeyError, TypeError):
+            device.at, device.taken = feed.amount(data["heard"], 1e11), feed.amount(data["at"], 1e11)
+        except (ValueError, KeyError, TypeError, sqlite3.Error):
             return device
-        device.running, device.tokens, device.at = running, tokens, at
+        device.running, device.tokens = running, tokens
         return device
 
     def _remember(self, device: Device) -> None:
         data = {"running": feed.pack(device.running), "tokens": device.tokens}
-        self.history.remember_device(device.name, device.at, json.dumps(data))
+        data |= {"at": device.taken, "heard": device.at}
+        try:
+            self.history.remember_device(device.name, device.taken, json.dumps(data))
+        except sqlite3.Error:
+            pass  # busy: there is another one in a minute
+
+    def _registered(self, name: str) -> bool:
+        try:
+            return name in self.history.device_names()
+        except sqlite3.Error:
+            return True  # busy: asked again before the next connection
 
     # ── the connections ──
+    def ask(self, name: str) -> Device:
+        """The first answer of a machine that need not be registered. Why there is none is its `trouble`."""
+        device = Device(name)
+        threading.Thread(target=self._watch, args=(False,), daemon=True).start()
+        try:
+            device.trouble = self._listen(device, threading.Event(), once=True)
+        finally:
+            self.stop()
+        return device
+
     def stop(self) -> None:
         """Leaves no connection behind, and takes two or three seconds at most."""
         self._stop.set()
@@ -171,7 +196,7 @@ class Devices:
         for _, worker in workers:
             worker.join(max(0.0, until - time.monotonic()))
 
-    def _watch(self) -> None:
+    def _watch(self, follow: bool = True) -> None:
         """End a connection on which nothing comes any more: ssh only notices when the machine is gone."""
         synced = time.monotonic()
         while not self._stop.wait(1):
@@ -179,7 +204,7 @@ class Devices:
             with self._lock:
                 silent = [process for process, spoke in self._open.values() if now - spoke[0] > STALE_S]
             _end(silent)
-            if now - synced >= REGISTRY_S:
+            if follow and now - synced >= REGISTRY_S:
                 synced = now
                 try:
                     self.sync()
@@ -188,14 +213,14 @@ class Devices:
 
     def _keep(self, device: Device, left: threading.Event) -> None:
         tries = 0
-        while not (self._stop.is_set() or left.is_set()):
+        while not (self._stop.is_set() or left.is_set()) and self._registered(device.name):
             device.connect()
             device.trouble = self._listen(device, left) or "feed ended"
             tries = 0 if device.heard else tries + 1
             left.wait(RETRY_S[min(tries, len(RETRY_S) - 1)])
 
-    def _listen(self, device: Device, left: threading.Event) -> str:
-        """Follow one connection to its end, and say why it ended."""
+    def _listen(self, device: Device, left: threading.Event, once: bool = False) -> str:
+        """Follow one connection to its end, or `once` to the first counts, and say why it ended."""
         pipe = subprocess.PIPE
         try:
             process = subprocess.Popen(self.command(device.name), stdin=pipe, stdout=pipe, stderr=pipe)
@@ -218,8 +243,12 @@ class Devices:
             while not (self._stop.is_set() or left.is_set()) and (line := process.stdout.readline(LINE_MAX)):
                 if not line.endswith(b"\n"):
                     break  # cut off in the middle, or no line at all
-                spoke[0] = time.monotonic()
-                if device.take(line, time.time()) and not left.is_set():
+                whole = device.take(line, time.time())
+                if whole is not None or not device.heard:
+                    spoke[0] = time.monotonic()
+                if once and device.heard:
+                    return ""
+                if whole and not left.is_set():
                     self._remember(device)
             else:
                 line = b""

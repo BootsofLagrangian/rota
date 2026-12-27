@@ -303,14 +303,19 @@ class History:
         with self.connect() as db:
             return db.execute("DELETE FROM devices WHERE name = ?", (name,)).rowcount > 0
 
-    def device_data(self, name: str) -> tuple[float, str]:
+    def device_data(self, name: str) -> str:
         with self.connect() as db:
-            return db.execute("SELECT at, data FROM devices WHERE name = ?", (name,)).fetchone() or (0.0, "")
+            row = db.execute("SELECT data FROM devices WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else ""
 
     def remember_device(self, name: str, at: float, data: str) -> None:
-        """What it said last. Not when it was removed meanwhile, nor over what another board heard later."""
+        """What it said last, with the time it was taken. Not when it was removed meanwhile, nor over later counts
+        that another board got; far later ones are from before its clock was set back."""
         with self.connect() as db:
-            db.execute("UPDATE devices SET at = ?, data = ? WHERE name = ? AND at < ?", (at, data, name, at))
+            db.execute(
+                "UPDATE devices SET at = ?, data = ? WHERE name = ? AND (at < ? OR at > ?)",
+                (at, data, name, at, at + 600),
+            )
 
     def get_pref(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as db:

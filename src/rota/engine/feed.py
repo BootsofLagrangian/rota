@@ -16,11 +16,9 @@ import time
 from ..domain.running import QUARTER_S, Node, Running, Tally
 
 VERSION = 1
-LOOK_S, READ_S, QUIET_S = (
-    5,
-    60,
-    30,
-)  # look at the processes, read the transcripts, and say something at least this often
+INDEX_S = 1800  # the first reading of all transcripts may take this long
+LOOK_S, READ_S = 5, 60  # look at the processes, read the transcripts,
+QUIET_S = 30  # and say something at least this often
 DAYS = 33  # of tokens: a month of the reader begins at most this long ago, whatever its time zone
 FAMILIES = {"claude", "codex", "agy"}
 ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
@@ -69,7 +67,7 @@ def _count(value, most: int = 10**9) -> int:
     return value
 
 
-def _amount(value, most: float = 1e7) -> float:
+def amount(value, most: float = 1e7) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= most:
         raise ValueError("no amount")  # nor is NaN, which is not in any range
     return float(value)
@@ -90,7 +88,7 @@ def unpack(data: dict) -> Running:
         left[0] -= 1
         if left[0] < 0 or depth > 20:
             raise ValueError("too many agents")
-        numbers = _amount(usd), _count(threads), _count(subagents), _amount(subagents_usd)
+        numbers = amount(usd), _count(threads), _count(subagents), amount(subagents_usd)
         return Node(
             _family(provider),
             _text(place),
@@ -101,7 +99,7 @@ def unpack(data: dict) -> Running:
 
     def pair(row) -> tuple[str, str]:
         caller, callee = row
-        return caller and _family(caller), _family(callee)
+        return "" if caller == "" else _family(caller), _family(callee)
 
     return Running(
         roots=tuple(node(r) for r in _list(data["roots"])),
@@ -111,7 +109,7 @@ def unpack(data: dict) -> Running:
         live=frozenset(pair(p) for p in _list(data["live"])),
         open=tuple((_family(p), _count(w), _count(n)) for p, w, n in _list(data["open"])),
         unknown=tuple((_family(f), _count(n)) for f, n in _list(data["unknown"])),
-        spent=tuple((_family(p), _amount(usd)) for p, usd in _list(data["spent"])),
+        spent=tuple((_family(p), amount(usd)) for p, usd in _list(data["spent"])),
         tally=Tally(
             quarters=tuple((_count(q, 2**32 // QUARTER_S), _count(n)) for q, n in _list(data["quarters"])),
             recent=frozenset(pair(p) for p in _list(data["recent"])),
@@ -126,7 +124,7 @@ def tokens(rows) -> list[tuple]:
     for provider, model, hour, *numbers in _list(rows, ROWS_MAX):
         if len(numbers) != 6:
             raise ValueError("another table")
-        amounts = (_amount(n or 0, 1e15) for n in numbers)
+        amounts = (amount(n or 0, 1e15) for n in numbers)
         if _count(hour) <= latest:
             out.append((_family(provider), _text(model), hour, *amounts))
     return out
@@ -134,21 +132,23 @@ def tokens(rows) -> list[tuple]:
 
 def serve(monitor, write, stop: threading.Event) -> None:
     """Say what there is, and then what changes, until `stop`. Tokens never come without the counts of the same
-    moment. The first reading can take minutes: empty lines meanwhile show that somebody is there."""
-    turn = threading.Lock()
+    moment. The first reading can take minutes: empty lines meanwhile show that it goes on. After it only counts
+    are a sign of life, so that the reader notices when they stop."""
+    first, turn = threading.Event(), threading.Lock()
 
-    def say(**what) -> None:
-        with turn:
-            write(json.dumps({"v": VERSION, **what}))
+    def reading() -> None:
+        for _ in range(int(INDEX_S / QUIET_S)):
+            if first.wait(QUIET_S) or stop.is_set():
+                return
+            with turn:
+                if first.is_set():
+                    return
+                try:
+                    write(json.dumps({"v": VERSION}))
+                except OSError:
+                    return stop.set()
 
-    def still_here() -> None:
-        while not stop.wait(QUIET_S):
-            try:
-                say()
-            except OSError:
-                stop.set()
-
-    threading.Thread(target=still_here, daemon=True).start()
+    threading.Thread(target=reading, daemon=True).start()
     said, said_at, read_at = None, 0.0, 0.0
     while not stop.is_set():
         now, extra = time.time(), {}
@@ -159,5 +159,7 @@ def serve(monitor, write, stop: threading.Event) -> None:
         running = pack(monitor.running(now, alone=True))
         if extra or running != said or now - said_at >= QUIET_S:
             said, said_at = running, now
-            say(running=running, **extra)
+            with turn:
+                first.set()
+                write(json.dumps({"v": VERSION, "at": now, "running": running, **extra}))
         stop.wait(LOOK_S)

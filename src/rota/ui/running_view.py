@@ -180,18 +180,17 @@ def _picture(
     rows = list(graph_lines(*what, motion=motion))
     if len(rows) < SCORE_ROWS:
         return rows
-    score, days = score_lines(running, shown, glow), day_lines(running)
-    places = [
-        (block, graph_room(*what, (block[0].cell_len, len(block)), left))
-        for block, left in ((score, True), (days, False))
-        if block
-    ]
-    if places[0][1] is None:  # then the number stands in the title
-        return rows
-    for block, place in places:
+
+    def put(block: list[Text], left: bool) -> bool:
+        place = graph_room(*what, (block[0].cell_len, len(block)), left)
         for y, line in enumerate(block, place[1] if place else 0):
             if place:
                 rows[y] = rows[y][: place[0]] + line + rows[y][place[0] + line.cell_len :]
+        return place is not None
+
+    # Without room for the number it stands in the title. The best day gives way first.
+    if put(score_lines(running, shown, glow), True) and (days := day_lines(running)):
+        put(days, False) or put(days[:1], False)
     return rows
 
 
@@ -258,8 +257,12 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
     def agents(rows: int) -> list[Text]:
         """The tree, which also says who works. When it does not fit, or for several devices, their rows come
         first, and then as much of it as there is space for."""
-        if not running.parts and len(tree := _work_lines(running, width, 1000)) <= rows:
-            return tree
+        paid = {
+            provider for provider, _ in running.spent
+        }  # also by sessions that ended, which are in no tree
+        if not running.parts and paid <= set().union(*(root.providers() for root in running.roots)):
+            if len(tree := _work_lines(running, width, 1000)) <= rows:
+                return tree
         rest = rows - len(top)
         below = _work_lines(replace(running, idle=()), width, rest) if rest > 1 and running.roots else []
         return [*top, *below][:rows]
@@ -267,13 +270,13 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
     if not (running.calls or running.own):
         return agents(height)[:height], None
     spare = height - len(top)
-    if spare < 1:
+    if spare < 1 and (running.parts or height < 2):
         return top[:height], None
     gap = spare > MIN_HEIGHT
     across = min(width, GRAPH_MAX)
-    spot = Spot((width - across) // 2, len(top) + gap, across, min(spare - gap, MAX_ROWS), "Calls")
+    spot = Spot((width - across) // 2, len(top) + gap, across, max(1, min(spare - gap, MAX_ROWS)), "Calls")
     picture = _picture(running, spot)
-    total = f"{running.made:,} {TITLE_CALLS}"
+    total, blank = f"{running.made:,} {TITLE_CALLS}", Text("")
     today = Text(f"+{running.tally.today:,} today", f"bold {OK}") if running.tally.today else None
     if len(picture) == 1:  # a line says it all
         title = " · ".join([total, *([today.plain] if today else [])])
@@ -284,13 +287,21 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
     if today and not any(" today" in row.plain for row in picture):
         if running.parts:  # in a row it would seem to be the count of that device
             longer = replace(spot, title=f"{spot.title} · {today.plain}")
-            if len(rows := _picture(running, longer)) > 1:
+            rows, own = _picture(running, longer), picture[0].plain[len(spot.title) :].split()
+            if rows[0].plain[len(longer.title) :].split() == own:
                 spot, picture = longer, rows
+            elif gap:
+                blank = fit(Text(""), width - today.cell_len) + today
+            else:  # the names of models give way, but never the calls at the top node
+                shorter = replace(spot, title=longer.title.replace(" · 7 days", ""))
+                rows = _picture(running, shorter)
+                if len(rows) > 1 and ("↻" in own) == ("↻" in rows[0].plain):
+                    spot, picture = shorter, rows
         else:
             closer = summary_lines(running, width - today.cell_len - 2)
             top = closer if len(closer) == len(top) == 1 else top
             _at_the_end(top, today, width)
-    return [*top, *([Text("")] * gap), *(Text(" " * spot.x) + row for row in picture)], spot
+    return [*top, *([blank] * gap), *(Text(" " * spot.x) + row for row in picture)], spot
 
 
 def running_lines(running: Running | None, width: int, height: int) -> list[Text]:
@@ -397,7 +408,7 @@ class RunningPanel(Widget):
         self._known: set[str] | None = (
             None  # ids of the calls that were announced; None before the first look
         )
-        self._before: Running | None = None  # the counts before the last calls came,
+        self._came: dict[tuple[str, str], int] = {}  # line → the calls that came last,
         self._since = float("-inf")  # and when that was
         self._new: dict[tuple[str, str], tuple[int, float]] = {}  # line → (calls that came, when)
         self._beat = float("-inf")  # when the last wave set out
@@ -436,7 +447,7 @@ class RunningPanel(Widget):
         if new:
             self._new = {k: v for k, v in self._new.items() if now - v[1] < GLOW_S}
             self._new.update({pair: (n, now) for pair, n in new.items()})
-            self._before, self._since = self.app.agents_before, now
+            self._came, self._since = new, now
         self.wake()
 
     def wake(self) -> None:
@@ -469,9 +480,11 @@ class RunningPanel(Widget):
         if not new and beat is None and not live:
             return None
         number = running.made
-        if new and self._before is not None:  # on its way from the old number: fast first, then slower
-            left = max(0.0, 1 - (now - self._since) / CLIMB_S)
-            number -= round(max(0, number - only(self._before, shown).made) * left**3)
+        if (
+            new
+        ):  # on its way up by the calls that just came: fast first, then slower. A device that comes adds its
+            left = max(0.0, 1 - (now - self._since) / CLIMB_S)  # whole week, which is not news
+            number -= round(sum(n for pair, n in self._came.items() if seen(pair)) * left**3)
         return (
             Motion(now * FLOW_DOTS_S, live, new, beat),
             number,

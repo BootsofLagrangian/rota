@@ -213,6 +213,10 @@ class Monitor:
         )
 
     @property
+    def device_names(self) -> tuple[str, ...]:
+        return tuple(self.devices.known) if self.devices else ()
+
+    @property
     def sees_agents(self) -> bool:
         from ..system import agents
 

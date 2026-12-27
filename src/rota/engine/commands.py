@@ -542,16 +542,18 @@ def connect_devices(monitor) -> None:
 
 
 def feed(data_dir) -> int:
-    """Write this machine's counts until the reader is gone. Nothing else gets onto the output: what any other code
-    prints goes to the error output."""
+    """Write this machine's counts until the reader is gone. The output and the error output both go to another
+    machine, so nothing else gets onto them: neither what other code prints nor the paths in a traceback."""
     import os
     import threading
+    import time
 
     from .feed import serve
     from .monitor import Monitor
 
-    out = os.dup(1)
-    os.dup2(2, 1)
+    out, errors, nowhere = os.dup(1), os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, 1)
+    os.dup2(nowhere, 2)
     stop = threading.Event()
 
     def wait_for_the_end() -> None:  # on the bare descriptor: a buffer that waits cannot be closed at the end
@@ -561,6 +563,8 @@ def feed(data_dir) -> int:
         except OSError:
             pass
         stop.set()
+        time.sleep(1)
+        os._exit(0)  # a long reading, or a full pipe that nobody empties, holds the rest up
 
     def write(line: str) -> None:
         rest = line.encode() + b"\n"
@@ -572,14 +576,15 @@ def feed(data_dir) -> int:
         serve(Monitor({}, data_dir(), aftercare=False), write, stop)
     except BrokenPipeError:
         pass
+    except Exception as exc:
+        os.write(errors, f"feed failed: {type(exc).__name__}\n".encode())
+        return 1
     return 0
 
 
 def devices(history, args, console) -> int:
     """List, add or remove the machines that the board adds to this one."""
-    import time
-
-    from .devices import NAME, Device, Devices
+    from .devices import NAME, Devices
 
     if args.devices_command == "remove":
         if not history.remove_device(args.name):
@@ -591,17 +596,11 @@ def devices(history, args, console) -> int:
         if not NAME.fullmatch(args.name):
             console.print("That is not a name for ssh.")
             return 1
-        asked, device, end = Devices(history), Device(args.name), time.time() + 600
-        asked.follow(device)
-        try:
-            with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
-                while not device.heard and device.trouble == "connecting" and time.time() < end:
-                    time.sleep(0.1)
-        finally:
-            asked.stop()
+        asked = Devices(history)
+        with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
+            device = asked.ask(args.name)
         if not device.heard:
-            why = "no answer" if device.trouble == "connecting" else device.trouble
-            console.print(f"{args.name}: {why}. Not added.")
+            console.print(f"{args.name}: {device.trouble}. Not added.")
             return 1
         history.add_device(args.name)
         asked._remember(device)

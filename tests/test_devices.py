@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -19,9 +20,10 @@ from rota.engine import devices as connections
 from rota.engine import feed
 from rota.engine.devices import STALE_S, Device, Devices
 from rota.engine.monitor import Monitor
+from rota.providers.demo import providers
 from rota.records.history import History
 from rota.records.ledger import Ledger
-from rota.ui import running_lines
+from rota.ui import MonitorApp, running_lines
 from rota.ui.running_view import footnote, only, summary_lines
 
 NOW = 1_800_000_000.0
@@ -104,6 +106,7 @@ def test_numbers_that_cannot_be_are_refused():
     for _ in range(50):
         deep = [*node[:7], [deep]]
     wrong += [{"roots": [deep]}, {"roots": [[*node[:7], [node] * 1500]] * 2}]
+    wrong += [{"fresh": [["bad", [caller, "codex"]]]} for caller in ([], {}, 0, None, False)]
     for part in wrong:
         with pytest.raises((ValueError, TypeError)):
             feed.unpack({**data, **part})
@@ -213,6 +216,51 @@ def test_a_low_or_narrow_panel_still_says_who_works_and_what_was_called():
         assert any("+4 today" in line for line in alone), (width, height, alone)
 
 
+def test_no_panel_loses_a_count():
+    dev = replace(
+        counts(codex=1000, quarters={int(NOW // QUARTER_S): 230}), own=(("claude", "claude-opus-5-6", 120),)
+    )
+    dev = replace(dev, calls=(*dev.calls, ("agy", "codex", 44), ("claude", "agy", 77)))
+    here = replace(counts(), own=(("claude", "claude-opus-5-6", 5), ("codex", "gpt-6.3-astra", 1234)))
+    both = merge(here, [("dev", dev, "")], NOW)
+    for width in (*range(40, 60), 66, 80, 98, 114, 150):
+        for height in range(3, 24):
+            rows = running_lines(both, width, height)
+            text = "\n".join(row.plain for row in rows)
+            assert len(rows) <= height and all(row.cell_len <= width for row in rows)
+            assert rows == running_lines(both, width, len(rows)), (
+                width,
+                height,
+            )  # the board measures, then draws
+            if "▼" not in text:  # no graph, but a single row for all calls, which can end early
+                continue
+            assert "+234 today" in text and "calls" in text.split("\n", 2)[2], (width, height, text)
+            assert re.search(r"↻ .*125\b", text), (width, height, text)
+
+
+def test_a_panel_is_drawn_as_it_was_measured():
+    quiet = Running(own=(("agy", "gemini-4-carbon", 5),), open=(("agy", 0, 1),), idle=(("agy", 1),))
+    quiet = replace(
+        quiet, spent=(("claude", 2.0), ("codex", 1.0)), tally=by_day({int(NOW // QUARTER_S): 3}, NOW)
+    )
+    busy = counts()
+    for running in (
+        quiet,
+        busy,
+        replace(busy, calls=()),
+        replace(busy, own=()),
+        replace(quiet, open=(), idle=()),
+    ):
+        for width in (30, 46, 54, 80, 114):
+            for height in range(2, 20):
+                rows = [row.plain for row in running_lines(running, width, height)]
+                again = [row.plain for row in running_lines(running, width, len(rows))]
+                assert rows == again and len(rows) <= height, (width, height)
+                assert any("7 days" in row for row in rows), (width, height, rows)
+    text = "\n".join(row.plain for row in running_lines(quiet, 54, 15))
+    assert "Claude $2.0" in text and "Codex $1.0" in text and "+3 today" in text
+
+
 # ── time zones ──
 @pytest.fixture
 def zone():
@@ -279,10 +327,15 @@ def speaker(lines, then="sys.stdin.read()"):
     return [sys.executable, "-c", SAY.format(lines=lines, then=then)]
 
 
-def told(codex=100, tokens=True, key="k1"):
-    row = ["claude", "claude-opus-5-6", 490_000, 1, 2, 3, 4, 5, 6]
-    first = {"v": 1, "running": feed.pack(counts(codex=codex, key=key))}
-    return [json.dumps({"v": 1}), json.dumps({**first, "tokens": [row] if tokens else []})]
+ROW = ["claude", "claude-opus-5-6", 490_000, 1, 2, 3, 4, 5, 6]
+
+
+def says(running, at=NOW, **more):
+    return json.dumps({"v": 1, "at": at, "running": feed.pack(running), **more})
+
+
+def told(codex=100, tokens=(ROW,), at=NOW):
+    return [json.dumps({"v": 1}), says(counts(codex=codex), at, tokens=[*tokens])]
 
 
 def until(test, seconds=10):
@@ -313,7 +366,7 @@ def board(tmp_path):
 def test_a_board_reads_a_device_and_remembers_it(board):
     devices = board(lambda name: speaker(told()), "dev")
     dev = devices.known["dev"]
-    until(lambda: devices.history.device_data("dev")[1])
+    until(lambda: devices.history.device_data("dev"))
     assert dev.note(time.time()) == "" and devices.tokens()[0][:3] == ("claude", "claude-opus-5-6", 490_000)
     assert devices.merged(counts(), NOW).made == 17 + 107
     process, _ = devices._open["dev"]
@@ -335,6 +388,7 @@ def test_a_board_reads_a_device_and_remembers_it(board):
         (['{"v": 2}'], "time.sleep(9)", "needs the same rota"),
         (["Welcome to dev"], "time.sleep(9)", "sent something else"),
         (['{"v": 1, "running": {}}'], "time.sleep(9)", "sent something else"),
+        ([says(counts())], "time.sleep(9)", "sent something else"),  # the first counts without tokens
         (["[" * 40_000], "time.sleep(9)", "sent something else"),
         (['{"v": 1, "x": "' + "x" * 60_000 + '"}'], "time.sleep(3)", "sent something else"),
     ],
@@ -348,7 +402,14 @@ def test_a_device_that_does_not_answer_says_why(tmp_path, monkeypatch, lines, th
     assert device.note(NOW) == why and device.running is None
 
 
-@pytest.mark.parametrize("then", ["time.sleep(60)", "print('{', end='', flush=True); time.sleep(60)"])
+@pytest.mark.parametrize(
+    "then",
+    [
+        "time.sleep(60)",
+        "print('{', end='', flush=True); time.sleep(60)",
+        "[(print('{\"v\": 1}', flush=True), time.sleep(0.05)) for _ in range(999)]",  # no counts any more
+    ],
+)
 def test_a_connection_on_which_nothing_comes_any_more_is_made_again(board, monkeypatch, then):
     monkeypatch.setattr(connections, "STALE_S", 0.5)
     monkeypatch.setattr(connections, "RETRY_S", (0.05,))
@@ -375,51 +436,82 @@ def test_the_end_of_a_board_is_the_end_of_a_process_that_ignores_it(board):
 def test_a_board_follows_the_registry(board, monkeypatch):
     monkeypatch.setattr(connections, "REGISTRY_S", 0.1)
     devices = board(lambda name: speaker(told()), "dev")
-    until(lambda: devices.history.device_data("dev")[1])
+    until(lambda: devices.history.device_data("dev"))
     process, _ = devices._open["dev"]
     devices.history.remove_device("dev")
     until(lambda: process.poll() is not None and not devices.known and not devices._open, 15)
     assert not devices and devices.tokens() == [] and devices.history.device_names() == []
-    devices._remember(replace(Device("dev"), running=counts(), at=NOW))  # said in the last moment
+    devices._remember(Device("dev", counts(), at=NOW, taken=NOW))  # said in the last moment
     assert devices.history.device_names() == []
     devices.history.add_device("mac")
     until(lambda: devices.known and devices.known["mac"].heard, 15)
 
 
-def test_a_snapshot_is_of_one_moment_and_an_older_one_never_replaces_it(tmp_path):
+def test_a_removed_device_is_not_asked_again(board, monkeypatch):
+    monkeypatch.setattr(connections, "RETRY_S", (0.3,))
+    monkeypatch.setattr(connections, "REGISTRY_S", 1.5)  # looks later than the next connection would be made
+    asked = []
+    devices = board(lambda name: asked.append(time.time()) or speaker(told(), "pass"), "dev")
+    until(lambda: devices.known["dev"].heard and not devices._open)
+    devices.history.remove_device("dev")
+    before = len(asked)
+    time.sleep(0.8)
+    assert len(asked) == before and devices.known
+    devices.history.add_device("dev")  # again, before the board noticed that it was gone
+    until(lambda: len(asked) > before)
+
+
+def test_a_snapshot_is_of_one_moment(tmp_path):
     history, device = History(tmp_path), Device("dev")
     history.add_device("dev")
     devices = Devices(history)
     first, whole = told()
-    assert not device.take(first.encode(), NOW) and not device.heard  # it only shows that somebody is there
+    assert (
+        device.take(first.encode(), NOW) is None and not device.heard
+    )  # it only shows that somebody is there
+    with pytest.raises(KeyError):  # half of an answer
+        device.take(says(counts()).encode(), NOW)
     assert device.take(whole.encode(), NOW) and device.heard == 1
     devices._remember(device)
-    change = json.dumps({"v": 1, "running": feed.pack(counts(codex=5))}).encode()
-    assert not device.take(change, NOW + 5) and device.running.made == 12
-    assert devices._remembered("dev").running.made == 107
-    older = Device("dev", feed.unpack(over_the_wire(counts(codex=6))), [], NOW - 60)
-    devices._remember(older)
-    kept = devices._remembered("dev")
-    assert (kept.running.made, kept.at) == (107, NOW) and kept.tokens == device.tokens
+    assert device.take(says(counts(codex=5), NOW + 5).encode(), NOW + 5) is False
+    assert device.running.made == 12 and devices._remembered("dev").running.made == 107
     with pytest.raises(ValueError):  # a wrong part of a message changes nothing
-        device.take(json.dumps({**json.loads(whole), "tokens": [["claude"]]}).encode(), NOW + 9)
+        device.take(says(counts(), NOW + 9, tokens=[["claude"]]).encode(), NOW + 9)
     assert device.running.made == 12 and device.at == NOW + 5
+
+
+def test_counts_that_come_late_do_not_replace_later_ones(tmp_path):
+    histories = [History(tmp_path), History(tmp_path)]
+    histories[0].add_device("dev")
+    boards = [Devices(history) for history in histories]
+
+    def hears(board, made, taken, at):
+        device = Device("dev")
+        device.take(told(made - 7, at=taken)[1].encode(), at)
+        board._remember(device)
+        return boards[0]._remembered("dev")
+
+    assert hears(boards[0], 18, taken=NOW + 60, at=NOW + 61).running.made == 18
+    kept = hears(boards[1], 17, taken=NOW, at=NOW + 90)  # taken before, on its way for long
+    assert (kept.running.made, kept.at, kept.tokens) == (18, NOW + 61, [tuple(ROW)])
+    assert hears(boards[1], 19, taken=NOW + 120, at=NOW + 121).running.made == 19
+    assert hears(boards[0], 20, taken=NOW - 86400, at=NOW + 180).running.made == 20  # its clock was set right
 
 
 def test_only_calls_made_while_connected_are_news():
     device = Device("dev")
 
-    def says(*keys):
+    def news(*keys):
         here = counts()
         fresh = tuple((key, ("claude", "codex")) for key in keys)
-        running = feed.pack(replace(here, tally=replace(here.tally, fresh=fresh)))
-        device.take(json.dumps({"v": 1, "running": running}).encode(), NOW)
+        line = says(replace(here, tally=replace(here.tally, fresh=fresh)), tokens=[])
+        device.take(line.encode(), NOW)
         return len(device.running.tally.fresh)
 
-    assert says("a", "b") == 0  # made before this board knew the device
-    assert says("a", "b", "c") == 1
+    assert news("a", "b") == 0  # made before this board knew the device
+    assert news("a", "b", "c") == 1
     device.connect()
-    assert says("a", "b", "c", "d") == 0 and says("d", "e") == 1
+    assert news("a", "b", "c", "d") == 0 and news("d", "e") == 1
 
 
 def test_a_device_that_stops_talking_gets_an_age():
@@ -451,7 +543,8 @@ def test_the_feed_speaks_at_once_then_only_of_changes_and_ends(tmp_path, monkeyp
     monkeypatch.setattr(monitor, "running", running)
     monkeypatch.setattr(stop, "wait", wait)
     feed.serve(monitor, lambda line: said.append((now[0] - NOW, json.loads(line))), stop)
-    assert [(at, *(k for k in line if k != "v")) for at, line in said] == [
+    assert all(line["at"] == NOW + at for at, line in said)
+    assert [(at, *(k for k in line if k not in {"v", "at"})) for at, line in said] == [
         (0.0, "running", "tokens"),
         (15.0, "running"),  # a change
         (45.0, "running"),  # nothing new for 30 seconds
@@ -496,10 +589,51 @@ def test_the_feed_command_ends_quietly_when_nobody_reads_it(tmp_path, pause):
     process.stderr.close()
 
 
-def test_what_other_code_prints_does_not_get_into_the_feed(tmp_path):
+def test_a_feed_that_fails_tells_no_path(tmp_path):
     (tmp_path / "data").write_text("not a directory")
-    out, err = the_feed(tmp_path).communicate(timeout=15)
-    assert out == b"" and err
+    process = the_feed(tmp_path)
+    out, err = process.communicate(timeout=15)
+    assert (process.returncode, out, err) == (1, b"", b"feed failed: FileExistsError\n")
+
+
+def test_a_feed_that_nobody_empties_ends_with_its_input(tmp_path):
+    hour = int(time.time() // 3600)
+    with Ledger(History(tmp_path / "data"), roots={}).history.connect() as db:
+        rows = [("claude", f"claude-opus-5-{n}", hour, "/x", 1, 0, 0, 0, 1) for n in range(3000)]
+        db.executemany("INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    process = the_feed(tmp_path)
+    process.stdout.read(10)  # it is writing, and the pipe is full
+    process.stdin.close()
+    assert process.wait(15) == 0
+    process.stdout.close()
+    process.stderr.close()
+
+
+def test_a_feed_that_gets_stuck_falls_silent(tmp_path, monkeypatch):
+    monitor, said, stop = Monitor({}, tmp_path, ledger=False, aftercare=False), [], threading.Event()
+    monkeypatch.setattr(feed, "QUIET_S", 0.05)
+    monkeypatch.setattr(feed, "LOOK_S", 0.01)
+    monkeypatch.setattr(feed, "READ_S", 0.1)
+    monkeypatch.setattr(monitor, "running", lambda now, alone: counts())
+    scans = []
+
+    def scan(now):
+        scans.append(now)
+        stop.wait(0.4 if len(scans) == 1 else 1.0)  # a long first reading, and later one that hangs
+
+    monkeypatch.setattr(monitor.ledger, "scan", scan)
+    worker = threading.Thread(
+        target=feed.serve, args=(monitor, lambda line: said.append(json.loads(line)), stop)
+    )
+    worker.start()
+    until(lambda: len(scans) == 2)
+    before = len(said)
+    time.sleep(0.4)
+    stop.set()
+    worker.join()
+    assert len(said) - before <= 1  # what ends the wait above
+    with_counts = ["running" in line for line in said]
+    assert not any(with_counts[:3]) and all(with_counts[with_counts.index(True) :])
 
 
 # ── tokens ──
@@ -567,6 +701,40 @@ def test_a_system_without_a_process_list_still_counts(tmp_path, monkeypatch):
     assert row.plain.split() == ["mac", "1", "calls", "○", "Codex", "$1.5"]
 
 
+async def test_an_open_board_shows_what_was_added_and_drops_what_was_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr("rota.system.agents.scan", lambda now: None)  # as on macOS
+    monkeypatch.setattr("rota.system.agents.available", lambda: False)
+    monkeypatch.setattr("rota.ui.app.AGENT_SCAN_S", 0.1)
+    monkeypatch.setattr(connections, "REGISTRY_S", 0.1)
+    row = ["claude", "claude-opus-5-6", int(time.time() // 3600), 1e6, 0, 0, 0, 1e6, 3]
+    monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+    monitor.devices = Devices(monitor.history, lambda name: speaker(told(tokens=[row], at=time.time())))
+    monitor.devices.start()
+    app = MonitorApp(monitor)
+
+    async def comes(test):
+        end = time.time() + 15
+        while not test():
+            assert time.time() < end
+            await pilot.pause(0.05)
+
+    def cost():
+        return app.pulse is not None and sum(app.pulse.api_cost.values())
+
+    try:
+        async with app.run_test(size=(200, 60)) as pilot:
+            await comes(lambda: app.pulse is not None)
+            assert not app.shows_running and not cost()
+            monitor.history.add_device("dev")
+            await comes(lambda: app.shows_running and app.query_one("#running").display and cost())
+            await comes(lambda: "107 calls" in app.query_one("#running").render().plain)
+            monitor.history.remove_device("dev")
+            await comes(lambda: not app.shows_running and not cost())
+            assert not app.query_one("#running").display
+    finally:
+        monitor.devices.stop()
+
+
 def test_money_without_a_process_is_still_spent():
     assert build([], [("claude", "/p/s.jsonl", 1.0), ("claude", "/p/t.jsonl", 0.5)]).spent == (
         ("claude", 1.5),
@@ -574,7 +742,7 @@ def test_money_without_a_process_is_still_spent():
 
 
 def test_the_command_lists_adds_and_removes(tmp_path, monkeypatch, capsys):
-    said = {"dev": (told(), "sys.exit(255)"), "empty": (told(tokens=False), "sys.stdin.read()")}
+    said = {"dev": (told(), "sys.exit(255)"), "empty": (told(tokens=()), "sys.stdin.read()")}
     said["slow"] = [json.dumps({"v": 1})], "sys.exit(255)"  # connected, but no counts
     command = (lambda name: speaker(*said.get(name, ([], "sys.exit(255)"))),)
     monkeypatch.setattr(Devices.__init__, "__defaults__", command)
@@ -587,13 +755,16 @@ def test_the_command_lists_adds_and_removes(tmp_path, monkeypatch, capsys):
     assert rota() == (0, "No other devices. Add one with: rota devices add NAME")
     code, answer = rota("add", "dev")
     assert code == 0 and "dev added: 107 calls in 7 days" in answer
-    assert "tokens" in history.device_data("dev")[1]  # a board starts with it
+    assert Devices(history)._remembered("dev").tokens == [tuple(ROW)]  # a board starts with it
     assert rota("add", "empty")[0] == 0  # nothing was used there this month
     for name in ("off", "slow"):
         code, answer = rota("add", name)
         assert code == 1 and "cannot connect. Not added." in answer
-    said["dev"] = [], "sys.exit(255)"
-    assert rota("add", "dev")[0] == 1  # what it said before is no answer
+    for half, why in (([], "cannot connect"), ([says(counts())], "sent something else")):
+        said["dev"] = half, "sys.exit(255)"
+        code, answer = rota("add", "dev")
+        assert code == 1 and why in answer  # what it said before is no answer, nor is half of one
+    assert Devices(history)._remembered("dev").tokens == [tuple(ROW)]
     assert rota("list") == (0, "dev empty")
     for name in ("-oProxyCommand=x", "a b", ""):
         assert rota("add", "--", name)[0] == 1

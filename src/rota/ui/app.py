@@ -141,8 +141,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse_panel = None
         self.pulse_view: bool = False
         self.agents: Running | None = monitor.demo_running if demo else None
-        self.agents_before: Running | None = None
-        self.sees_agents = self.agents is not None if demo else monitor.sees_agents
+        self._devices = () if demo else monitor.device_names
         saved = None if demo else monitor.history.get_pref("running_panel")
         self.running_mode = saved if saved in RUNNING_MODES else "graph"
         self._looking = False
@@ -188,7 +187,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.refresh_data()
         self.set_interval(self.interval, self.refresh_data)
         self.set_interval(30, self.tick)
-        if self.sees_agents and not self.demo:  # also while hidden: the calls keep being counted
+        if not self.demo:  # also while hidden: the calls keep being counted, and a device may be added
             self.look_for_agents()
             self.set_interval(AGENT_SCAN_S, self.look_for_agents)
         if self.demo and self.agents is not None:
@@ -207,15 +206,22 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             return
         finally:
             self._looking = False
-        if seen == self.agents:
-            return
-        self.show_agents(seen)
+        if seen != self.agents:
+            self.show_agents(seen)
+        if (names := self.monitor.device_names) != self._devices:  # the panel may come or go with them
+            self._devices = names
+            self.arrange()
+            self.run_worker(self.refresh_pulse(), exclusive=True, group="pulse")
+
+    @property
+    def sees_agents(self) -> bool:
+        return self.agents is not None if self.demo else self.monitor.sees_agents
 
     def demo_call(self):
         self.show_agents(self.monitor.demo_call(self.agents))
 
     def show_agents(self, seen):
-        self.agents_before, self.agents = self.agents, seen
+        self.agents = seen
         panel = self.query_one(RunningPanel)
         panel.follow(seen)
         if self.shows_running and self.plan is not None and self.plan.below:
