@@ -165,15 +165,15 @@ class History:
             return [command for (command,) in db.execute("SELECT command FROM started WHERE command != ''")]
 
     def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
-        return [row[1:] for row in self.dated_calls(since)]
+        return [row[1:5] for row in self.dated_calls(since)]
 
-    def dated_calls(self, since: float) -> list[tuple[float, str, str, str, str]]:
-        """(time, caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
+    def dated_calls(self, since: float) -> list[tuple[float, str, str, str, str, str]]:
+        """(time, caller, callee, their sessions, an id that stays) of every call seen as a process, then of the sessions that only left a
         record; their caller may be "". A process that was gone before its session was known is the session of the
         same CLI that began right after it. A subagent runs inside a process, so it is always a call of its own."""
         with self.connect() as db:
             calls = db.execute(
-                "SELECT at, caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
+                "SELECT at, caller, callee, caller_session, callee_session, key FROM calls WHERE at >= ? ORDER BY at",
                 (since,),
             ).fetchall()
             started = db.execute(
@@ -201,10 +201,10 @@ class History:
                     None,
                 )
             if same is None:
-                out.append((at, caller, callee, caller_session, session))
+                out.append((at, caller, callee, caller_session, session, session))
             else:
                 nameless.remove(same)
-                out[same] = (*out[same][:3], out[same][3] or caller_session, session)
+                out[same] = (*out[same][:3], out[same][3] or caller_session, session, out[same][5])
         return out
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):

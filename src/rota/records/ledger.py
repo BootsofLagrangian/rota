@@ -671,23 +671,31 @@ class Ledger:
                 (since,),
             ).fetchall()
 
-    def models_since(self, since: float) -> list[tuple[str, str, str, float]]:
-        """(provider, transcript, model, output tokens) since that hour."""
-        with self.history.connect() as db:
-            return db.execute(
-                "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
-                (int(since // 3600),),
-            ).fetchall()
-
-    def subagent_starts(self, since: float) -> list[float]:
-        """When each Claude Code subagent since then first used tokens, to the hour."""
+    def models_since(self, since: float) -> tuple[list[tuple[str, str, str, float]], dict[str, float]]:
+        """What `domain.running.Models` is made of, read in one go so that its parts agree: (provider, transcript,
+        model, output tokens) since that hour, and when each Claude Code subagent that began since then did. That is
+        exact while its first request is on record (two days), and to the hour before that."""
+        subagents = "provider = 'claude' AND source LIKE '%/subagents/%'"
+        hour = int(since // 3600)
         with self.history.connect() as db:
             rows = db.execute(
-                "SELECT min(hour) FROM token_usage WHERE provider = 'claude' AND hour >= ? "
-                "AND source LIKE '%/subagents/%' GROUP BY source",
-                (int(since // 3600),),
+                "SELECT provider, source, model, sum(output) FROM token_usage WHERE hour >= ? GROUP BY 1, 2, 3",
+                (hour,),
+            ).fetchall()
+            hours = db.execute(
+                f"SELECT source, min(hour) FROM token_usage WHERE {subagents} GROUP BY source HAVING max(hour) >= ?",
+                (hour,),
+            ).fetchall()
+            first = dict(
+                db.execute(
+                    f"SELECT source, min(ts) FROM recent_requests WHERE {subagents} GROUP BY source"
+                ).fetchall()
             )
-            return [hour * 3600.0 for (hour,) in rows]
+        starts = {}
+        for source, began in hours:
+            at = first.get(source, 0.0)
+            starts[source] = at if at // 3600 == began else began * 3600.0
+        return rows, {source: at for source, at in starts.items() if at >= since}
 
     def at_work(self, first: float, last: float) -> list[tuple[str, str]]:
         """(provider, transcript) of the sessions that used tokens between the two times, to the hour."""

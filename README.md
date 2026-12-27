@@ -284,7 +284,8 @@ stand beside it by model: `↻ haiku-5-5 31`. Lines without a call in the last 2
 On a wide panel the foot of the tree carries the total in large digits, with the calls of today and the best day of this week.
 The graph moves: a wave runs along a line from the caller to the one called while such a call runs, and along every line
 once every ten seconds. A new call lights up its line, shows `+1` there and lets the total climb. Only the rows that
-change are repainted; with the graph in sight that takes 2 to 3 % of one core, against 0.6 % at rest.
+change are repainted. That takes about 3 % of one core while calls run and about 1 % otherwise, and nothing while the graph is
+out of sight.
 `TEXTUAL_ANIMATIONS=none` turns the movement off, and so does hiding the graph with `g`.
 
 The count covers seven days, also the time when no board was open. Once a minute rota asks each CLI's own list which sessions

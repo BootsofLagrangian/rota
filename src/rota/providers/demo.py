@@ -128,9 +128,9 @@ def _next_call(running, turns=itertools.cycle((0, 0, 1, 3, 0, 2, 4))):
     i = next(turns)
     n = 3 if i == 3 else 1
     calls = tuple((a, b, count + n * (k == i)) for k, (a, b, count) in enumerate(running.calls))
-    tally = replace(
-        running.tally, today=running.tally.today + n, recent=running.tally.recent | {calls[i][:2]}
-    )
+    t, pair = running.tally, calls[i][:2]
+    fresh = (*t.fresh, *((f"demo-{t.today + k}", pair) for k in range(n)))
+    tally = replace(t, today=t.today + n, recent=t.recent | {pair}, fresh=fresh)
     return replace(running, calls=calls, tally=tally)
 
 

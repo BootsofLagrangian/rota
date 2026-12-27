@@ -13,8 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
-from rich.text import Text
-from textual.geometry import Region
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled, Session
@@ -31,7 +29,7 @@ from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
 from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import Moving, RunningPanel, Spot, attention, score_lines
+from rota.ui.running_view import RunningPanel, _strip, attention, only, score_lines
 from rota.ui.text import provider_color
 from rota.ui.theme import CAP, FG, OK, WARN
 
@@ -500,30 +498,36 @@ def test_a_call_counts_once_per_process(tmp_path, monkeypatch):
     assert second.calls_since(0) == []
 
 
+def test_the_names_of_the_programs():
+    assert agents.NAMES == {"claude": "claude", "codex": "codex", "agy": "agy", "agy-bin": "agy"}
+
+
 @pytest.mark.skipif(not agents.available(), reason="needs /proc")
 def test_a_scan_finds_a_real_call_and_ignores_what_rota_starts(tmp_path, monkeypatch):
     # A board open for a day under WSL, where the wall time of the boot moves: what it read then is an hour off.
     monkeypatch.setattr(procs, "_boot_time", lambda: time.time() + HOUR)
-    for name, real in (("claude", "sh"), ("rota", "sh"), ("codex", "sleep"), ("agy-bin", "sleep")):
-        shutil.copy(Path(shutil.which(real)).resolve(), tmp_path / name)
-    if subprocess.run([tmp_path / "codex", "0"]).returncode:
+    # Names that only this run knows: a board that is open on this machine would count real ones as real calls.
+    mark = f"{os.getpid()}"
+    claude, codex, agy = (tmp_path / f"{x}{mark}" for x in ("cl", "co", "ag"))
+    monkeypatch.setattr(agents, "NAMES", {claude.name: "claude", codex.name: "codex", agy.name: "agy"})
+    for path, real in ((claude, "sh"), (tmp_path / "rota", "sh"), (codex, "sleep"), (agy, "sleep")):
+        shutil.copy(Path(shutil.which(real)).resolve(), path)
+    if subprocess.run([codex, "0"]).returncode:
         pytest.skip("sleep is a multi-call binary here")
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)}
-    script = f"{tmp_path}/codex 30 & {tmp_path}/agy-bin 30 & {tmp_path}/rota -c '{tmp_path}/codex 30 & wait' & wait"
-    caller = subprocess.Popen(
-        [tmp_path / "claude", "-c", script], cwd=tmp_path, env=env, start_new_session=True
-    )
+    script = f"{codex} 30 & {agy} 30 & {tmp_path}/rota -c '{codex} 30 & wait' & wait"
+    caller = subprocess.Popen([claude, "-c", script], cwd=tmp_path, env=env, start_new_session=True)
     try:
         for _ in range(50):
             here = [a for a in agents.scan() if a.place == tmp_path.name]
             if sorted(a.provider for a in here) == ["agy", "claude", "codex", "codex"]:
                 break
             time.sleep(0.1)
-        codex = [a.parent for a in here if a.provider == "codex"]
-        assert sorted(codex, key=bool) == [None, caller.pid]  # the one started through rota has no caller
-        assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]  # runs as `agy-bin`
+        parents = [a.parent for a in here if a.provider == "codex"]
+        assert sorted(parents, key=bool) == [None, caller.pid]  # the one started through rota has no caller
+        assert [a.parent for a in here if a.provider == "agy"] == [caller.pid]
         assert all(abs(a.started - time.time()) < 60 for a in here)
-        dead = subprocess.Popen([tmp_path / "codex", "0"])  # exited, not reaped yet
+        dead = subprocess.Popen([codex, "0"])  # exited, not reaped yet
         time.sleep(0.3)
         assert dead.pid not in {a.pid for a in agents.scan()}
         dead.wait()
@@ -655,29 +659,55 @@ def test_credits_turn_amber_only_while_the_account_in_use_spends_them():
 
 def test_the_day_of_a_call_counts_and_the_best_one_is_kept():
     noon = datetime(2027, 1, 15, 12).timestamp()
-    models = Models([("agy", "/conversations/c1.db", "claude-opus-5-6", 9)])
+    rows = [("agy", "/conversations/c1.db", "claude-opus-5-6", 9)]
+    rows += [("claude", f"/p/s1/subagents/{x}.jsonl", "claude-haiku-5-5", 1) for x in "abcd"]
+    starts = {
+        rows[1][1]: noon - HOUR,
+        rows[2][1]: noon - 3 * DAY,
+        rows[3][1]: noon - 3 * DAY,
+    }  # the 4th is older
+    models = Models(rows, starts)
     calls = [
-        (noon - 60, "claude", "codex", "", ""),
-        (noon - 20 * HOUR, "agy", "codex", "c1", ""),  # yesterday, and by a Claude model
-        (noon - 21 * HOUR, "", "codex", "", ""),
-        (noon - 3 * DAY, "codex", "agy", "", ""),
+        (noon - 60, "claude", "codex", "", "", "k1"),
+        (noon - 20 * HOUR, "agy", "codex", "c1", "", "k2"),  # yesterday, and by a Claude model
+        (noon - 21 * HOUR, "", "codex", "", "", "k3"),
+        (noon - 3 * DAY, "codex", "agy", "", "", "k4"),
     ]
-    t = tally(calls, [noon - HOUR, noon - 3 * DAY, noon - 3 * DAY], models, noon)
+    t = tally(calls, models, noon)
     assert (t.today, t.best) == (2, 3)
     assert datetime.fromtimestamp(t.best_day).day == 12
     assert t.recent == {("claude", "codex")}
-    assert tally([], [], models, noon) == Tally()
+    assert t.fresh == (("k1", ("claude", "codex")),)
+    assert tally([], Models(), noon) == Tally()
+    shown = build([], [], [c[1:5] for c in calls], models)
+    assert shown.made == 7 and dict(((a, m), n) for a, m, n in shown.own)["claude", "claude-haiku-5-5"] == 3
 
 
-def test_what_arrived_is_what_the_new_counts_have_more():
-    old = Running(
-        calls=(("claude", "codex", 4), ("agy", "codex", 9)), own=(("agy", "a", 1),), unknown=(("codex", 2),)
-    )
-    new = Running(
-        calls=(("claude", "codex", 6), ("agy", "codex", 8)), own=(("agy", "b", 3),), unknown=(("codex", 3),)
-    )
-    assert arrived(old, new) == {("claude", "codex"): 2, ("agy", "agy"): 2, ("", "codex"): 1}
-    assert arrived(None, new) == arrived(new, new) == {} and new.made == 20
+def test_a_call_is_new_by_its_id():
+    def at(*fresh, calls=()):
+        return Running(calls=calls, tally=Tally(fresh=tuple(fresh)))
+
+    one, two = ("k1", ("agy", "codex")), ("k2", ("agy", "codex"))
+    assert arrived({"k1"}, at(one, two)) == {("agy", "codex"): 1}  # also when another call left the week
+    assert arrived({"k1"}, at(("k1", ("claude", "codex")))) == {}  # its model became known: no new call
+    assert arrived({"k1"}, at(one, calls=(("agy", "codex", 9),))) == {}  # an old session was found
+    assert arrived(set(), None) == {}
+
+
+def test_the_start_of_a_subagent_is_its_first_request_ever(tmp_path):
+    ledger = Monitor(providers(), tmp_path, ledger=False, aftercare=False).ledger
+    now, name = 1_800_001_800.0, "/p/s1/subagents/{}.jsonl".format
+    with ledger.history.connect() as db:
+        for x, hours in (("old", (200, 1)), ("exact", (2,)), ("hour", (100,))):
+            for h in hours:
+                row = ("claude", "m", int((now - h * HOUR) // 3600), name(x), 1, 0, 0, 0, 1)
+                db.execute("INSERT INTO token_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+        request = ("claude", "m", name("exact"), now - 2 * HOUR + 60, 1, 0, 0, 1)
+        columns = "(provider, model, source, ts, input, cache_read, cache_write, output)"
+        db.execute(f"INSERT INTO recent_requests {columns} VALUES (?, ?, ?, ?, ?, ?, ?, ?)", request)
+    rows, starts = ledger.models_since(now - 7 * DAY)
+    assert {source for _, source, *_ in rows} == {name("old"), name("exact"), name("hour")}
+    assert starts == {name("exact"): now - 2 * HOUR + 60, name("hour"): (now - 100 * HOUR) // 3600 * 3600}
 
 
 def bright(lines, right=0):
@@ -743,74 +773,242 @@ def test_the_score_says_the_week_today_and_the_best_day():
     assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 3))
 
 
-def shown(widget):
-    return ["".join(piece.text for piece in widget.render_line(y)) for y in range(widget.size.height)]
+class Board:
+    """The demo with a clock of its own for the panel's movement."""
 
-
-@pytest.mark.parametrize("size", [(238, 50), (120, 50)])
-@pytest.mark.parametrize("animations", ["full", "none"])
-def test_the_panel_moves_only_while_there_is_something_to_show(tmp_path, monkeypatch, animations, size):
-    async def run():
+    def __init__(self, tmp_path, monkeypatch, live=(), animations="full"):
         monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
         seed_history(monitor)
-        monitor.demo_running = replace(
-            monitor.demo_running, live=frozenset({("claude", "claude")})
-        )  # has no line
-        app = MonitorApp(monitor, demo=True)
-        app.animation_level = animations
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.3)
-            panel, waves, score = (app.query_one(x) for x in (RunningPanel, "#waves", "#score"))
-            running = panel._frames._active.is_set
-            clock = [time.monotonic() + 100]
-            monkeypatch.setattr("rota.ui.running_view.time", SimpleNamespace(monotonic=lambda: clock[0]))
-            panel.step()
-            assert not (waves.display or score.display or running())  # at rest
-            before = app.agents.made
-            app.demo_call()
-            clock[0] += 0.05
-            panel.step()
-            if animations == "none":
-                assert not (waves.display or score.display or running())
-                return
-            assert running() and waves.display and score.display == (size[0] == 238)
+        monitor.demo_running = replace(monitor.demo_running, live=frozenset(live))
+        monkeypatch.setattr("rota.ui.app.DEMO_CALL_S", 10_000)
+        self.app = MonitorApp(monitor, demo=True)
+        self.app.animation_level = animations
+        self.now = 1000.0
+        monkeypatch.setattr("rota.ui.running_view.time", SimpleNamespace(monotonic=lambda: self.now))
+
+    @property
+    def panel(self):
+        return self.app.query_one(RunningPanel)
+
+    @property
+    def runs(self):
+        return self.panel._frames._active.is_set()
+
+    def painted(self):
+        width, height = self.panel._room
+        return [self.panel.render_line(y).text for y in range(height)]
+
+    def settle(self):
+        """Past every movement."""
+        self.now += 60
+        self.panel._beat = self.now - 5
+        self.panel.step()
+
+    def differs(self):
+        """Characters on the screen that are not those of the panel at rest."""
+        width, height = self.panel._room
+        rest = [line.plain.ljust(width) for line in self.panel.lines(width, height)]
+        rest += [" " * width] * (height - len(rest))
+        return sum(a != b for x, y in zip(self.painted(), rest) for a, b in zip(x, y))
+
+
+def drive(board, steps, size=(238, 50)):
+    async def run():
+        async with board.app.run_test(size=size) as pilot:
+            await pilot.pause()
+            await board.app.workers.wait_for_complete()  # the first reading changes the layout once more
             await pilot.pause(0.1)
-            x, y = waves.spot.x, waves.spot.y
-            under = [line.plain[x : x + waves.spot.width] for line in panel.lines(*panel._room)[y:]]
-            over = shown(waves)
-            assert " +1 " in "".join(over) and " +1 " not in "".join(under)
-            places = [(a, b) for a, b in zip("".join(over), "".join(under)) if a != b]
-            assert (
-                len(places) <= 8
-            )  # it lies exactly over the picture at rest: only a count, or the title, differs
-            _, first, glow = panel._frame()
-            clock[0] += 1.0
-            _, later, less = panel._frame()
-            assert before <= first <= later <= app.agents.made > before and 0 < less < glow
-            clock[0] += 60
-            panel.step()
-            assert not (waves.display or score.display or running())
-            panel.beat()
-            assert running() and panel._frame()[0].beat == 0
+            await steps(pilot)
 
     asyncio.run(run())
 
 
-def test_a_frame_repaints_only_the_rows_that_changed(monkeypatch):
-    part, asked = Moving(), []
-    monkeypatch.setattr(part, "refresh", lambda *regions, **kw: asked.append(regions))
-    spot = Spot(3, 0, 8, 2)
-    part.paint([Text().append("ab", "#112233"), Text("still")], spot, 1)
-    asked.clear()
-    part.paint([Text().append("ab", "#445566"), Text("still")], spot, 1)
-    assert asked == [(Region(0, 0, 8, 1),)]
-    part.paint([Text().append("ab", "#445566"), Text("still")], spot, 1)
-    assert len(asked) == 1
-    assert [sum(len(piece.text) for piece in row) for row in part.rows] == [8, 8]
+@pytest.mark.parametrize("size", [(238, 50), (120, 50)])
+@pytest.mark.parametrize("animations", ["full", "none"])
+def test_a_new_call_climbs_from_the_old_number(tmp_path, monkeypatch, animations, size):
+    board = Board(tmp_path, monkeypatch, {("claude", "claude")}, animations)  # such a call has no line
+
+    async def steps(pilot):
+        board.settle()
+        assert not board.runs and board.differs() == 0
+        app, before = board.app, board.app.agents.made
+        many = replace(app.agents, calls=(("claude", "codex", 34), *app.agents.calls[1:]))
+        fresh = tuple((f"n{i}", ("claude", "codex")) for i in range(20))
+        app.show_agents(replace(many, tally=replace(many.tally, fresh=fresh)))
+        if animations == "none":
+            assert board.panel._frame() is None and not board.runs and board.differs() == 0
+            return
+        numbers = []
+        for passed in (0.0, 0.3, 0.6, 2.0):
+            board.now = 1060.0 + passed
+            numbers.append(board.panel._frame()[1])
+        assert numbers[0] == before == 72 and numbers == sorted(numbers) and numbers[-1] == 92
+        board.now = 1060.0
+        board.panel.refresh()
+        first = "\n".join(board.painted())
+        assert " +20 " in first or "+2" in first
+        assert "92 calls" not in first and ("72 calls" in first) == (size[0] == 120)  # never the end first
+        assert board.runs
+        board.settle()
+        assert not board.runs and board.differs() == 0
+
+    drive(board, steps, size)
+
+
+def test_the_clock_stands_still_while_no_graph_is_in_sight(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch, {("claude", "codex")})
+
+    async def steps(pilot):
+        board.panel.wake()
+        assert board.runs
+        for key, back in (("u", "u"), ("g", "gg"), ("i", "escape")):
+            await pilot.press(key)
+            await pilot.pause(0.3)
+            board.panel.step()
+            board.panel.wake()
+            assert not board.runs, key
+            for k in [back] if len(back) > 2 else back:
+                await pilot.press(k)
+                await pilot.pause(0.1)
+            await pilot.pause(0.2)
+            board.panel.wake()  # looked at every second
+            assert board.runs, key
+        await pilot.resize_terminal(80, 20)
+        await pilot.pause(0.3)
+        board.panel.step()
+        board.panel.wake()
+        assert not board.runs
+
+    drive(board, steps)
+
+
+def test_what_is_painted_always_fits_the_layout_of_the_moment(tmp_path, monkeypatch):
+    """Moving or not, every paint shows one state: at most a count differs from the panel at rest."""
+    board = Board(tmp_path, monkeypatch, {("claude", "codex")})
+
+    async def steps(pilot):
+        app = board.app
+        for change in ("call", "claude", "all", "attention", (120, 50), (238, 50)):
+            if change == "call":
+                app.demo_call()
+            elif change == "attention":
+                app.stale = {"codex": Stale(provider=NOW, switched_at=NOW, procs=[SimpleNamespace(pid=1)])}
+                app.update_below()
+            elif isinstance(change, tuple):
+                await pilot.resize_terminal(*change)
+            else:
+                app.filter = change
+                app.arrange()
+                app.update_below()
+            for _ in range(3):
+                assert board.differs() <= 12, change
+                assert "\n".join(board.painted()).count("7 days") <= 2, change
+                await pilot.pause(0.02)
+                board.now += 0.1
+                board.panel.step()
+
+    drive(board, steps)
+
+
+def test_a_filter_also_filters_the_movement(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch, {("agy", "codex")})
+
+    async def steps(pilot):
+        board.settle()
+        app = board.app
+        app.filter = "claude"
+        app.arrange()
+        app.update_below()
+        assert board.panel._frame() is None  # only a call that is not shown runs
+        calls = tuple((a, b, n + 3 * ((a, b) == ("agy", "codex"))) for a, b, n in app.agents.calls)
+        fresh = tuple((f"n{i}", ("agy", "codex")) for i in range(3))
+        app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        assert board.panel._frame() is None
+        before = only(app.agents, "claude").made
+        calls = tuple((a, b, n + 20 * ((a, b) == ("claude", "codex"))) for a, b, n in app.agents.calls)
+        fresh = (*fresh, *((f"m{i}", ("claude", "codex")) for i in range(20)))
+        app.show_agents(replace(app.agents, calls=calls, tally=replace(app.agents.tally, fresh=fresh)))
+        motion, number, _ = board.panel._frame()
+        assert set(motion.new) == {("claude", "codex")} and number == before
+
+    drive(board, steps)
+
+
+def test_a_look_that_changes_no_layout_repaints_only_the_panel(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch)
+
+    async def steps(pilot):
+        arranged = []
+        monkeypatch.setattr(board.app, "arrange", lambda: arranged.append(1))
+        board.app.demo_call()
+        assert arranged == []
+        root = Node("codex", "more", True, 1.0)
+        board.app.show_agents(replace(board.app.agents, roots=(*board.app.agents.roots, *[root] * 9)))
+        assert arranged == [1]
+
+    drive(board, steps)
+
+
+def test_a_frame_repaints_only_the_graph_and_the_number(tmp_path, monkeypatch):
+    board = Board(tmp_path, monkeypatch, {("claude", "codex")})
+
+    async def steps(pilot):
+        panel, asked = board.panel, []
+        board.settle()
+        panel.refresh()
+        board.painted()
+        monkeypatch.setattr(type(panel).__mro__[1], "refresh", lambda self, *r, **k: asked.append(r))
+        board.now += 0.1
+        panel.step()
+        (regions,) = asked
+        graph = panel._graph
+        assert regions and all((r.x, r.width, r.height) == (graph.x, graph.width, 1) for r in regions)
+        assert len({r.y for r in regions}) < graph.height  # one line runs: not every row has a part of it
+        panel.step()
+        assert len(asked) == 1  # the same moment again
+
+    drive(board, steps)
+
+
+def test_the_number_and_the_graph_use_the_rows_there_are():
+    many = tuple(Node("codex", f"p{i}", True, 1.0) for i in range(8))
+    running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)))
+    text = [line.plain for line in running_lines(running, 140, 16)]
+    assert any("calls in 7 days" in line for line in text) and len(text) == 12
+    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 11))
+    alone = Running(many, own=(("agy", "gemini-4-carbon", 5),))  # one family: its graph is one row
+    text = [line.plain for line in running_lines(alone, 54, 10)]
+    assert sum("Codex" in line for line in text) == 8 and "more" not in "".join(text)
+
+
+def test_both_panels_are_measured_as_wide_as_they_are_drawn(tmp_path, monkeypatch):
+    board, asked = Board(tmp_path, monkeypatch), {}
+    needed, lines = PulsePanel.rows_needed, RunningPanel.lines
+
+    def rows_needed(data, width, room):
+        asked["pulse"] = width
+        return needed(data, width, room)
+
+    def panel_lines(self, width, height):
+        asked["running"] = width
+        return lines(self, width, height)
+
+    monkeypatch.setattr(PulsePanel, "rows_needed", staticmethod(rows_needed))
+    monkeypatch.setattr(RunningPanel, "lines", panel_lines)
+
+    async def steps(pilot):
+        for width in (237, 238, 239, 240):
+            await pilot.resize_terminal(width, 50)
+            await pilot.pause(0.2)
+            pulse = board.app.query_one("#pulse-below")
+            assert pulse.display
+            assert asked == {"running": board.panel.content_size.width, "pulse": pulse.content_size.width}
+
+    drive(board, steps)
 
 
 def test_the_number_lights_up_with_a_new_call():
     running = Running(calls=(("claude", "codex", 7),), own=())
     for glow, color in ((1.0, OK), (0.0, FG)):
-        (first, *_) = Moving._segments(score_lines(running, 60, 5, glow)[0], 60)
+        first = _strip(score_lines(running, 60, 5, glow)[0], 60)._segments[0]
         assert first.text.startswith("┏━╸") and first.style.color.name == color

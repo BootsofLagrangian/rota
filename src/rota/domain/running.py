@@ -12,6 +12,7 @@ Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini;
 SPEND_WINDOW_S = 15 * 60
 CALLS_WINDOW_S = 7 * 86400
 DAY_S = 24 * 3600.0
+FRESH_S = 15 * 60.0  # a call can count as new this long: some are only found a few minutes later
 SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
 
 
@@ -41,9 +42,10 @@ class Tally:
     today: int = 0
     best: int = 0  # the most on one earlier day of the week
     best_day: float = 0.0  # a time on it
-    recent: frozenset[tuple[str, str]] = (
-        frozenset()
-    )  # (caller, callee) families with a call in the last 24 hours
+    # (caller, callee) families with a call in the last 24 hours
+    recent: frozenset[tuple[str, str]] = frozenset()
+    # (id, (caller, callee) families) of the calls of the last minutes
+    fresh: tuple[tuple[str, tuple[str, str]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,9 +117,9 @@ def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]
 
 class Models:
     """Which model each session, and each Claude subagent, mostly ran on. From (provider, source, model, output
-    tokens) rows."""
+    tokens) rows; `starts` says when each subagent of the week began, so that one from before it does not count."""
 
-    def __init__(self, rows=()):
+    def __init__(self, rows=(), starts: dict[str, float] | None = None):
         best: dict[tuple[str, str], tuple[float, str]] = {}
         for provider, source, model, output in rows:
             if (output or 0) >= best.get((provider, source), (-1.0, ""))[0]:
@@ -130,7 +132,8 @@ class Models:
                 self._subs[source] = (session, model)
             else:
                 self._main[provider, session] = model
-        self.subagent_calls = Counter(self.subagent(s) for s in self._subs)
+        self.starts = dict.fromkeys(self._subs, 0.0) if starts is None else starts
+        self.subagent_calls = Counter(self.subagent(s) for s in self._subs if s in self.starts)
 
     def of(self, provider: str, session: str) -> Model:
         model = self._main.get((provider, session), "")
@@ -143,40 +146,36 @@ class Models:
         return self.of("claude", session), (model_provider(model) or "claude", model)
 
 
-def tally(calls, subagents, models: Models, now: float) -> Tally:
-    """`calls` are (time, caller, callee, their sessions), `subagents` the times of Claude's, all of the last 7 days."""
+def tally(calls, models: Models, now: float) -> Tally:
+    """`calls` are (time, caller, callee, their sessions, id) of the week. Claude's subagents come from `models`."""
+    pairs = [
+        (at, key, (models.of(caller, by)[0] if caller else "", models.of(callee, session)[0]))
+        for at, caller, callee, by, session, key in calls
+    ]
+    for source, at in models.starts.items():
+        if (found := models.subagent(source)) is not None:
+            pairs.append((at, source, (found[0][0], found[1][0])))
     days: Counter = Counter()
     a_time: dict = {}
-    recent = set()
-    for at, caller, callee, caller_session, callee_session in calls:
+    recent, fresh = set(), []
+    for at, key, pair in pairs:
         day = date.fromtimestamp(at)
         days[day] += 1
         a_time[day] = at
-        if caller and at >= now - DAY_S:
-            recent.add((models.of(caller, caller_session)[0], models.of(callee, callee_session)[0]))
-    for at in subagents:
-        day = date.fromtimestamp(at)
-        days[day] += 1
-        a_time[day] = at
+        if pair[0] and pair[0] != pair[1] and at >= now - DAY_S:
+            recent.add(pair)
+        if at >= now - FRESH_S:
+            fresh.append((key, pair))
     today = days.pop(date.fromtimestamp(now), 0)
     best, best_day = max(((n, a_time[day]) for day, n in days.items()), default=(0, 0.0))
-    return Tally(today, best, best_day, frozenset(p for p in recent if p[0] != p[1]))
+    return Tally(today, best, best_day, frozenset(recent), tuple(fresh))
 
 
-def arrived(old: Running | None, new: Running | None) -> dict[tuple[str, str], int]:
-    """(caller, callee) → how many calls `new` has that `old` had not. A caller that is not known is ""."""
-    if old is None or new is None:
-        return {}
-
-    def counts(r: Running) -> Counter:
-        out = Counter({(a, b): n for a, b, n in r.calls})
-        for family, _, n in r.own:
-            out[family, family] += n
-        for family, n in r.unknown:
-            out["", family] += n
-        return out
-
-    return dict(counts(new) - counts(old))
+def arrived(known: set[str], running: Running | None) -> dict[tuple[str, str], int]:
+    """(caller, callee) → how many of the last minutes' calls are not `known`. By id, not by the difference of two
+    counts: those also change when a call gets a week old, when its model becomes known, or when an old session is
+    found late. A caller that is not known is ""."""
+    return dict(Counter(pair for key, pair in (running.tally.fresh if running else ()) if key not in known))
 
 
 def build(agents, spend, calls=(), models: Models | None = None) -> Running:

@@ -141,6 +141,7 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.pulse_panel = None
         self.pulse_view: bool = False
         self.agents: Running | None = monitor.demo_running if demo else None
+        self.agents_before: Running | None = None
         self.sees_agents = self.agents is not None if demo else monitor.sees_agents
         saved = None if demo else monitor.history.get_pref("running_panel")
         self.running_mode = saved if saved in RUNNING_MODES else "graph"
@@ -214,11 +215,13 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         self.show_agents(self.monitor.demo_call(self.agents))
 
     def show_agents(self, seen):
-        self.agents = seen
-        self.query_one(RunningPanel).follow(seen)
+        self.agents_before, self.agents = self.agents, seen
+        panel = self.query_one(RunningPanel)
+        panel.follow(seen)
         if self.shows_running and self.plan is not None and self.plan.below:
-            self.arrange()
-            self.query_one("#running").refresh()
+            if self.make_plan(self.size.width - 2, self.size.height, self.visible_states()) != self.plan:
+                self.arrange()
+            panel.refresh()
 
     async def show_snapshot(self):
         """Paint the last run's board at once; the live refresh replaces it as soon as it lands."""

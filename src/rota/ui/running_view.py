@@ -13,7 +13,6 @@ from functools import lru_cache
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
-from textual.app import ComposeResult
 from textual.geometry import Region
 from textual.strip import Strip
 from textual.widget import Widget
@@ -173,8 +172,8 @@ def running_parts(
         spot = Spot(left + 3, 0, right, min(height, GRAPH_ROWS))
         picture, tree, score = _picture(running, spot), _work_lines(running, left, height), None
         number = score_lines(running, left)
-        room = max(len(picture), len(tree)) if len(picture) > 1 else 0
-        if number and len(tree) + 1 + len(number) <= room:  # at the foot, where the tree leaves space
+        room = max(len(picture), len(tree) + 1 + len(number))
+        if number and len(picture) > 1 and room <= height:  # at the foot of the tree
             score = Spot(0, room - len(number), left, len(number))
             tree += [Text("")] * (score.y - len(tree)) + number
         blank = Text("")
@@ -192,7 +191,10 @@ def running_parts(
         tree.append(Text(""))
         spot = Spot(0, len(tree), width, min(spare, GRAPH_ROWS), title)
     elif height >= 2 * MIN_HEIGHT and width >= MIN_WIDTH:  # too little for both in full: the tree gives way
-        tree = _work_lines(running, width, height - MIN_HEIGHT)
+        drawn = len(
+            _picture(running, Spot(0, 0, width, MIN_HEIGHT, title))
+        )  # one row when a line says it all
+        tree = _work_lines(running, width, height - drawn)
         spot = Spot(0, len(tree), width, MIN_HEIGHT, title)
     elif spare >= 0:
         spot = Spot(0, len(tree), width, 1)
@@ -252,49 +254,16 @@ def _style(style: str) -> Style:
     return Style.parse(f"{style} on {PANEL}")
 
 
-class Moving(Widget):
-    """A part of the panel that moves. It lies over the same part at rest, and repaints only what changed."""
-
-    DEFAULT_CSS = f"Moving {{ position: absolute; display: none; background: {PANEL}; }}"
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.rows: list[list[Segment]] = []
-        self.spot: Spot | None = None
-
-    def paint(self, lines: list[Text], spot: Spot, down: int) -> None:
-        """Show `lines`, which are as large as `spot`, `down` rows below it."""
-        rows = [self._segments(line, spot.width) for line in lines]
-        spot = replace(spot, y=spot.y + down, title="")
-        before, self.rows = self.rows, rows
-        if spot != self.spot or not self.display:
-            self.spot = spot
-            self.styles.offset = (spot.x, spot.y)
-            self.styles.width, self.styles.height = spot.width, spot.height
-            self.display = True
-            self.refresh()
-        elif changed := [
-            Region(0, y, spot.width, 1) for y, row in enumerate(rows) if row != before[y : y + 1][0]
-        ]:
-            self.refresh(*changed)
-
-    def rest(self) -> None:
-        if self.display:
-            self.display = False
-
-    @staticmethod
-    def _segments(line: Text, width: int) -> list[Segment]:
-        out, at, plain = [], 0, line.plain
-        for start, end, style in line.spans:  # pieces put one after the other, so they never overlap
-            if start > at:
-                out.append(Segment(plain[at:start], _style("")))
-            out.append(Segment(plain[start:end], _style(str(style))))
-            at = end
-        rest = plain[at:] + " " * (width - line.cell_len)
-        return [*out, Segment(rest, _style(""))] if rest else out
-
-    def render_line(self, y: int) -> Strip:
-        return Strip(self.rows[y]) if y < len(self.rows) else Strip.blank(self.size.width, _style(""))
+def _strip(line: Text, width: int) -> Strip:
+    """A row of the panel. Its pieces were put one after the other, so they never overlap."""
+    out, at, plain = [], 0, line.plain
+    for start, end, style in line.spans:
+        if start > at:
+            out.append(Segment(plain[at:start], _style("")))
+        out.append(Segment(plain[start:end], _style(str(style))))
+        at = end
+    rest = plain[at:] + " " * (width - line.cell_len)
+    return Strip([*out, Segment(rest, _style(""))] if rest else out, max(width, line.cell_len))
 
 
 class RunningPanel(Widget):
@@ -306,97 +275,125 @@ class RunningPanel(Widget):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.border_title = " Running now "
-        self._seen: Running | None = None  # what the number on the panel stands for
-        self._from, self._since = 0, 0.0  # the number before the last calls came, and when that was
+        self._known: set[str] | None = (
+            None  # ids of the calls that were announced; None before the first look
+        )
+        self._before: Running | None = None  # the counts before the last calls came,
+        self._since = float("-inf")  # and when that was
         self._new: dict[tuple[str, str], tuple[int, float]] = {}  # line → (calls that came, when)
         self._beat = float("-inf")  # when the last wave set out
-        self._frames = self._beats = None
-        self._standing = (
-            None,
-            0,
-            None,
-            None,
-        )  # as last drawn: the counts, rows above, places of graph and number
-
-    def compose(self) -> ComposeResult:
-        yield Moving(id="waves")
-        yield Moving(id="score")
+        self._frames = None
+        self._still: list[Strip] | None = None  # the rows at rest; None when they have to be drawn again
+        self._drawn_for: tuple[int, int] = (0, 0)
+        self._graph: Spot | None = None  # where in them the graph and the number stand
+        self._number: Spot | None = None
+        self._rows_now: list[Strip] = []  # the rows of this moment
 
     def on_mount(self):
         self._frames = self.set_interval(1 / FPS, self.step, pause=True)
-        self._beats = self.set_interval(BEAT_S, self.beat)
+        self.set_interval(1, self.wake)
 
+    # ── movement ──
     @property
     def moves(self) -> bool:
         """Whether there is a graph in sight, and the user wants motion at all (TEXTUAL_ANIMATIONS=none)."""
-        app = self.app
         return (
-            app.animation_level != "none"
-            and app.running_mode == "graph"
-            and self.display
+            self._graph is not None
+            and self.app.animation_level != "none"
             and self.is_attached
             and self.screen.is_active
-            and app.agents is not None
+            and self.is_on_screen
+            and self.text_selection is None
         )
 
     def follow(self, running: Running | None) -> None:
         """New counts: let the number climb and light up the lines that got a call."""
-        now, new = time.monotonic(), arrived(self._seen, running)
-        if new and self.moves:
-            self._from, self._since = self._climbed(now), now
+        new, now = arrived(self._known, running) if self._known is not None else {}, time.monotonic()
+        if running is not None:
+            self._known = {*(self._known or ()), *(key for key, _ in running.tally.fresh)}
+        if new:
             self._new = {k: v for k, v in self._new.items() if now - v[1] < GLOW_S}
             self._new.update({pair: (n, now) for pair, n in new.items()})
-        self._seen = running
-        if self.moves and (new or running.live) and self._frames is not None:
-            self._frames.resume()
+            self._before, self._since = self.app.agents_before, now
+        self.wake()
 
-    def beat(self) -> None:
-        if self.moves:
-            self._beat = time.monotonic()
-            self._frames.resume()
-
-    def step(self) -> None:
-        """One frame. The panel under it stays as it is."""
-        waves, score = self.query_one("#waves", Moving), self.query_one("#score", Moving)
-        frame = self._frame()
-        if not frame:
-            waves.rest()
-            score.rest()
-            self._frames.pause()
+    def wake(self) -> None:
+        """Let the clock run when there is something to show. Looked at once a second, so that the movement is
+        back soon after a dialog, another view or a selection."""
+        now = time.monotonic()
+        if self._frames is None or not self.moves:
             return
-        motion, shown, glow = frame
-        running, down, graph, number = self._standing
-        if graph is None:
-            waves.rest()
-        else:
-            if motion.new and graph.title != TITLE:
-                graph = replace(graph, title=graph.title.replace(f"{running.made:,}", f"{shown:,}", 1))
-            waves.paint(_picture(running, graph, motion), graph, down)
-        if number is None or not glow:
-            score.rest()
-        else:
-            score.paint(score_lines(running, number.width, shown, glow), number, down)
-
-    def _climbed(self, now: float) -> int:
-        """The number as it stands on its way from the old count to the new one: fast first, then slower."""
-        made = self._seen.made if self._seen is not None else 0
-        part = min(1.0, (now - self._since) / CLIMB_S)
-        return round(made - max(0, made - self._from) * (1 - part) ** 3) if self._since else made
+        if now - self._beat >= BEAT_S:
+            self._beat = now
+        if self._frame() is not None:
+            self._frames.resume()
 
     def _frame(self) -> tuple[Motion, int, float] | None:
         """The movement, the number and its glow at this moment; None at rest."""
-        now = time.monotonic()
-        if self._seen is None or not self.moves:
+        now, shown = time.monotonic(), self.app.filter
+        running = only(self.app.agents, shown)
+        if running is None or not self.moves:
             return None
-        new = {pair: (n, 1 - (now - at) / GLOW_S) for pair, (n, at) in self._new.items() if now - at < GLOW_S}
+
+        def seen(pair) -> bool:
+            return shown == "all" or shown in pair
+
+        new = {
+            pair: (n, 1 - (now - at) / GLOW_S)
+            for pair, (n, at) in self._new.items()
+            if now - at < GLOW_S and seen(pair)
+        }
         beat = (now - self._beat) * BEAT_DOTS_S if now - self._beat < BEAT_LASTS_S else None
-        live = frozenset(pair for pair in self._seen.live if pair[0] != pair[1])  # the others have no line
+        live = frozenset(pair for pair in running.live if pair[0] != pair[1] and seen(pair))
         if not new and beat is None and not live:
             return None
-        glow = max((left for _, left in new.values()), default=0.0)
-        shown = self._climbed(now) if self.app.filter == "all" else only(self._seen, self.app.filter).made
-        return Motion(now * FLOW_DOTS_S, live, new, beat), shown, glow
+        number = running.made
+        if new and self._before is not None:  # on its way from the old number: fast first, then slower
+            left = max(0.0, 1 - (now - self._since) / CLIMB_S)
+            number -= round(max(0, number - only(self._before, shown).made) * left**3)
+        return (
+            Motion(now * FLOW_DOTS_S, live, new, beat),
+            number,
+            max((v for _, v in new.values()), default=0.0),
+        )
 
+    def step(self) -> None:
+        """One frame: repaint the rows that changed. At rest the clock stops."""
+        frame = self._frame()
+        if frame is None:
+            self._frames.pause()
+        if self._still is None or self._drawn_for != self._room:
+            return  # about to be drawn anyway
+        before, self._rows_now = self._rows_now, self._moment(frame)
+        changed = [y for y, (a, b) in enumerate(zip(before, self._rows_now)) if a != b]
+        spots = [spot for spot in (self._graph, self._number) if spot is not None]
+        if changed:
+            self.refresh(
+                *(Region(s.x, y, s.width, 1) for s in spots for y in changed if s.y <= y < s.y + s.height)
+            )
+
+    def _moment(self, frame) -> list[Strip]:
+        """The rows at rest, with the graph and the number as they are in this frame."""
+        rows, width = list(self._still), self._drawn_for[0]
+        if frame is None:
+            return rows
+        motion, number, glow = frame
+        running = only(self.app.agents, self.app.filter)
+
+        def put(lines: list[Text], spot: Spot) -> None:
+            for y, line in enumerate(lines, spot.y):
+                left, right = rows[y].crop(0, spot.x), rows[y].crop(spot.x + spot.width, width)
+                rows[y] = Strip.join([left, _strip(line, spot.width), right])
+
+        graph = self._graph
+        if graph.title != TITLE:
+            graph = replace(graph, title=graph.title.replace(f"{running.made:,}", f"{number:,}", 1))
+        put(_picture(running, graph, motion), graph)
+        if self._number is not None and glow:
+            put(score_lines(running, self._number.width, number, glow), self._number)
+        return rows
+
+    # ── the panel ──
     @property
     def _room(self) -> tuple[int, int]:
         return max(20, self.content_size.width or 40), max(1, self.content_size.height)
@@ -416,20 +413,48 @@ class RunningPanel(Widget):
     def lines(self, width: int, height: int) -> list[Text]:
         return self._laid_out(width, height)[0]
 
-    def _laid_out(self, width: int, height: int):
-        """The panel at rest, and what a frame needs to know of it."""
+    def _laid_out(self, width: int, height: int) -> tuple[list[Text], Spot | None, Spot | None]:
+        """The panel at rest, and where the graph and the number stand in it."""
         rows, running = self._rows(width, height), only(self.app.agents, self.app.filter)
         if running is not None and self.app.running_mode != "graph":
             running = replace(running, calls=(), own=())
-        lines, graph, number = running_parts(running, width, height - len(rows))
-        return rows + lines, (running, len(rows), graph, number)
+        lines, *spots = running_parts(running, width, height - len(rows))
+        graph, number = (spot and replace(spot, y=spot.y + len(rows)) for spot in spots)
+        return rows + lines, graph, number
 
     def render(self):
+        """The panel at rest: for a selection of its text. What is on the screen comes from `render_line`."""
+        return join_lines(self.lines(*self._room))
+
+    def _titles(self) -> None:
         running = only(self.app.agents, self.app.filter)
-        if running is not None and running.total:
-            self.border_title = f" Running now · {running.working} of {running.total} working "
-        else:
-            self.border_title = " Running now "
-        self.border_subtitle = footnote(running, self.app.running_mode == "graph")
-        lines, self._standing = self._laid_out(*self._room)
-        return join_lines(lines)
+        at_work = (
+            f"· {running.working} of {running.total} working "
+            if running is not None and running.total
+            else ""
+        )
+        title, foot = f" Running now {at_work}", footnote(running, self.app.running_mode == "graph")
+        if title != self.border_title:
+            self.border_title = title
+        if foot != self.border_subtitle:
+            self.border_subtitle = foot
+
+    def refresh(self, *regions, **kwargs):
+        if not regions and self.is_attached:
+            self._still = None
+            self._titles()
+        return super().refresh(*regions, **kwargs)
+
+    def render_line(self, y: int) -> Strip:
+        """Rest and movement are drawn here together, from the state of this moment, so that they always agree."""
+        if self.text_selection is not None:
+            return super().render_line(y)
+        if self._still is None or self._drawn_for != self._room:
+            self._drawn_for = width, height = self._room
+            lines, self._graph, self._number = self._laid_out(width, height)
+            rows = [*lines[:height], *[Text("")] * (height - len(lines))]
+            self._still = [_strip(line, width).apply_offsets(0, y) for y, line in enumerate(rows)]
+            self._rows_now = self._moment(self._frame())
+        if y >= len(self._rows_now):
+            return Strip.blank(self._drawn_for[0], _style(""))
+        return self._rows_now[y]
