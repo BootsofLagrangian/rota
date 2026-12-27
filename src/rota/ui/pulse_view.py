@@ -10,7 +10,7 @@ from textual.widget import Widget
 
 from ..domain.models import model_provider
 from .cards import join_lines
-from .text import ago, bar, countdown, fit, money, provider_color, short_model, split_bar
+from .text import ago, bar, countdown, fit, money, provider_color, short_model, split_bar, tokens
 from .theme import (
     ALERT_BAD,
     ALERT_OK,
@@ -29,6 +29,8 @@ from .theme import (
     TRACK,
     WARN,
 )
+
+MODELS_LEAST, MODELS_MOST = 3, 8  # rows of the table of models
 
 
 def _stack_pulse_blocks(blocks, data, width: int, height: int) -> list[Text]:
@@ -117,10 +119,10 @@ class PulsePanel(Widget):
             left_w = max(44, (width - 3) * 56 // 100)
             right_w = max(34, width - left_w - 3)
             compact_left = left_w < 48 or height < 14
-            left_lines = _stack_pulse_blocks(
-                [
+            left_lines = PulsePanel._with_models(
+                lambda top: [
                     ("now", PulsePanel._now_variants(data, left_w, now)),
-                    ("money", PulsePanel._money_variants(data, left_w, compact_left)),
+                    ("money", PulsePanel._money_variants(data, left_w, compact_left, top)),
                 ],
                 data,
                 left_w,
@@ -144,10 +146,10 @@ class PulsePanel(Widget):
                 combined.append(l_part + sep + r_part)
             return combined
         compact = width < 48 or height < 14
-        return _stack_pulse_blocks(
-            [
+        return PulsePanel._with_models(
+            lambda top: [
                 ("now", PulsePanel._now_variants(data, width, now)),
-                ("money", PulsePanel._money_variants(data, width, compact)),
+                ("money", PulsePanel._money_variants(data, width, compact, top)),
                 ("days", None),
                 ("rhythm", [PulsePanel.section_rhythm(data, width)]),
             ],
@@ -157,6 +159,16 @@ class PulsePanel(Widget):
         )
 
     @staticmethod
+    def _with_models(blocks, data, width: int, height: int) -> list[Text]:
+        """The sections, and in the rows they leave the models by tokens. `blocks(top)` gives the sections, with the
+        one line about the top models or, when there is a table of them, without."""
+        lines = _stack_pulse_blocks(blocks(False), data, width, height)
+        table = PulsePanel.section_models(data, width, height - len(lines) - 1)
+        if table and lines:
+            return [*lines, Text(""), *table]
+        return _stack_pulse_blocks(blocks(True), data, width, height)
+
+    @staticmethod
     def _now_variants(data, width, now):
         return [
             PulsePanel.section_now(data, width, now),
@@ -164,12 +176,12 @@ class PulsePanel(Widget):
         ]
 
     @staticmethod
-    def _money_variants(data, width, compact):
-        full = [] if compact else PulsePanel.section_money(data, width)
+    def _money_variants(data, width, compact, top=True):
+        full = [] if compact else PulsePanel.section_money(data, width, top=top)
         return [full, PulsePanel.section_money(data, width, compact=True)]
 
     @staticmethod
-    def section_money(data, width, compact=False):
+    def section_money(data, width, compact=False, top=True):
         """Was the subscription worth it: each provider's usage priced at API rates against what it costs."""
         titles = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
         if not data.api_cost:
@@ -226,10 +238,10 @@ class PulsePanel(Widget):
             mix.append("╍ cache reads ", style=MUTED)
             mix.append(f"{cache / (gen + cache) * 100:.0f}%", style=SOFT)
             lines.append(fit(mix, width))
-        if data.by_model and width >= 40:
-            top = sorted(data.by_model.items(), key=lambda kv: -kv[1])[:3]
+        if top and data.by_model and width >= 40:
+            first = sorted(data.by_model.items(), key=lambda kv: -kv[1])[:3]
             detail = Text("Top models  ", style=MUTED)
-            for idx_m, (m, c) in enumerate(top):
+            for idx_m, (m, c) in enumerate(first):
                 if idx_m:
                     detail.append(" · ", style=MUTED)
                 mp = model_provider(m)
@@ -239,6 +251,57 @@ class PulsePanel(Widget):
                 detail.append(f"{short_m} ", style=SOFT)
                 detail.append(money(c), style=FG)
             lines.append(fit(detail, width))
+        return lines
+
+    @staticmethod
+    def section_models(data, width: int, rows: int) -> list[Text]:
+        """Which models did the work this month: all tokens, of these the ones they wrote, and their price. As many
+        of the largest as fit in `rows`, up to MODELS_MOST; nothing when that would be fewer than MODELS_LEAST."""
+        used = sorted(data.model_tokens.items(), key=lambda kv: -kv[1].total)
+        used = [(model, t) for model, t in used if t.total > 0]
+        shown = min(len(used), MODELS_MOST, rows - 1)
+        if shown < len(used):  # one row says what the others come to
+            shown = min(shown, rows - 2)
+        if width < 44 or not used or shown < min(len(used), MODELS_LEAST):
+            return []
+        wide = width >= 56
+        name_w = min(18, max(len(short_model(m)) + 2 for m, _ in used[:shown]))
+        numbers = 8 + 9 * wide + 9
+        bar_w = max(4, min(16, width - name_w - 1 - numbers))
+
+        def row(label: Text, chart: Text, total: str, written: str, cost: str, style: str) -> Text:
+            line = fit(label, name_w) + Text(" ") + fit(chart, bar_w)
+            line.append(f"{total:>8}", style=style)
+            if wide:
+                line.append(f"{written:>9}", style=SOFT if style != MUTED else MUTED)
+            return fit(line.append(f"{cost:>9}", style=MUTED), width)
+
+        everything = sum(t.total for _, t in used)
+        title = (
+            Text()
+            .append(f"{tokens(everything)} tokens", f"bold {PULSE_GOLD}")
+            .append(" by model", f"bold {FG}")
+        )
+        lines = [row(title, Text(""), "all", "written", "API $", MUTED)]
+        if title.cell_len > name_w + 1 + bar_w:
+            return []
+        lines[0] = fit(title, name_w + 1 + bar_w) + lines[0][name_w + 1 + bar_w :]
+        peak = used[0][1].total
+        for model, t in used[:shown]:
+            family = model_provider(model)
+            color = provider_color(family) if family else MUTED
+            chart = split_bar(
+                t.total, t.total - t.cache_read, peak, bar_w, color, dim_color=FAMILY_DIM.get(family)
+            )
+            label = Text().append("● ", color).append(short_model(model), SOFT)
+            cost = money(data.by_model.get(model, 0.0))
+            lines.append(row(label, chart, tokens(t.total), tokens(t.output), cost, f"bold {FG}"))
+        rest = used[shown:]
+        if rest:
+            label = Text(f"  {len(rest)} more", style=MUTED)
+            cost = money(sum(data.by_model.get(m, 0.0) for m, _ in rest))
+            total, written = (sum(getattr(t, x) for _, t in rest) for x in ("total", "output"))
+            lines.append(row(label, Text(""), tokens(total), tokens(written), cost, MUTED))
         return lines
 
     @staticmethod

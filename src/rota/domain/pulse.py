@@ -73,6 +73,7 @@ class Pulse:
     daily_cost: list[tuple[str, float]] = field(default_factory=list)
     hourly_cost: list[float] = field(default_factory=lambda: [0.0] * 24)
     by_model: dict[str, float] = field(default_factory=dict)
+    model_tokens: dict = field(default_factory=dict)  # model → ledger.Totals, month to date
     price_note: str = ""  # where the rates came from and how fresh they are
     insights: "insight_rules.Insights | None" = None
     tokens: dict = field(default_factory=dict)  # provider → ledger.Totals, month to date
@@ -201,6 +202,7 @@ def compute(
             pulse.cache_cost = dict(month.cache)
             pulse.tokens = dict(month.tokens)
             pulse.by_model = dict(month.by_model)
+            pulse.model_tokens = dict(month.model_tokens)
             pulse.daily_cost = list(week.daily)
             pulse.daily_split = list(week.daily_split)
             pulse.hourly_cost = list(week.hourly)

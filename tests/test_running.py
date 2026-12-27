@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from rich.text import Text
+from textual.geometry import Region
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled, Session
@@ -29,9 +31,9 @@ from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
 from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import RunningPanel, attention, score_lines
+from rota.ui.running_view import Moving, RunningPanel, Spot, attention, score_lines
 from rota.ui.text import provider_color
-from rota.ui.theme import CAP, WARN
+from rota.ui.theme import CAP, FG, OK, WARN
 
 CONSOLE = Console()
 NOW = 1_800_000_000.0
@@ -358,7 +360,11 @@ def test_lines_stay_thin():
     def dots(n):
         rows = graph_lines([("agy", "codex", n)], (), {("agy", "codex")}, 62, 9)[1:-1]
         bright = [
-            row.plain[x.start] for row in rows for x in row.spans if str(x.style) == provider_color("agy")
+            char
+            for row in rows
+            for x in row.spans
+            if str(x.style) == provider_color("agy")
+            for char in row.plain[x.start : x.end]
         ]
         return sum((ord(char) - 0x2800).bit_count() for char in bright)
 
@@ -737,36 +743,74 @@ def test_the_score_says_the_week_today_and_the_best_day():
     assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 3))
 
 
+def shown(widget):
+    return ["".join(piece.text for piece in widget.render_line(y)) for y in range(widget.size.height)]
+
+
+@pytest.mark.parametrize("size", [(238, 50), (120, 50)])
 @pytest.mark.parametrize("animations", ["full", "none"])
-def test_the_panel_moves_only_while_there_is_something_to_show(tmp_path, monkeypatch, animations):
+def test_the_panel_moves_only_while_there_is_something_to_show(tmp_path, monkeypatch, animations, size):
     async def run():
         monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
         seed_history(monitor)
-        monitor.demo_running = replace(monitor.demo_running, live=frozenset())
+        monitor.demo_running = replace(
+            monitor.demo_running, live=frozenset({("claude", "claude")})
+        )  # has no line
         app = MonitorApp(monitor, demo=True)
         app.animation_level = animations
-        async with app.run_test(size=(238, 50)) as pilot:
-            panel = app.query_one(RunningPanel)
+        async with app.run_test(size=size) as pilot:
             await pilot.pause(0.3)
+            panel, waves, score = (app.query_one(x) for x in (RunningPanel, "#waves", "#score"))
+            running = panel._frames._active.is_set
             clock = [time.monotonic() + 100]
-            monkeypatch.setattr("rota.ui.running_view.time.monotonic", lambda: clock[0])
-            assert panel._frame() == {}  # at rest
+            monkeypatch.setattr("rota.ui.running_view.time", SimpleNamespace(monotonic=lambda: clock[0]))
+            panel.step()
+            assert not (waves.display or score.display or running())  # at rest
             before = app.agents.made
             app.demo_call()
             clock[0] += 0.05
-            first = panel._frame()
-            clock[0] += 1.0
-            later = panel._frame()
+            panel.step()
             if animations == "none":
-                assert first == later == {} and not panel._frames._active.is_set()
+                assert not (waves.display or score.display or running())
                 return
-            assert panel._frames._active.is_set()
-            assert before <= first["shown"] <= later["shown"] <= app.agents.made > before
-            assert first["motion"].flow < later["motion"].flow and 0 < later["glow"] < first["glow"]
+            assert running() and waves.display and score.display == (size[0] == 238)
+            await pilot.pause(0.1)
+            x, y = waves.spot.x, waves.spot.y
+            under = [line.plain[x : x + waves.spot.width] for line in panel.lines(*panel._room)[y:]]
+            over = shown(waves)
+            assert " +1 " in "".join(over) and " +1 " not in "".join(under)
+            places = [(a, b) for a, b in zip("".join(over), "".join(under)) if a != b]
+            assert (
+                len(places) <= 8
+            )  # it lies exactly over the picture at rest: only a count, or the title, differs
+            _, first, glow = panel._frame()
+            clock[0] += 1.0
+            _, later, less = panel._frame()
+            assert before <= first <= later <= app.agents.made > before and 0 < less < glow
             clock[0] += 60
             panel.step()
-            assert panel._frame() == {} and not panel._frames._active.is_set()
+            assert not (waves.display or score.display or running())
             panel.beat()
-            assert panel._frames._active.is_set() and panel._frame()["motion"].beat == 0
+            assert running() and panel._frame()[0].beat == 0
 
     asyncio.run(run())
+
+
+def test_a_frame_repaints_only_the_rows_that_changed(monkeypatch):
+    part, asked = Moving(), []
+    monkeypatch.setattr(part, "refresh", lambda *regions, **kw: asked.append(regions))
+    spot = Spot(3, 0, 8, 2)
+    part.paint([Text().append("ab", "#112233"), Text("still")], spot, 1)
+    asked.clear()
+    part.paint([Text().append("ab", "#445566"), Text("still")], spot, 1)
+    assert asked == [(Region(0, 0, 8, 1),)]
+    part.paint([Text().append("ab", "#445566"), Text("still")], spot, 1)
+    assert len(asked) == 1
+    assert [sum(len(piece.text) for piece in row) for row in part.rows] == [8, 8]
+
+
+def test_the_number_lights_up_with_a_new_call():
+    running = Running(calls=(("claude", "codex", 7),), own=())
+    for glow, color in ((1.0, OK), (0.0, FG)):
+        (first, *_) = Moving._segments(score_lines(running, 60, 5, glow)[0], 60)
+        assert first.text.startswith("┏━╸") and first.style.color.name == color

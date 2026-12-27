@@ -124,18 +124,22 @@ class _Canvas:
         ]
 
     def _row(self, y: int, colors: dict[int, str], words: dict[int, tuple[str, str]]) -> Text:
-        row = Text()
+        row, run, last = Text(), "", ""
         for x in range(self.width):
             if x in words:
-                row.append(*words[x])
+                char, style = words[x]
             elif (x, y) in self.text:
-                row.append(*self.text[x, y])
+                char, style = self.text[x, y]
             elif (x, y) in self.dots:
                 bits, style = self.dots[x, y]
-                row.append(chr(0x2800 + bits), colors.get(x, style))
+                char, style = chr(0x2800 + bits), colors.get(x, style)
             else:
-                row.append(" ")
-        return row
+                char, style = " ", ""
+            if style != last:  # one piece per colour: a frame is written to the terminal many times a second
+                row.append(run, last)
+                run, last = "", style
+            run += char
+        return row.append(run, last)
 
 
 def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:

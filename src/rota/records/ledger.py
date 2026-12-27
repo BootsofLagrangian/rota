@@ -53,6 +53,10 @@ class Totals:
     cache_write_1h: float = 0.0
     output: float = 0.0
 
+    @property
+    def total(self) -> float:
+        return self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h + self.output
+
     def add(self, other: Totals):
         self.input += other.input
         self.cache_read += other.cache_read
@@ -177,6 +181,7 @@ class Summary:
     cache: dict[str, float] = field(default_factory=dict)  # provider → USD for cache reads (re-read context)
     tokens: dict[str, Totals] = field(default_factory=dict)
     by_model: dict[str, float] = field(default_factory=dict)  # model → USD
+    model_tokens: dict[str, Totals] = field(default_factory=dict)
     daily: list[tuple[str, float]] = field(default_factory=list)  # (label, USD) oldest → newest
     daily_split: list[tuple[str, float, float]] = field(default_factory=list)  # (label, generation, cache)
     hourly: list[float] = field(default_factory=lambda: [0.0] * 24)  # USD per local hour
@@ -616,7 +621,9 @@ class Ledger:
             summary.generation[provider] = summary.generation.get(provider, 0.0) + generation
             summary.cache[provider] = summary.cache.get(provider, 0.0) + cache
             summary.by_model[model] = summary.by_model.get(model, 0.0) + usd
-            summary.tokens.setdefault(provider, Totals()).add(Totals(inp, read, w5, w1, out))
+            used = Totals(inp, read, w5, w1, out)
+            summary.tokens.setdefault(provider, Totals()).add(used)
+            summary.model_tokens.setdefault(model, Totals()).add(used)
             local = local_hours.get(hour)
             if local is None:
                 local = local_hours[hour] = datetime.fromtimestamp(hour * 3600)
