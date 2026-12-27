@@ -12,7 +12,6 @@ Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini;
 SPEND_WINDOW_S = 15 * 60
 CALLS_WINDOW_S = 7 * 86400
 DAY_S = 24 * 3600.0
-TALLY_S = 30 * DAY_S  # how far back the best day is looked for; calls are kept this long
 SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
 
 
@@ -40,7 +39,7 @@ class Tally:
     """Calls by day, for the number on the panel."""
 
     today: int = 0
-    best: int = 0  # the most on one earlier day
+    best: int = 0  # the most on one earlier day of the week
     best_day: float = 0.0  # a time on it
     recent: frozenset[tuple[str, str]] = (
         frozenset()
@@ -145,7 +144,7 @@ class Models:
 
 
 def tally(calls, subagents, models: Models, now: float) -> Tally:
-    """`calls` are (time, caller, callee, their sessions), `subagents` the times of Claude's, as far back as known."""
+    """`calls` are (time, caller, callee, their sessions), `subagents` the times of Claude's, all of the last 7 days."""
     days: Counter = Counter()
     a_time: dict = {}
     recent = set()

@@ -128,7 +128,7 @@ def score_lines(running: Running, width: int, shown: int | None = None, glow: fl
     if t.today:
         out[1].append(f"+{t.today:,} today", style=f"bold {OK}")
     if t.today > t.best > 0:
-        out[2].append("BEST DAY SO FAR", style=f"bold {RECORD}")
+        out[2].append("BEST DAY THIS WEEK", style=f"bold {RECORD}")
     elif t.best:
         out[2].append(f"best day {t.best:,} · {datetime.fromtimestamp(t.best_day):%m/%d}", style=MUTED)
     return out if all(line.cell_len <= width for line in out) else []

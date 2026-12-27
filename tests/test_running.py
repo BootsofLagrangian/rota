@@ -730,7 +730,7 @@ def test_the_score_says_the_week_today_and_the_best_day():
         "  ╹ ╺┻╸ ╺━┛",
     ]
     record = replace(running, tally=Tally(523, 522, day))
-    assert "BEST DAY SO FAR" in score_lines(record, 60)[2].plain
+    assert "BEST DAY THIS WEEK" in score_lines(record, 60)[2].plain
     assert score_lines(running, 20) == []
     wide = running_lines(running, 140, 11)
     assert "calls in 7 days" in "\n".join(line.plain for line in wide) and len(wide) == 11

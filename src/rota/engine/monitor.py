@@ -238,9 +238,9 @@ class Monitor:
             except Exception:  # an extra: the calls seen as processes stay on the board without it
                 pass
             self._models = (now, models)
-            self._subagents = self.ledger.subagent_starts(now - running.TALLY_S)
-        dated = self.history.dated_calls(now - running.TALLY_S)
-        found = running.build(found, spend, [row[1:] for row in dated if row[0] >= week], models)
+            self._subagents = self.ledger.subagent_starts(week)
+        dated = self.history.dated_calls(week)
+        found = running.build(found, spend, [row[1:] for row in dated], models)
         return replace(found, tally=running.tally(dated, self._subagents, models, now))
 
     def _note_started(self, since: float, read_at: float, models) -> None:
