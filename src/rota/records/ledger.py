@@ -530,6 +530,11 @@ class Ledger:
         except OSError:
             return 0
         with self.history.connect() as db:
+            # Another board, or a feed, may have added the same lines while these were read: the first one counts.
+            db.execute("BEGIN IMMEDIATE")
+            stored = db.execute("SELECT offset, size FROM ledger_files WHERE path=?", (str(path),)).fetchone()
+            if (stored and tuple(stored)) != (row and tuple(row[:2])):
+                return 0
             if truncated:
                 db.execute("DELETE FROM token_usage WHERE provider=? AND source=?", (provider, str(path)))
                 db.execute("DELETE FROM codex_overage WHERE source=?", (str(path),))

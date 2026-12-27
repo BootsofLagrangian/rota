@@ -272,9 +272,10 @@ def test_the_tree_joins_callers_callees_subagents_and_spending():
     assert run.roots == (Node("claude", "dir1", True, 2.0, 1, 2, 0.75, (codex,)),)
     assert dict(run.idle) == {"agy": 1, "codex": 1, "claude": 1}
     assert (run.working, run.total) == (2, 6)
+    assert dict(run.spent) == {"claude": 11.75, "codex": 1.125}  # also of the session that ended
 
     summary = [line.plain.split() for line in running_lines(run, 60, 20)[:2]]
-    assert summary[0] == ["●", "Claude", "2", "$2.8", "○", "Codex", "2", "$1.1"]
+    assert summary[0] == ["●", "Claude", "2", "$12", "○", "Codex", "2", "$1.1"]
     assert summary[1] == "○ idle Antigravity 1 · Claude 1 · Codex 2".split() or set(summary[1]) >= {
         "idle",
         "Codex",
@@ -306,6 +307,7 @@ OWN = (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12), ("
 def test_running_lines_fit_any_panel():
     roots = tuple(Node("claude", "a-very-long-directory-name", True, 12.5, 1, 4, 3.0) for _ in range(6))
     run = Running(roots, (("codex", 3),), CALLS, OWN, open=(("claude", 6, 6), ("codex", 0, 3)))
+    run = replace(run, spent=(("claude", 93.0),))
     for width in (20, 34, 46, 66, 99, 100, 114, 230):
         for height in range(1, 32):
             lines = running_lines(run, width, height)
@@ -314,7 +316,7 @@ def test_running_lines_fit_any_panel():
     assert text[0].split() == ["●", "Claude", "6", "$93", "○", "idle", "Codex", "3"] and text[1].strip() == ""
     assert text[2].startswith("78 calls · 7 days") and len(text) == 10
     tree = [line.plain for line in running_lines(replace(run, calls=(), own=()), 66, 6)]
-    assert "more" in tree[4] and tree[5].startswith("○ idle")
+    assert tree[0] == text[0] and tree[1].startswith("● Claude  a-very") and "more" in tree[5]
     assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
 
 
@@ -1036,6 +1038,7 @@ def test_a_frame_repaints_only_the_graph_and_the_number(tmp_path, monkeypatch):
 def test_the_graph_takes_the_rows_there_are():
     many = tuple(Node("codex", f"p{i}", True, 1.0) for i in range(8))
     running = Running(many, calls=(("agy", "codex", 9), ("agy", "claude", 5)), open=(("codex", 8, 8),))
+    running = replace(running, spent=(("codex", 8.0),))
     for rows, graph in ((10, 8), (14, 12), (30, 16)):
         text = [line.plain for line in running_lines(running, 110, rows)]
         assert text[0].split() == ["●", "Codex", "8", "$8.0"] and len(text) == min(rows, graph + 2)

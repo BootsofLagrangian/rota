@@ -251,18 +251,24 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ```
 ● Claude 2 $4.9  ● Codex 1 $0.7  ● Antigravity 1 $0.3                          ○ idle  Codex 3 · Antigravity 2
 
-Calls                                              ● Claude ↻ haiku-5-5 31 · opus-5-6 12
-                    ⢀⣀⣀⡠⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒  ▲  ▲  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⢄⣀⣀⡀
-               ⣀ 14 ⠊⠉                    ⡇  ⢸                    ⠈⠉⠑ 3 ⢄⡀
-          ⢀⡠⠔⠊⠁       ╺━┓ ╺━┓            ⢠⠃  ⠘⡄      +18 today             ⠈⠑⠢⢄
-        ⡠⠔⠁             ┃ ┏━┛           ⡠⠃    ⠘⢄     best day 24 · 12/25        ⠑⢄
-      ⡠⠊                ╹ ┗━╸        ⢀⡠⠊        ⠑⢄⡀                               ⠑⢄
-     ⡜                calls in 7 days ⠁            ⠈⠒⠤⣀                              ⢣
-     ▼      ⠠⠤⠤⠤⠤⠤⠤⠤⠤⠤ 2 ⠒⠒⠒⠉⠉⠁                        ⠉⠉⠒⠒⠒ 6 ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄       ▼
-    ● GPT ◀ 4 ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤ ● Gemini
+Calls                                             ● Claude ↻ haiku-5-5 31 · opus-5-6 12
+                             ⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒  ▲  ▲  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⢄⣀⣀⣀⣀
+                   ⣀⣀ 14 ⠊⠉⠉⠉                       ⡇  ⢸                        ⠉⠉⠉⠑ 3 ⠤⢄⣀
+             ⢀⡠⠤⠒⠊⠉                                ⢠⠃  ⠘⡄                                 ⠉⠉⠒⠢⠤⣀
+          ⡠⠔⠊⠁         ╺━┓ ╺━┓                     ⡜    ⢣                                       ⠉⠒⠤⣀
+       ⣀⠔⠉               ┃ ┏━┛                    ⡜     ⠈⢢             +18 today                    ⠑⠢⡀
+     ⡠⠊                  ╹ ┗━╸                  ⡠⠊        ⠑⢄           best day 24 · 12/25            ⠈⠢⡀
+    ⡜                  calls in 7 days       ⢀⠔⠊            ⠑⠤⡀                                         ⠈⢢
+   ⡜                                      ⣀⠤⠊⠁                ⠈⠒⠤⣀                                        ⢣
+  ⢠⠃                                ⢀⣀⠤⠔⠊⠉                        ⠉⠒⠢⢄⣀⡀                                  ⠘⡄
+  ⢸                        ⣀⣀⣀⠤ 2 ⠊⠉⠁                                  ⠈⠉⠒ 6 ⢄⣀⣀⡀                          ⡇
+  ▼   ⠠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉                                                     ⠈⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄      ▼
+ ● GPT ⡀⢀ ⡀⠠ ⠄⠠ ⠄⠠ ⠄⠐ ⠂⠐ ⠂⠐ ⠂⠐ ⠂⠐ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠈ ⠁⠐ ⠂⠐ ⠂⠐ ⠂⠐ ⠂⠐ ⠄⠠ ⠄⠠ ⠄⠠ ⡀⢀ ⡀   ● Gemini
+    ▲ ⠉⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ 4 ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠁
 ```
 
-On top, who works: by CLI how many agents, and what they spent in the last 15 minutes at API prices. `●` works, `○` is open but
+On top, who works: by CLI how many agents, and what it cost in the last 15 minutes at API prices, sessions that
+ended included. `●` works, `○` is open but
 quiet. `g` shows them as a tree from caller to callee instead of the graph, with their working directories; a Codex process
 that runs several sessions says `3 threads`, and which of them started which is not known.
 Above all that, one row when old Codex sessions still use the login from before a switch.
@@ -275,10 +281,10 @@ names of the session files they hold. That needs Linux or WSL; elsewhere Pulse t
 arrowhead at the node that was called and carries its count, bright while such a call runs, double from 50 calls. A faint
 dotted lane means no calls that way. The top seat goes to whoever calls the others most.
 A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
-stand beside it by model: `↻ haiku-5-5 31`. Lines without a call in the last 24 hours are fainter.
+stand beside the top name and under the lower ones by model: `↻ haiku-5-5 31`. Lines without a call in the last 24 hours are fainter.
 
 The week's total stands between the lines in large digits, with the calls of today and the best day of this week; on a small
-panel it is in the title. The graph moves: a wave runs along a line from the caller to the one called while such a call runs,
+panel they are in the title or in the row above. The graph moves: a wave runs along a line from the caller to the one called while such a call runs,
 and along every line once every ten seconds. A new call lights up its line, shows `+1` there and lets the total climb. Only
 the rows that change are repainted. That takes 3 to 4 % of one core while calls run and about 1 % otherwise, and nothing while
 the graph is out of sight.
@@ -300,7 +306,7 @@ when the sessions that did ran on models of different families; the lower border
 
 `rota devices add NAME` adds the calls and tokens of another machine to **Running now** and **Pulse**; NAME is what `ssh NAME`
 takes, without a password prompt, and that machine needs the same rota. `rota devices` lists them, `rota devices remove NAME`
-ends it. The cards stay as they are: an account's limits already count every machine.
+ends it; an open board follows within ten seconds. The cards stay as they are: an account's limits already count every machine.
 
 ```
 here     723 calls  ● Claude 2 $9.5  ● Codex 1              ○ idle  Antigravity 8 · Codex 9
@@ -310,8 +316,10 @@ macmini   39 calls  12m ago
 
 While a board is open it keeps one ssh connection to each device, on which `rota feed` writes counts, model names and the
 names of working directories: about 20 KB a minute, and a line of one KB when something changes, so a call shows up within
-seconds. No account, login, address, transcript or command is sent. A device that is off keeps the calls and tokens it told
-last, with their age. On macOS there is no process list, so its row says only what was spent.
+seconds. No account, login, address, transcript, path or command is sent; the id that tells one new call from another is a
+hash. What comes in is checked, and a board that hears nothing for 90 seconds connects again. A device that is off keeps the
+calls and tokens it told last, with their age. "Today" and "this month" are those of the machine you look at. On macOS there
+is no process list, so its row says only what was spent.
 
 ## Account insights
 

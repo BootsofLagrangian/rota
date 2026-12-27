@@ -46,6 +46,7 @@ class History:
                 CREATE TABLE IF NOT EXISTS started (
                     callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT,
                     own INTEGER, command TEXT);
+                CREATE TABLE IF NOT EXISTS devices (name TEXT PRIMARY KEY, at REAL DEFAULT 0, data TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -288,6 +289,28 @@ class History:
     def mark_switch(self, provider: str, now: float):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?)", (provider, now))
+
+    # ── other machines: a row is a registered one ──
+    def device_names(self) -> list[str]:
+        with self.connect() as db:
+            return [name for (name,) in db.execute("SELECT name FROM devices ORDER BY rowid")]
+
+    def add_device(self, name: str) -> None:
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO devices (name) VALUES (?)", (name,))
+
+    def remove_device(self, name: str) -> bool:
+        with self.connect() as db:
+            return db.execute("DELETE FROM devices WHERE name = ?", (name,)).rowcount > 0
+
+    def device_data(self, name: str) -> tuple[float, str]:
+        with self.connect() as db:
+            return db.execute("SELECT at, data FROM devices WHERE name = ?", (name,)).fetchone() or (0.0, "")
+
+    def remember_device(self, name: str, at: float, data: str) -> None:
+        """What it said last. Not when it was removed meanwhile, nor over what another board heard later."""
+        with self.connect() as db:
+            db.execute("UPDATE devices SET at = ?, data = ? WHERE name = ? AND at < ?", (at, data, name, at))
 
     def get_pref(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as db:

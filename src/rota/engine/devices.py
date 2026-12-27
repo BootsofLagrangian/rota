@@ -8,7 +8,7 @@ import re
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..domain.running import Running, merge
 from . import feed
@@ -16,23 +16,12 @@ from . import feed
 NAME = re.compile(r"[A-Za-z0-9][\w.@-]{0,99}")  # never an option of ssh
 STALE_S = 90  # a device says something every 30 seconds
 RETRY_S = (5, 15, 60, 300)
-LINE_MAX = 32 << 20
+REGISTRY_S = 10  # how often an open board looks for devices that were added or removed
+LINE_MAX = 2 << 20  # bytes; the longest line of a busy machine has 0.1 MB
 # A shell without a login does not know ~/.local/bin on every system.
 REMOTE = 'PATH="$HOME/.local/bin:$PATH" exec rota feed'
 SSH = ("ssh", "-T", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 SSH += ("-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--")
-
-
-def registered(history) -> list[str]:
-    try:
-        names = json.loads(history.get_pref("devices", "[]"))
-    except ValueError:
-        return []
-    return [n for n in names if isinstance(n, str) and NAME.fullmatch(n)]
-
-
-def register(history, names: list[str]) -> None:
-    history.set_pref("devices", json.dumps(names))
 
 
 @dataclass
@@ -40,16 +29,18 @@ class Device:
     name: str
     running: Running | None = None
     tokens: list[tuple] = field(default_factory=list)
-    at: float = 0.0  # when it last said something
-    trouble: str = "connecting"  # why it does not, "" while it does
+    at: float = 0.0  # when these counts came
+    trouble: str = "connecting"  # why there are no newer ones, "" while they come
+    heard: int = 0  # answers with counts on this connection
+    _old: frozenset[str] = frozenset()  # ids of the calls that were there when it connected: no news
 
     def note(self, now: float) -> str:
         """What a reader has to know about the age of these counts; "" when they are of this moment."""
-        if not self.trouble and now - self.at < STALE_S:
+        if self.heard and not self.trouble and now - self.at < STALE_S:
             return ""
         if self.running is None:
             return self.trouble or "connecting"
-        minutes = int((now - self.at) // 60)
+        minutes = max(0, int((now - self.at) // 60))
         ago = (
             f"{minutes}m"
             if minutes < 60
@@ -59,17 +50,26 @@ class Device:
         )
         return f"{ago} ago"
 
-    def take(self, line: str, now: float) -> bool:
-        """One line of its feed; True when the tokens changed."""
+    def connect(self) -> None:
+        self.heard = 0
+
+    def take(self, line: bytes, now: float) -> bool:
+        """One line of its feed. True when it had tokens: then all of its counts are of one moment."""
         data = json.loads(line)
-        if data.get("v") != feed.VERSION:
+        if not isinstance(data, dict) or data.get("v") != feed.VERSION:
             raise ValueError("needs the same rota")
-        if "running" in data:
-            self.running = feed.unpack(data["running"])
-        if "tokens" in data:
-            self.tokens = feed.tokens(data["tokens"])
-        self.at, self.trouble = now, ""
-        return "tokens" in data
+        if "running" not in data:
+            return False
+        running = feed.unpack(data["running"])
+        tokens = feed.tokens(data["tokens"]) if "tokens" in data else None
+        if not self.heard:
+            self._old = frozenset(key for key, _ in running.tally.fresh)
+        news = tuple(row for row in running.tally.fresh if row[0] not in self._old)
+        self.running = replace(running, tally=replace(running.tally, fresh=news))
+        if tokens is not None:
+            self.tokens = tokens
+        self.at, self.trouble, self.heard = now, "", self.heard + 1
+        return tokens is not None
 
 
 def _reason(code: int | None, said: str) -> str:
@@ -83,88 +83,165 @@ def _reason(code: int | None, said: str) -> str:
     return "cannot connect" if code == 255 else "feed ended"
 
 
-class Devices:
-    """Keeps a connection to each device, in a thread of its own. What they said last is kept in the history, so
-    that a board starts with it and a machine that is off keeps its share."""
+def _end(processes) -> None:
+    """Let them go: ask, and after a second insist."""
+    for process in processes:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        process.terminate()
+    until = time.monotonic() + 1
+    for process in processes:
+        try:
+            process.wait(max(0.01, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
-    def __init__(self, history, names: list[str], command=lambda name: [*SSH, name, REMOTE]):
+
+class Devices:
+    """Keeps a connection to each registered device, in a thread of its own. What they said last is kept in the
+    history, so that a board starts with it and a machine that is off keeps its share."""
+
+    def __init__(self, history, command=lambda name: [*SSH, name, REMOTE]):
         self.history, self.command = history, command
-        self.known = {name: self._remembered(name) for name in names}
-        self._stop = threading.Event()
-        self._open: dict[str, subprocess.Popen] = {}
+        self.known: dict[str, Device] = {}  # replaced as a whole, never changed: other threads go through it
+        self._left: dict[str, tuple[threading.Event, threading.Thread]] = {}
+        self._open: dict[str, tuple[subprocess.Popen, list[float]]] = {}  # with the time of its last line
         self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def __bool__(self) -> bool:
+        return bool(self.known)
+
+    # ── the registry ──
+    def start(self) -> None:
+        self.sync()
+        threading.Thread(target=self._watch, name="devices", daemon=True).start()
+
+    def sync(self) -> None:
+        """Follow the registry: another terminal may have added or removed a device."""
+        names = [n for n in self.history.device_names() if NAME.fullmatch(n)]
+        gone, new = [n for n in self.known if n not in names], [n for n in names if n not in self.known]
+        if not gone and not new:
+            return
+        self.known = {n: self.known.get(n) or self._remembered(n) for n in names}
+        for name in gone:
+            self._left.pop(name)[0].set()
+            with self._lock:
+                process = self._open.get(name)
+            if process:
+                _end([process[0]])
+        for name in new:
+            self.follow(self.known[name])
+
+    def follow(self, device: Device) -> None:
+        left = threading.Event()
+        worker = threading.Thread(target=self._keep, args=(device, left), daemon=True)
+        self._left[device.name] = left, worker
+        worker.start()
 
     def _remembered(self, name: str) -> Device:
         device = Device(name)
         try:
-            data = json.loads(self.history.get_pref(f"device:{name}") or "")
-            device.running, device.at = feed.unpack(data["running"]), float(data["at"])
-            device.tokens = feed.tokens(data["tokens"])
+            at, data = self.history.device_data(name)
+            data = json.loads(data)
+            running, tokens = feed.unpack(data["running"]), feed.tokens(data["tokens"])
         except (ValueError, KeyError, TypeError):
-            pass
+            return device
+        device.running, device.tokens, device.at = running, tokens, at
         return device
 
-    def start(self) -> None:
-        for name in self.known:
-            threading.Thread(target=self._keep, args=(name,), name=f"device-{name}", daemon=True).start()
+    def _remember(self, device: Device) -> None:
+        data = {"running": feed.pack(device.running), "tokens": device.tokens}
+        self.history.remember_device(device.name, device.at, json.dumps(data))
 
+    # ── the connections ──
     def stop(self) -> None:
+        """Leaves no connection behind, and takes two or three seconds at most."""
         self._stop.set()
+        workers = [*self._left.values()]
+        for left, _ in workers:
+            left.set()
         with self._lock:
-            for process in self._open.values():
-                process.terminate()
+            processes = [process for process, _ in self._open.values()]
+        _end(processes)
+        until = time.monotonic() + 2
+        for _, worker in workers:
+            worker.join(max(0.0, until - time.monotonic()))
 
-    def _keep(self, name: str) -> None:
-        device, tries = self.known[name], 0
-        while not self._stop.is_set():
-            before = device.at
-            device.trouble = self._listen(device)
-            tries = 0 if device.at != before else tries + 1
-            self._stop.wait(RETRY_S[min(tries, len(RETRY_S) - 1)])
+    def _watch(self) -> None:
+        """End a connection on which nothing comes any more: ssh only notices when the machine is gone."""
+        synced = time.monotonic()
+        while not self._stop.wait(1):
+            now = time.monotonic()
+            with self._lock:
+                silent = [process for process, spoke in self._open.values() if now - spoke[0] > STALE_S]
+            _end(silent)
+            if now - synced >= REGISTRY_S:
+                synced = now
+                try:
+                    self.sync()
+                except Exception:  # the history is busy: later
+                    continue
 
-    def _listen(self, device: Device) -> str:
+    def _keep(self, device: Device, left: threading.Event) -> None:
+        tries = 0
+        while not (self._stop.is_set() or left.is_set()):
+            device.connect()
+            device.trouble = self._listen(device, left) or "feed ended"
+            tries = 0 if device.heard else tries + 1
+            left.wait(RETRY_S[min(tries, len(RETRY_S) - 1)])
+
+    def _listen(self, device: Device, left: threading.Event) -> str:
         """Follow one connection to its end, and say why it ended."""
+        pipe = subprocess.PIPE
         try:
-            process = subprocess.Popen(
-                self.command(device.name),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            process = subprocess.Popen(self.command(device.name), stdin=pipe, stdout=pipe, stderr=pipe)
         except OSError:
             return "no ssh here"
+        spoke, said = [time.monotonic()], bytearray()
         with self._lock:
-            self._open[device.name] = process
-            if self._stop.is_set():
-                process.terminate()
-        said = bytearray()
-        reader = threading.Thread(target=lambda: said.extend(process.stderr.read(65536)), daemon=True)
+            self._open[device.name] = process, spoke
+
+        def drain() -> None:
+            with process.stderr as errors:
+                while part := errors.read1(65536):
+                    said.extend(part)
+                    del said[:-4096]
+
+        reader = threading.Thread(target=drain, daemon=True)
         reader.start()
+        why = ""
         try:
-            while line := process.stdout.readline(LINE_MAX):
-                if device.take(line.decode("utf-8", "replace"), time.time()):
+            while not (self._stop.is_set() or left.is_set()) and (line := process.stdout.readline(LINE_MAX)):
+                if not line.endswith(b"\n"):
+                    break  # cut off in the middle, or no line at all
+                spoke[0] = time.monotonic()
+                if device.take(line, time.time()) and not left.is_set():
                     self._remember(device)
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            return "needs the same rota" if "same rota" in str(exc) else "sent something else"
+            else:
+                line = b""
+            if len(line) >= LINE_MAX:
+                why = "sent something else"
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+            why = "needs the same rota" if "same rota" in str(exc) else "sent something else"
         finally:
-            process.terminate()
-            try:
-                process.wait(5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            reader.join(1)
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                pipe.close()
-        return _reason(process.returncode, said.decode("utf-8", "replace"))
+            _end([process])
+            with self._lock:
+                if self._open.get(device.name, (None,))[0] is process:  # not that of a device added again
+                    del self._open[device.name]
+            process.stdout.close()
+            reader.join(
+                1
+            )  # a shared connection of ssh can keep the other end open: then it goes on by itself
+        return why or _reason(process.returncode, said.decode("utf-8", "replace"))
 
-    def _remember(self, device: Device) -> None:
-        if device.running is not None:
-            data = {"at": device.at, "running": feed.pack(device.running), "tokens": device.tokens}
-            self.history.set_pref(f"device:{device.name}", json.dumps(data))
-
+    # ── what they say ──
     def merged(self, here: Running, now: float) -> Running:
-        return merge(here, [(d.name, d.running, d.note(now)) for d in self.known.values()], now)
+        known = self.known.values()
+        return merge(here, [(d.name, d.running, d.note(now)) for d in known], now) if known else here
 
     def tokens(self) -> list[tuple]:
         return [row for device in self.known.values() for row in device.tokens]

@@ -17,7 +17,7 @@ from textual.geometry import Region
 from textual.strip import Strip
 from textual.widget import Widget
 
-from ..domain.running import Node, Running, arrived, spent
+from ..domain.running import Node, Running, arrived
 from .call_graph import MAX_ROWS, MIN_HEIGHT, Motion, graph_lines, graph_room, mix
 from .cards import join_lines
 from .pulse_view import _wrap_alert
@@ -227,7 +227,7 @@ def _who(open_agents, spent_by: dict[str, float], width: int) -> list[Text]:
 def summary_lines(running: Running, width: int) -> list[Text]:
     """Who works: one row or two, or one for each device."""
     if not running.parts:
-        rows = _who(running.open, spent(running.roots), width)
+        rows = _who(running.open, dict(running.spent), width)
         return [fit(row, width) for row in rows] or [Text("No agent is running", style=MUTED)]
     out, name_w = [], max(len(part.name) for part in running.parts)
     made_w = max(len(f"{part.made:,}") for part in running.parts)
@@ -240,34 +240,57 @@ def summary_lines(running: Running, width: int) -> list[Text]:
     return out
 
 
+def _at_the_end(rows: list[Text], what: Text, width: int) -> None:
+    """Put it at the right of the first row that has space for it; else the last one gives way."""
+    room = width - what.cell_len - 2
+    lengths = [len(row.plain.rstrip()) for row in rows]
+    y = next((y for y, row in enumerate(rows) if row[: lengths[y]].cell_len <= room), len(rows) - 1)
+    rows[y] = fit(rows[y][: lengths[y]], room) + Text("  ") + what
+
+
 def running_parts(running: Running | None, width: int, height: int) -> tuple[list[Text], Spot | None]:
     """Who works, in a row or two, and under it the graph of calls in all the space there is; and where the graph
-    stands, when it is there and can move. Without calls, or with too little room, the agents as a tree."""
+    stands, when it is there and can move. Without a graph the space is for the agents as a tree."""
     if running is None:
         return [Text("Collecting…", style=MUTED)], None
-    if not (running.calls or running.own):
-        return _work_lines(running, width, height), None
     top = summary_lines(running, width)
+
+    def agents(rows: int) -> list[Text]:
+        """The tree, which also says who works. When it does not fit, or for several devices, their rows come
+        first, and then as much of it as there is space for."""
+        if not running.parts and len(tree := _work_lines(running, width, 1000)) <= rows:
+            return tree
+        rest = rows - len(top)
+        below = _work_lines(replace(running, idle=()), width, rest) if rest > 1 and running.roots else []
+        return [*top, *below][:rows]
+
+    if not (running.calls or running.own):
+        return agents(height)[:height], None
     spare = height - len(top)
     if spare < 1:
         return top[:height], None
-    if spare > MIN_HEIGHT:
-        top.append(Text(""))
-        spare -= 1
+    gap = spare > MIN_HEIGHT
     across = min(width, GRAPH_MAX)
-    spot = Spot((width - across) // 2, len(top), across, min(spare, MAX_ROWS), "Calls")
+    spot = Spot((width - across) // 2, len(top) + gap, across, min(spare - gap, MAX_ROWS), "Calls")
     picture = _picture(running, spot)
-    if len(picture) > 1 and not any(LABEL in row.plain for row in picture):  # no room between the lines
-        spot = replace(spot, title=f"{running.made:,} {TITLE_CALLS}")
+    total = f"{running.made:,} {TITLE_CALLS}"
+    today = Text(f"+{running.tally.today:,} today", f"bold {OK}") if running.tally.today else None
+    if len(picture) == 1:  # a line says it all
+        title = " · ".join([total, *([today.plain] if today else [])])
+        return [*agents(height - 1), *_picture(running, replace(spot, title=title))], None
+    if not any(LABEL in row.plain for row in picture):  # no room for the number between the lines
+        spot = replace(spot, title=total)
         picture = _picture(running, spot)
-        days = day_lines(running)[:1]
-        first = top[0].copy()
-        first.rstrip()
-        if days and first.cell_len + 2 + days[0].cell_len <= width:
-            top[0] = fit(first, width - days[0].cell_len) + days[0]
-    if len(picture) == 1:  # a line says it all: the rest is for the agents
-        return [*_work_lines(running, width, height - 1), *picture], None
-    return [*top, *(Text(" " * spot.x) + row for row in picture)], spot
+    if today and not any(" today" in row.plain for row in picture):
+        if running.parts:  # in a row it would seem to be the count of that device
+            longer = replace(spot, title=f"{spot.title} · {today.plain}")
+            if len(rows := _picture(running, longer)) > 1:
+                spot, picture = longer, rows
+        else:
+            closer = summary_lines(running, width - today.cell_len - 2)
+            top = closer if len(closer) == len(top) == 1 else top
+            _at_the_end(top, today, width)
+    return [*top, *([Text("")] * gap), *(Text(" " * spot.x) + row for row in picture)], spot
 
 
 def running_lines(running: Running | None, width: int, height: int) -> list[Text]:
@@ -306,9 +329,11 @@ def only(running: Running | None, provider: str) -> Running | None:
                 part,
                 open=tuple(o for o in part.open if o[0] == provider),
                 spent=tuple(x for x in part.spent if x[0] == provider),
+                made=dict(part.made_by).get(provider, 0),
             )
             for part in running.parts
         ),
+        tuple(x for x in running.spent if x[0] == provider),
     )
 
 
@@ -318,7 +343,7 @@ def footnote(running: Running | None, graph: bool) -> str:
         return ""
     unknown = sum(n for _, n in running.unknown) if graph else 0
     parts = [f"{unknown} more call{'s' * (unknown != 1)}, caller unknown"] if unknown else []
-    if any(r.total for r in running.roots):
+    if running.spent:
         parts.append("$ in the last 15 min")
     return f" {' · '.join(parts)} " if parts else ""
 
@@ -474,7 +499,7 @@ class RunningPanel(Widget):
         (motion, number, glow), (running, _) = frame, self._drawn
 
         graph, final = self._graph, f"{running.made:,}"
-        if graph.title != "Calls":
+        if graph.title.startswith(final):
             graph = replace(graph, title=graph.title.replace(final, _in_place(number, final), 1))
         for y, line in enumerate(_picture(running, graph, motion, number, glow), graph.y):
             left, right = rows[y].crop(0, graph.x), rows[y].crop(graph.x + graph.width, width)

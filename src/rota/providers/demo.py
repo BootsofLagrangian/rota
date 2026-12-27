@@ -220,6 +220,7 @@ def seed_history(monitor):
         (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12)),
         frozenset({("claude", "codex"), ("agy", "claude")}),
         (("agy", 1, 3), ("claude", 2, 2), ("codex", 1, 4)),
+        spent=(("claude", 4.9), ("codex", 0.72), ("agy", 0.31)),
         tally=Tally(
             18, 24, now - 2 * 86400, frozenset({("claude", "codex"), ("agy", "claude"), ("claude", "agy")})
         ),

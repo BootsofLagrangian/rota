@@ -1,19 +1,19 @@
 """What one device tells the board of another: `rota feed`, one JSON object per line.
 
-Counts, model names and the names of working directories. No account, no address, no login, no transcript and no
+Counts, amounts, model names and the names of working directories. No account, address, login, transcript, path or
 command. The board runs it over ssh and keeps the connection open, so that a change is there within seconds and
 nothing has to be started again and again. It ends when its input closes, which is when the board is gone.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
 import time
-from datetime import datetime
 
-from ..domain.running import Node, Running, Tally
+from ..domain.running import QUARTER_S, Node, Running, Tally
 
 VERSION = 1
 LOOK_S, READ_S, QUIET_S = (
@@ -21,8 +21,16 @@ LOOK_S, READ_S, QUIET_S = (
     60,
     30,
 )  # look at the processes, read the transcripts, and say something at least this often
+DAYS = 33  # of tokens: a month of the reader begins at most this long ago, whatever its time zone
 FAMILIES = {"claude", "codex", "agy"}
+ROWS_MAX = 20_000  # of tokens; a busy month has about 1,500
+LIST_MAX = 2_000  # of anything else
 _ODD = re.compile(r"[^\w .,+@/()\[\]:-]")
+
+
+def _opaque(key: str) -> str:
+    """An id that stays the same and says nothing: the real one can be the path of a transcript."""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def pack(r: Running) -> dict:
@@ -32,14 +40,16 @@ def pack(r: Running) -> dict:
 
     return {
         "roots": [node(n) for n in r.roots],
+        "idle": r.idle,
         "calls": r.calls,
         "own": r.own,
         "unknown": r.unknown,
         "live": sorted(r.live),
         "open": r.open,
-        "days": r.tally.days,
+        "spent": r.spent,
+        "quarters": r.tally.quarters,
         "recent": sorted(r.tally.recent),
-        "fresh": r.tally.fresh,
+        "fresh": [(_opaque(key), pair) for key, pair in r.tally.fresh[-LIST_MAX:]],
     }
 
 
@@ -53,63 +63,101 @@ def _family(value) -> str:
     return value
 
 
+def _count(value, most: int = 10**9) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= most:
+        raise ValueError("no count")
+    return value
+
+
+def _amount(value, most: float = 1e7) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= most:
+        raise ValueError("no amount")  # nor is NaN, which is not in any range
+    return float(value)
+
+
+def _list(value, most: int = LIST_MAX) -> list:
+    if not isinstance(value, list) or len(value) > most:
+        raise ValueError("no list, or too long a one")
+    return value
+
+
 def unpack(data: dict) -> Running:
-    """The other way round. The text comes from another machine: only what is expected gets through."""
+    """The other way round. This comes from another machine: only what is expected gets through."""
+    left = [LIST_MAX]
 
     def node(row, depth: int = 0) -> Node:
         provider, place, busy, usd, threads, subagents, subagents_usd, calls = row
-        below = tuple(node(c, depth + 1) for c in calls) if depth < 20 else ()
-        numbers = float(usd), int(threads), int(subagents), float(subagents_usd)
-        return Node(_family(provider), _text(place), bool(busy), *numbers, below)
+        left[0] -= 1
+        if left[0] < 0 or depth > 20:
+            raise ValueError("too many agents")
+        numbers = _amount(usd), _count(threads), _count(subagents), _amount(subagents_usd)
+        return Node(
+            _family(provider),
+            _text(place),
+            bool(busy),
+            *numbers,
+            tuple(node(c, depth + 1) for c in _list(calls)),
+        )
 
     def pair(row) -> tuple[str, str]:
         caller, callee = row
         return caller and _family(caller), _family(callee)
 
-    opened = tuple((_family(p), int(w), int(n)) for p, w, n in data["open"])
     return Running(
-        tuple(node(r) for r in data["roots"]),
-        tuple((p, n - w) for p, w, n in opened if n > w),
-        tuple((_family(a), _family(b), int(n)) for a, b, n in data["calls"]),
-        tuple((_family(f), _text(m), int(n)) for f, m, n in data["own"]),
-        frozenset(pair(p) for p in data["live"]),
-        opened,
-        tuple((_family(f), int(n)) for f, n in data["unknown"]),
-        Tally(
-            days=tuple((_text(day), int(n)) for day, n in data["days"]),
-            recent=frozenset(pair(p) for p in data["recent"]),
-            fresh=tuple((_text(key), pair(p)) for key, p in data["fresh"]),
+        roots=tuple(node(r) for r in _list(data["roots"])),
+        idle=tuple((_family(p), _count(n)) for p, n in _list(data["idle"])),
+        calls=tuple((_family(a), _family(b), _count(n)) for a, b, n in _list(data["calls"])),
+        own=tuple((_family(f), _text(m), _count(n)) for f, m, n in _list(data["own"])),
+        live=frozenset(pair(p) for p in _list(data["live"])),
+        open=tuple((_family(p), _count(w), _count(n)) for p, w, n in _list(data["open"])),
+        unknown=tuple((_family(f), _count(n)) for f, n in _list(data["unknown"])),
+        spent=tuple((_family(p), _amount(usd)) for p, usd in _list(data["spent"])),
+        tally=Tally(
+            quarters=tuple((_count(q, 2**32 // QUARTER_S), _count(n)) for q, n in _list(data["quarters"])),
+            recent=frozenset(pair(p) for p in _list(data["recent"])),
+            fresh=tuple((_text(key), pair(p)) for key, p in _list(data["fresh"])),
         ),
     )
 
 
 def tokens(rows) -> list[tuple]:
-    """Rows of the token table as another device sent them."""
-    out = []
-    for provider, model, hour, *numbers in rows:
+    """Rows of the token table as another device sent them, without those of a future hour."""
+    out, latest = [], int(time.time() // 3600) + 1
+    for provider, model, hour, *numbers in _list(rows, ROWS_MAX):
         if len(numbers) != 6:
             raise ValueError("another table")
-        out.append((_family(provider), _text(model), int(hour), *(float(n or 0) for n in numbers)))
+        amounts = (_amount(n or 0, 1e15) for n in numbers)
+        if _count(hour) <= latest:
+            out.append((_family(provider), _text(model), hour, *amounts))
     return out
 
 
-def first_hour(now: float) -> int:
-    """From where on a board needs the tokens: the month, and the last seven days."""
-    month = datetime.fromtimestamp(now).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return int(min(month.timestamp(), now - 8 * 86400) // 3600)
-
-
 def serve(monitor, write, stop: threading.Event) -> None:
-    """Say what there is, and then what changes, until `stop`."""
+    """Say what there is, and then what changes, until `stop`. Tokens never come without the counts of the same
+    moment. The first reading can take minutes: empty lines meanwhile show that somebody is there."""
+    turn = threading.Lock()
+
+    def say(**what) -> None:
+        with turn:
+            write(json.dumps({"v": VERSION, **what}))
+
+    def still_here() -> None:
+        while not stop.wait(QUIET_S):
+            try:
+                say()
+            except OSError:
+                stop.set()
+
+    threading.Thread(target=still_here, daemon=True).start()
     said, said_at, read_at = None, 0.0, 0.0
     while not stop.is_set():
-        now = time.time()
+        now, extra = time.time(), {}
         if now - read_at >= READ_S:
             read_at = now
             monitor.ledger.scan(now)
-            write(json.dumps({"v": VERSION, "tokens": monitor.ledger.rows_since(first_hour(now))}))
+            extra["tokens"] = monitor.ledger.rows_since(int((now - DAYS * 86400) // 3600))[-ROWS_MAX:]
         running = pack(monitor.running(now, alone=True))
-        if running != said or now - said_at >= QUIET_S:
+        if extra or running != said or now - said_at >= QUIET_S:
             said, said_at = running, now
-            write(json.dumps({"v": VERSION, "running": running}))
+            say(running=running, **extra)
         stop.wait(LOOK_S)

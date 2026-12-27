@@ -216,7 +216,7 @@ class Monitor:
     def sees_agents(self) -> bool:
         from ..system import agents
 
-        return agents.available() or self.devices is not None
+        return agents.available() or bool(self.devices)
 
     def running(self, now: float, alone: bool = False):
         """The call tree of the agents running on this machine, or None where processes cannot be listed. Each
@@ -226,7 +226,7 @@ class Monitor:
 
         found = agents.scan(now)
         if found is None:
-            if not alone and self.devices is None:
+            if not alone and not self.devices:
                 return None
             found = []  # the calls that left a session behind still count
         self.history.note_calls(running.new_calls(found, now))
@@ -244,7 +244,7 @@ class Monitor:
         dated = self.history.dated_calls(week)
         found = running.build(found, spend, [row[1:5] for row in dated], models)
         found = replace(found, tally=running.tally(dated, models, now))
-        return found if alone or self.devices is None else self.devices.merged(found, now)
+        return found if alone or not self.devices else self.devices.merged(found, now)
 
     def _note_started(self, since: float, read_at: float, models) -> None:
         """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by

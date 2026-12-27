@@ -274,6 +274,11 @@ def main(argv=None):
     ):
         p.error("price modifications are unavailable in demo mode")
 
+    if args.command == "feed":  # before anything can print
+        from .engine.commands import feed
+
+        return feed(lambda: args.data_dir or default_data_dir())
+
     import io
     import json
     import tempfile
@@ -374,8 +379,6 @@ def main(argv=None):
                         monitor.devices.stop()
             elif args.command == "devices":
                 return commands.devices(monitor.history, args, console)
-            elif args.command == "feed":
-                return commands.feed(monitor)
             elif args.command == "doctor":
 
                 def draw(states, width):
