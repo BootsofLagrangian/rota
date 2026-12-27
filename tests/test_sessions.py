@@ -436,13 +436,15 @@ def test_a_session_does_not_hide_the_process_of_another_caller(disk, board):
 def test_every_board_knows_which_commands_are_accounted_for(disk, board, tmp_path):
     launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - HOUR, "codex exec a")])
     board.used("claude", launcher, NOW - HOUR, "claude-opus-5-6")
+    disk.codex("before", NOW - 3 * HOUR)
+    open_too = Board(disk, tmp_path / "state")
+    open_too.look(NOW)  # it has looked for callers already when the other board finds one
     disk.codex("first", NOW - HOUR + 1)
     board.look(NOW)
-    open_too = Board(disk, tmp_path / "state")
     for i, other in enumerate((open_too, board, Board(disk, tmp_path / "state"))):
         disk.codex(f"later{i}", NOW - HOUR + 6 + i)
         other.look(NOW)
-    assert board.graph() == ({("claude", "codex", 1)}, set(), {"codex": 3})
+    assert board.graph() == ({("claude", "codex", 1)}, set(), {"codex": 4})
 
 
 def test_models_are_never_older_than_the_reading_that_admits_a_session(disk, board, monkeypatch):
