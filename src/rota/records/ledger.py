@@ -672,6 +672,16 @@ class Ledger:
                 (int(since // 3600),),
             ).fetchall()
 
+    def subagent_starts(self, since: float) -> list[float]:
+        """When each Claude Code subagent since then first used tokens, to the hour."""
+        with self.history.connect() as db:
+            rows = db.execute(
+                "SELECT min(hour) FROM token_usage WHERE provider = 'claude' AND hour >= ? "
+                "AND source LIKE '%/subagents/%' GROUP BY source",
+                (int(since // 3600),),
+            )
+            return [hour * 3600.0 for (hour,) in rows]
+
     def at_work(self, first: float, last: float) -> list[tuple[str, str]]:
         """(provider, transcript) of the sessions that used tokens between the two times, to the hour."""
         with self.history.connect() as db:

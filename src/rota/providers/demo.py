@@ -1,10 +1,11 @@
 """Explicitly synthetic data. Never reads real accounts or starts upstream CLIs."""
 
+import itertools
 import time
 from dataclasses import replace
 
 from ..domain.models import Account, Benefit, ProviderState, SwitchResult, Window
-from ..domain.running import Node, Running
+from ..domain.running import Node, Running, Tally
 
 PLANS = {"claude": ("Ultra", "Pro", "Ultra"), "codex": ("Pro", "Pro", "Plus"), "agy": ("Ultra", "Pro", "")}
 
@@ -122,6 +123,17 @@ def providers():
     }
 
 
+def _next_call(running, turns=itertools.cycle((0, 0, 1, 3, 0, 2, 4))):
+    """The demo's panel after one more call: now one line, now another, sometimes several at once."""
+    i = next(turns)
+    n = 3 if i == 3 else 1
+    calls = tuple((a, b, count + n * (k == i)) for k, (a, b, count) in enumerate(running.calls))
+    tally = replace(
+        running.tally, today=running.tally.today + n, recent=running.tally.recent | {calls[i][:2]}
+    )
+    return replace(running, calls=calls, tally=tally)
+
+
 def seed_history(monitor):
     """Seven days of synthetic samples: a daily work rhythm for the Pulse charts plus the recent increasing
     run the forecast needs. Bulk-inserted so tests stay fast."""
@@ -208,5 +220,9 @@ def seed_history(monitor):
         (("claude", "claude-haiku-5-5", 31), ("claude", "claude-opus-5-6", 12)),
         frozenset({("claude", "codex"), ("agy", "claude")}),
         (("agy", 1, 3), ("claude", 2, 2), ("codex", 1, 4)),
+        tally=Tally(
+            18, 24, now - 2 * 86400, frozenset({("claude", "codex"), ("agy", "claude"), ("claude", "agy")})
+        ),
     )
+    monitor.demo_call = _next_call
     monitor.history.mark_switch("codex", now - 50 * 60)

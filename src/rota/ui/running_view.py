@@ -5,20 +5,27 @@ sessions themselves. Sessions that are open but idle are counted, not listed."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
+from datetime import datetime
 
 from rich.text import Text
 from textual.widget import Widget
 
-from ..domain.running import Node, Running
-from .call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
+from ..domain.running import Node, Running, arrived
+from .call_graph import MIN_HEIGHT, MIN_WIDTH, TITLE, Motion, graph_lines, mix
 from .cards import join_lines
 from .pulse_view import _wrap_alert
 from .text import fit, money, provider_color
-from .theme import FG, LINE, MUTED, PANEL, SOFT, WARN
+from .theme import FG, LINE, MUTED, OK, PANEL, SOFT, WARN
 
 SIDE_BY_SIDE = 100  # from this width the graph stands beside the tree
 GRAPH_MAX, GRAPH_ROWS = 66, 11
+# Movement. A wave runs along every line now and then, and all the time while such a call runs.
+FPS, FLOW_DOTS_S = 10, 30
+BEAT_S, BEAT_DOTS_S, BEAT_LASTS_S = 10, 55, 3.0
+CLIMB_S, GLOW_S = 1.4, 4.0  # how long the number climbs, and how long a line with a new call stays lit
+RECORD = "#ffd75e"
 NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 
 
@@ -95,37 +102,83 @@ def tree_lines(roots: tuple[Node, ...], width: int) -> list[Text]:
     return out
 
 
-def running_lines(running: Running | None, width: int, height: int) -> list[Text]:
-    """The tree and, beside it on a wide panel or else under it, the graph of calls."""
+DIGITS = {  # three rows each
+    "0": ("┏━┓", "┃ ┃", "┗━┛"),
+    "1": ("╺┓ ", " ┃ ", "╺┻╸"),
+    "2": ("╺━┓", "┏━┛", "┗━╸"),
+    "3": ("╺━┓", "╺━┫", "╺━┛"),
+    "4": ("╻ ╻", "┗━┫", "  ╹"),
+    "5": ("┏━╸", "┗━┓", "╺━┛"),
+    "6": ("┏━╸", "┣━┓", "┗━┛"),
+    "7": ("╺━┓", "  ┃", "  ╹"),
+    "8": ("┏━┓", "┣━┫", "┗━┛"),
+    "9": ("┏━┓", "┗━┫", "╺━┛"),
+    ",": (" ", " ", ","),
+}
+
+
+def score_lines(running: Running, width: int, shown: int | None = None, glow: float = 0.0) -> list[Text]:
+    """All calls of the week in large digits, and beside them today and the best day. `shown` is the number on its
+    way up, `glow` (1 to 0) how fresh the last call is."""
+    t = running.tally
+    number = f"{running.made if shown is None else shown:,}"
+    style = f"bold {mix(FG, OK, glow)}"
+    out = [Text(" ".join(DIGITS[c][row] for c in number) + "  ", style=style) for row in range(3)]
+    out[0].append("calls in 7 days", style=SOFT)
+    if t.today:
+        out[1].append(f"+{t.today:,} today", style=f"bold {OK}")
+    if t.today > t.best > 0:
+        out[2].append("BEST DAY SO FAR", style=f"bold {RECORD}")
+    elif t.best:
+        out[2].append(f"best day {t.best:,} · {datetime.fromtimestamp(t.best_day):%m/%d}", style=MUTED)
+    return out if all(line.cell_len <= width for line in out) else []
+
+
+def running_lines(
+    running: Running | None,
+    width: int,
+    height: int,
+    motion: Motion | None = None,
+    shown: int | None = None,
+    glow: float = 0.0,
+) -> list[Text]:
+    """The tree and, beside it on a wide panel or else under it, the graph of calls. The last three are one frame
+    of its movement: see `score_lines`."""
     if running is None:
         return [Text("Collecting…", style=MUTED)]
     if not (running.calls or running.own):
         return _work_lines(running, width, height)
+
+    def graph(width: int, height: int, title: str = TITLE) -> list[Text]:
+        recent = running.tally.recent
+        return graph_lines(running.calls, running.own, running.live, width, height, recent, title, motion)
+
     if width >= SIDE_BY_SIDE:
         right = min(GRAPH_MAX, width * 55 // 100)
         left = width - right - 3
+        picture = graph(right, min(height, GRAPH_ROWS))
         tree = _work_lines(running, left, height)
-        graph = graph_lines(running.calls, running.own, running.live, right, min(height, GRAPH_ROWS))
+        score = score_lines(running, left, shown, glow)
+        room = max(len(picture), len(tree)) if len(picture) > 1 else 0
+        if score and len(tree) + 1 + len(score) <= room:  # at the foot, where the tree leaves space
+            tree += [Text("")] * (room - len(tree) - len(score)) + score
         blank = Text("")
         return [
             fit(tree[i] if i < len(tree) else blank, left)
             + Text(" │ ", style=LINE)
-            + (graph[i] if i < len(graph) else blank)
-            for i in range(max(len(tree), len(graph)))
+            + (picture[i] if i < len(picture) else blank)
+            for i in range(max(len(tree), len(picture)))
         ]
+    title = f"{running.made if shown is None else shown:,} calls · 7 days"
     tree = _work_lines(running, width, height)
     spare = height - len(tree) - 1
     if spare >= MIN_HEIGHT:
-        return [
-            *tree,
-            Text(""),
-            *graph_lines(running.calls, running.own, running.live, width, min(spare, GRAPH_ROWS)),
-        ]
+        return [*tree, Text(""), *graph(width, min(spare, GRAPH_ROWS), title)]
     if height >= 2 * MIN_HEIGHT and width >= MIN_WIDTH:  # too little for both in full: the tree gives way
-        graph = graph_lines(running.calls, running.own, running.live, width, MIN_HEIGHT)
-        return [*_work_lines(running, width, height - len(graph)), *graph]
+        picture = graph(width, MIN_HEIGHT, title)
+        return [*_work_lines(running, width, height - len(picture)), *picture]
     if spare >= 0:
-        return [*tree, *graph_lines(running.calls, running.own, running.live, width, 1)]
+        return [*tree, *graph(width, 1)]
     return tree
 
 
@@ -155,6 +208,7 @@ def only(running: Running | None, provider: str) -> Running | None:
         running.live,
         tuple(o for o in running.open if o[0] == provider),
         tuple(u for u in running.unknown if u[0] == provider),
+        replace(running.tally, today=0, best=0),
     )
 
 
@@ -178,6 +232,78 @@ class RunningPanel(Widget):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.border_title = " Running now "
+        self._seen: Running | None = None  # what the number on the panel stands for
+        self._from, self._since = 0, 0.0  # the number before the last calls came, and when that was
+        self._new: dict[tuple[str, str], tuple[int, float]] = {}  # line → (calls that came, when)
+        self._beat = float("-inf")  # when the last wave set out
+        self._frames = self._beats = None
+
+    def on_mount(self):
+        self._frames = self.set_interval(1 / FPS, self.step, pause=True)
+        self._beats = self.set_interval(BEAT_S, self.beat)
+
+    @property
+    def moves(self) -> bool:
+        """Whether there is a graph in sight, and the user wants motion at all (TEXTUAL_ANIMATIONS=none)."""
+        app = self.app
+        return (
+            app.animation_level != "none"
+            and app.running_mode == "graph"
+            and self.display
+            and self.is_attached
+            and self.screen.is_active
+            and app.agents is not None
+        )
+
+    def follow(self, running: Running | None) -> None:
+        """New counts: let the number climb and light up the lines that got a call."""
+        now, new = time.monotonic(), arrived(self._seen, running)
+        if new and self.moves:
+            self._from, self._since = self._climbed(now), now
+            self._new = {k: v for k, v in self._new.items() if now - v[1] < GLOW_S}
+            self._new.update({pair: (n, now) for pair, n in new.items()})
+        self._seen = running
+        if self.moves and (new or running.live) and self._frames is not None:
+            self._frames.resume()
+
+    def beat(self) -> None:
+        if self.moves:
+            self._beat = time.monotonic()
+            self._frames.resume()
+
+    def step(self) -> None:
+        now = time.monotonic()
+        busy = (
+            now - self._since < GLOW_S
+            or now - self._beat < BEAT_LASTS_S
+            or bool(self._seen is not None and self._seen.live)
+        )
+        if not (busy and self.moves):
+            self._frames.pause()
+        self.refresh()
+
+    def _climbed(self, now: float) -> int:
+        """The number as it stands on its way from the old count to the new one: fast first, then slower."""
+        made = self._seen.made if self._seen is not None else 0
+        part = min(1.0, (now - self._since) / CLIMB_S)
+        return round(made - max(0, made - self._from) * (1 - part) ** 3) if self._since else made
+
+    def _frame(self) -> dict:
+        """What `running_lines` needs to know about this moment."""
+        now = time.monotonic()
+        if self._seen is None or not self.moves:
+            return {}
+        new = {pair: (n, 1 - (now - at) / GLOW_S) for pair, (n, at) in self._new.items() if now - at < GLOW_S}
+        beat = (now - self._beat) * BEAT_DOTS_S if now - self._beat < BEAT_LASTS_S else None
+        glow = max((left for _, left in new.values()), default=0.0)
+        if not new and beat is None and not self._seen.live:
+            return {}
+        motion = Motion(now * FLOW_DOTS_S, self._seen.live, new, beat)
+        return {
+            "motion": motion,
+            "shown": self._climbed(now) if self.app.filter == "all" else None,
+            "glow": glow,
+        }
 
     def lines(self, width: int, height: int) -> list[Text]:
         app = self.app
@@ -192,7 +318,7 @@ class RunningPanel(Widget):
         running = only(app.agents, app.filter)
         if running is not None and app.running_mode != "graph":
             running = replace(running, calls=(), own=())
-        return rows + running_lines(running, width, height - len(rows))
+        return rows + running_lines(running, width, height - len(rows), **self._frame())
 
     def render(self):
         running = only(self.app.agents, self.app.filter)

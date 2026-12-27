@@ -165,7 +165,10 @@ class History:
             return [command for (command,) in db.execute("SELECT command FROM started WHERE command != ''")]
 
     def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
-        """(caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
+        return [row[1:] for row in self.dated_calls(since)]
+
+    def dated_calls(self, since: float) -> list[tuple[float, str, str, str, str]]:
+        """(time, caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
         record; their caller may be "". A process that was gone before its session was known is the session of the
         same CLI that began right after it. A subagent runs inside a process, so it is always a call of its own."""
         with self.connect() as db:
@@ -180,7 +183,7 @@ class History:
             ).fetchall()
         seen = {row[4] for row in calls}
         nameless = [i for i, row in enumerate(calls) if not row[4]]
-        out = [row[1:] for row in calls]
+        out = list(calls)
         for at, caller, callee, caller_session, session, own in started:
             if not own and session in seen:
                 continue
@@ -198,10 +201,10 @@ class History:
                     None,
                 )
             if same is None:
-                out.append((caller, callee, caller_session, session))
+                out.append((at, caller, callee, caller_session, session))
             else:
                 nameless.remove(same)
-                out[same] = (*out[same][:2], out[same][2] or caller_session, session)
+                out[same] = (*out[same][:3], out[same][3] or caller_session, session)
         return out
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):

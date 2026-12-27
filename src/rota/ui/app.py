@@ -46,6 +46,7 @@ from .running_view import RunningPanel
 from .theme import ACCENT, BG, FG, MUTED, OK, PANEL, RAISED
 
 AGENT_SCAN_S = 5
+DEMO_CALL_S = 6
 RUNNING_MODES = {"graph": "tree and graph", "tree": "tree only", "off": "hidden"}
 
 
@@ -189,6 +190,9 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
         if self.sees_agents and not self.demo:  # also while hidden: the calls keep being counted
             self.look_for_agents()
             self.set_interval(AGENT_SCAN_S, self.look_for_agents)
+        if self.demo and self.agents is not None:
+            self.query_one(RunningPanel).follow(self.agents)
+            self.set_interval(DEMO_CALL_S, self.demo_call)
 
     @work(exclusive=False)
     async def look_for_agents(self):
@@ -204,7 +208,14 @@ class MonitorApp(BoardLayoutMixin, BoardPanesMixin, App):
             self._looking = False
         if seen == self.agents:
             return
+        self.show_agents(seen)
+
+    def demo_call(self):
+        self.show_agents(self.monitor.demo_call(self.agents))
+
+    def show_agents(self, seen):
         self.agents = seen
+        self.query_one(RunningPanel).follow(seen)
         if self.shows_running and self.plan is not None and self.plan.below:
             self.arrange()
             self.query_one("#running").refresh()

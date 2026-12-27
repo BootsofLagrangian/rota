@@ -8,12 +8,14 @@ it is only history, a faint trace when there was none."""
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
+from functools import lru_cache
 
 from rich.color import Color
 from rich.text import Text
 
 from .text import fit, provider_color, short_model
-from .theme import CAP, FG, MUTED, PANEL
+from .theme import CAP, FG, MUTED, OK, PANEL
 
 MIN_WIDTH, MIN_HEIGHT = 46, 5
 MAX_ROWS = 11
@@ -26,9 +28,42 @@ TITLE = "Calls · 7 days"
 DOTS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))  # braille bit of each (row, column) in a cell
 
 
-def _dim(color: str) -> str:
-    a, b = Color.parse(color).triplet, Color.parse(PANEL).triplet
-    return "#" + "".join(f"{round(x * 0.55 + y * 0.45):02x}" for x, y in zip(a, b))
+@lru_cache(maxsize=512)
+def mix(color: str, other: str, share: float) -> str:
+    """`color` with this share of `other` in it."""
+    a, b = Color.parse(color).triplet, Color.parse(other).triplet
+    return "#" + "".join(f"{round(x * (1 - share) + y * share):02x}" for x, y in zip(a, b))
+
+
+Pair = tuple[str, str]  # (caller, callee)
+
+
+@dataclass(frozen=True)
+class Motion:
+    """One frame: how far the waves have come (in dots, from caller to callee), and on which lines they are."""
+
+    flow: float = 0.0  # waves that follow each other, on the lines of `live` calls and of `new` ones
+    live: frozenset[Pair] = frozenset()
+    new: dict[Pair, tuple[int, float]] = field(
+        default_factory=dict
+    )  # line → (calls just added, 1 → 0 as it fades)
+    beat: float | None = None  # one wave that passes along every line
+
+
+WAVE, CREST, LEVELS = 26, 9, 8  # dots from wave to wave, half the length of a crest, shades of it
+
+
+def _shine(place: int, pair: Pair, recent: bool, motion: Motion) -> float:
+    """How bright (0 to 1) a dot is, `place` dots away from the caller."""
+    out = 0.0
+    if pair in motion.live or pair in motion.new:
+        away = abs((place - motion.flow + WAVE / 2) % WAVE - WAVE / 2)
+        out = max(0.0, 1 - away / CREST)
+    if pair in motion.new:
+        out = max(out, motion.new[pair][1])
+    if motion.beat is not None:
+        out = max(out, (1.0 if recent else 0.5) * max(0.0, 1 - abs(place - motion.beat) / CREST))
+    return out
 
 
 class _Canvas:
@@ -36,6 +71,14 @@ class _Canvas:
         self.width, self.height = width, height
         self.dots: dict[tuple[int, int], tuple[int, str]] = {}
         self.text: dict[tuple[int, int], tuple[str, str]] = {}
+        self.place: dict[
+            tuple[int, int], tuple[Pair, int, str]
+        ] = {}  # cell → its line, how far along, its colour
+        self.counts: dict[
+            Pair, tuple[int, int, int]
+        ] = {}  # line → where its count stands: column, row, width
+        self.recent: frozenset[Pair] = frozenset()
+        self._still: list[Text] | None = None
 
     def dot(self, x: float, y: float, style: str) -> None:
         x, y = round(x), round(y)
@@ -48,20 +91,51 @@ class _Canvas:
             if 0 <= x + i < self.width and 0 <= y < self.height:
                 self.text[x + i, y] = (char, style)
 
-    def lines(self) -> list[Text]:
-        out = []
-        for y in range(self.height):
-            row = Text()
-            for x in range(self.width):
-                if (x, y) in self.text:
-                    row.append(*self.text[x, y])
-                elif (x, y) in self.dots:
-                    bits, style = self.dots[x, y]
-                    row.append(chr(0x2800 + bits), style)
-                else:
-                    row.append(" ")
-            out.append(row)
-        return out
+    def mark(self, x: int, y: int, pair: Pair, place: int, color: str) -> None:
+        """Say that this dot belongs to the line of `pair`, `place` dots away from the caller."""
+        if 0 <= x < 2 * self.width and 0 <= y < 4 * self.height:
+            self.place[x // 2, y // 4] = (pair, place, color)
+
+    def lines(self, motion: Motion | None = None) -> list[Text]:
+        if self._still is None:
+            self._still = [self._row(y, {}, {}) for y in range(self.height)]
+        if motion is None:
+            return self._still
+        moved: dict[int, dict[int, str]] = {}
+        flowing = {*motion.live, *motion.new}
+        for (x, y), (pair, place, color) in self.place.items():
+            level = round(LEVELS * _shine(place, pair, pair in self.recent, motion)) / LEVELS
+            if (
+                level or pair in flowing
+            ):  # between two waves a line is darker than at rest, so that they stand out
+                bright = provider_color(pair[0])
+                low = mix(bright, PANEL, 0.6) if pair in flowing else color
+                moved.setdefault(y, {})[x] = mix(low, mix(bright, "#ffffff", 0.6), level)
+        words: dict[int, dict[int, tuple[str, str]]] = {}
+        for pair, (added, left) in motion.new.items():
+            if pair in self.counts:
+                x, y, width = self.counts[pair]
+                if left > 0.5:  # first what came, then the new count
+                    text = f"+{added}".center(width)[:width]
+                    words.setdefault(y, {}).update({x + i: (c, f"bold {OK}") for i, c in enumerate(text)})
+        return [
+            self._row(y, moved.get(y, {}), words.get(y, {})) if y in moved or y in words else still
+            for y, still in enumerate(self._still)
+        ]
+
+    def _row(self, y: int, colors: dict[int, str], words: dict[int, tuple[str, str]]) -> Text:
+        row = Text()
+        for x in range(self.width):
+            if x in words:
+                row.append(*words[x])
+            elif (x, y) in self.text:
+                row.append(*self.text[x, y])
+            elif (x, y) in self.dots:
+                bits, style = self.dots[x, y]
+                row.append(chr(0x2800 + bits), colors.get(x, style))
+            else:
+                row.append(" ")
+        return row
 
 
 def _own_calls(own, node: str, room: int, most: int, before: bool = False) -> str:
@@ -115,8 +189,8 @@ class _Lane:
     """One direction between two nodes: its line, its arrowhead and its count. A direction without calls stays
     as a faint trace beside the one that has some, so that a pair always reads as two lanes."""
 
-    def __init__(self, points, count: int, color: str, head: tuple[int, int, str]):
-        self.points, self.count, self.color, self.head = points, count, color, head
+    def __init__(self, points, count: int, color: str, head: tuple[int, int, str], pair: Pair):
+        self.points, self.count, self.color, self.head, self.pair = points, count, color, head, pair
 
     def draw(self, canvas) -> None:
         if not self.count:
@@ -125,8 +199,9 @@ class _Lane:
             return
         strands = _strands(self.count)
         for i in range(strands):
-            for x, y in _dots(self.points, i - (strands - 1) / 2):
+            for place, (x, y) in enumerate(_dots(self.points, i - (strands - 1) / 2)):
                 canvas.dot(x, y, self.color)
+                canvas.mark(x, y, self.pair, place, self.color)
 
     def cells(self) -> set[tuple[int, int]]:
         return {(x // 2, y // 4) for x, y in _dots(self.points)}
@@ -142,11 +217,12 @@ def _place_count(canvas, lane: _Lane, others: set[tuple[int, int]]) -> bool:
             cells = [(x + k, y) for k in range(len(text))]
             if x >= 0 and x + len(text) <= canvas.width and not any(c in taken for c in cells):
                 canvas.put(x, y, text, f"bold {FG}")
+                canvas.counts[lane.pair] = (x, y, len(text))
                 return True
     return False
 
 
-def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) -> None:
+def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors, pair: Pair) -> None:
     """Both directions between two nodes on one row, for a graph too low for two lanes: `◀ 4 ⠤⠤⠤⠤⠤ 14 ▶`. Each half
     of the line has its caller's colour."""
     head = f"◀ {back} " if back else ""
@@ -159,9 +235,15 @@ def _level(canvas, start: int, end: int, y: int, forth: int, back: int, colors) 
         n, color = (back, colors[1]) if x < middle else (forth, colors[0])
         for dot in range(_strands(n)):
             canvas.dot(x, 4 * y + 2 - dot, color)
+        there = x >= middle
+        canvas.mark(x, 4 * y + 2, pair if there else pair[::-1], x - middle if there else middle - x, color)
+    if back:
+        canvas.counts[pair[::-1]] = (start + 2, y, len(head) - 2)
+    if forth:
+        canvas.counts[pair] = (end - len(tail), y, len(tail) - 1)
 
 
-def _beside(a, b, y: int, forth: int, back: int, colors) -> list[_Lane]:
+def _beside(a, b, y: int, forth: int, back: int, colors, pair: Pair) -> list[_Lane]:
     """The lanes between the two lower nodes: one bends over the row of the names, the other under it."""
     left, right = a[0] + len(a[2]), b[0] - 1
     first, last = 2 * left + 2, 2 * right - 4
@@ -170,12 +252,12 @@ def _beside(a, b, y: int, forth: int, back: int, colors) -> list[_Lane]:
     first, last = 2 * (b[0] + 1), 2 * (tip + 2)
     under = _curve((first, 4 * y + 4), ((first + last) / 2, 4 * y + 10), (last, 4 * y + 4))
     return [
-        _Lane(over, forth, colors[0], (right - 1, y, "▶")),
-        _Lane(under, back, colors[1], (tip, y + 1, "▲")),
+        _Lane(over, forth, colors[0], (right - 1, y, "▶"), pair),
+        _Lane(under, back, colors[1], (tip, y + 1, "▲"), pair[::-1]),
     ]
 
 
-def _slanted(top, low, down: int, up: int, colors, left: bool) -> list[_Lane]:
+def _slanted(top, low, down: int, up: int, colors, left: bool, pair: Pair) -> list[_Lane]:
     """The lanes between the top node and one below it. Each leaves its caller sideways and arrives straight at
     the node that is called: down on the outside to a `▼` above that node, up on the inside to a `▲` under it."""
     width, tip = len(top[2]), low[1] - 1
@@ -189,14 +271,14 @@ def _slanted(top, low, down: int, up: int, colors, left: bool) -> list[_Lane]:
     bend = 2 * centre + (0 if left else 1)
     inner = _curve((out - side, 4 * tip + 2), (bend, 4 * tip + 2), (bend, 4 * top[1] + 8))
     return [
-        _Lane(outer, down, colors[0], (into, tip, "▼")),
-        _Lane(inner, up, colors[1], (centre, top[1] + 1, "▲")),
+        _Lane(outer, down, colors[0], (into, tip, "▼"), pair),
+        _Lane(inner, up, colors[1], (centre, top[1] + 1, "▲"), pair[::-1]),
     ]
 
 
-def _one_line(calls, own, width: int) -> Text:
+def _one_line(calls, own, width: int, title: str = TITLE) -> Text:
     row = Text()
-    row.append(TITLE, style=MUTED)
+    row.append(title, style=MUTED)
     edges = [(n, a, b, "") for a, b, n in calls] + [(n, a, a, m) for a, m, n in own]
     for i, (n, a, b, model) in enumerate(sorted(edges, key=lambda e: (-e[0], *e[1:]))):
         row.append(" · " if i else "  ", style=MUTED)
@@ -217,20 +299,32 @@ def _seats(count, own) -> list[str]:
     return seats[:1] + sorted(seats[1:], key=list(NODES).index)
 
 
-def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
-    """`calls` are (caller, callee, times) between families, `own` (family, model called, times) inside one, and
-    `live` the (caller, callee) pairs running now. Falls back to one line where a graph does not fit."""
+def graph_lines(
+    calls, own, live, width: int, height: int, recent=None, title: str = TITLE, motion: Motion | None = None
+) -> list[Text]:
+    """`calls` are (caller, callee, times) between families, `own` (family, model called, times) inside one, `live`
+    the (caller, callee) pairs running now, and `recent` those of the last day; the lines of the others are fainter.
+    Falls back to one line where a graph does not fit."""
     if not (calls or own) or height < 1:
         return []
+    recent = frozenset((a, b) for a, b, _ in calls) if recent is None else recent
+    drawn = _draw(tuple(calls), tuple(own), frozenset(live), width, height, recent, title)
+    return [drawn] if isinstance(drawn, Text) else drawn.lines(motion)
+
+
+@lru_cache(maxsize=8)
+def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Canvas | Text:
+    """The picture without motion. It is kept, so that a frame only has to colour it."""
     count = {(a, b): n for a, b, n in calls}
     top, *below = _seats(count, own)
     if width < MIN_WIDTH or (below and height < MIN_HEIGHT):
-        return [_one_line(calls, own, width)]
+        return _one_line(calls, own, width, title)
     rows = min(height, MAX_ROWS) if below else 1
     across = len(below) == 2 and (count.get((below[0], below[1])) or count.get((below[1], below[0])))
     base = rows - 2 if across and rows >= TWO_LANES else rows - 1  # the row of the lower names
     canvas = _Canvas(width, rows)
-    canvas.put(0, 0, TITLE, f"bold {FG}")
+    canvas.recent = recent
+    canvas.put(0, 0, title, f"bold {FG}")
     at, beside = {}, {}  # {node: (left cell, row, name)}, {node: its own calls}
     # The lower two keep their own calls on the outside, and enough distance for the lines between them.
     room = width - 2 - sum(len(NODES[node]) for node in below) - BETWEEN
@@ -249,13 +343,17 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
         middle = round(sum(at[node][0] + len(NODES[node]) / 2 for node in below) / 2 - len(name) / 2)
     elif below:  # one node below, at the left: the top one stands well to its right, so that the line slants
         middle = max(middle, at[below[0]][0] + len(NODES[below[0]]) + BETWEEN // 2)
-    first = max(len(TITLE) + 2, middle - SHIFT) if below else len(TITLE) + 2
+    first = max(len(title) + 2, middle - SHIFT) if below else len(title) + 2
     beside[top] = _own_calls(own, top, width - first - len(name), 3)
     at[top] = (max(first, min(middle, width - len(name) - len(beside[top]))), 0, name)
 
     def color(caller: str, callee: str) -> str:
-        bright = provider_color(caller)
-        return bright if (caller, callee) in live else _dim(bright)
+        bright, pair = provider_color(caller), (caller, callee)
+        return (
+            bright
+            if pair in live
+            else mix(bright, PANEL, 0.45 if pair in recent or caller == callee else 0.66)
+        )
 
     for node, (x, y, name) in at.items():
         canvas.put(x, y, name, f"bold {provider_color(node)}")
@@ -266,14 +364,14 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
         a, b = below
         forth, back, colors = count.get((a, b), 0), count.get((b, a), 0), (color(a, b), color(b, a))
         if base < rows - 1:
-            lanes += _beside(at[a], at[b], base, forth, back, colors)
+            lanes += _beside(at[a], at[b], base, forth, back, colors, (a, b))
         else:
-            _level(canvas, at[a][0] + len(NODES[a]) + 1, at[b][0] - 1, base, forth, back, colors)
+            _level(canvas, at[a][0] + len(NODES[a]) + 1, at[b][0] - 1, base, forth, back, colors, (a, b))
     for node in below:
         down, up = count.get((top, node), 0), count.get((node, top), 0)
         if down or up:
             colors = (color(top, node), color(node, top))
-            lanes += _slanted(at[top], at[node], down, up, colors, left=node == below[0])
+            lanes += _slanted(at[top], at[node], down, up, colors, node == below[0], (top, node))
     used = [lane for lane in lanes if lane.count]
     for lane in sorted(lanes, key=lambda lane: lane.count):
         lane.draw(canvas)
@@ -283,5 +381,5 @@ def graph_lines(calls, own, live, width: int, height: int) -> list[Text]:
     for lane in used:
         others = set().union(*(other.cells() for other in lanes if other is not lane))
         if not _place_count(canvas, lane, others):
-            return [_one_line(calls, own, width)]
-    return canvas.lines()
+            return _one_line(calls, own, width, title)
+    return canvas

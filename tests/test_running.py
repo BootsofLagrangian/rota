@@ -1,5 +1,6 @@
 """The Running now panel, and the layout that puts it, and Pulse, under cards laid side by side."""
 
+import asyncio
 import os
 import re
 import shutil
@@ -11,12 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
 
 from rota.domain.forecast import Estimate
 from rota.domain.insights import Insights, Misbilled, Session
 from rota.domain.models import Account, Benefit, Window
 from rota.domain.pulse import Pulse
-from rota.domain.running import Models, Node, Running, build, new_calls
+from rota.domain.running import Models, Node, Running, Tally, arrived, build, new_calls, tally
 from rota.engine.monitor import Monitor
 from rota.engine.replay import pack, unpack
 from rota.providers.builtin import benefits_from_usage
@@ -25,12 +27,13 @@ from rota.system import agents, procs
 from rota.system.procs import Stale
 from rota.ui import AccountCard, CardData, MonitorApp, PulsePanel, running_lines
 from rota.ui.benefits import spending
-from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, graph_lines
+from rota.ui.call_graph import MIN_HEIGHT, MIN_WIDTH, Motion, graph_lines
 from rota.ui.cards import card_lines, legend_lines, panel_footer
-from rota.ui.running_view import attention
+from rota.ui.running_view import RunningPanel, attention, score_lines
 from rota.ui.text import provider_color
 from rota.ui.theme import CAP, WARN
 
+CONSOLE = Console()
 NOW = 1_800_000_000.0
 HOUR, DAY = 3600.0, 86400.0
 
@@ -157,7 +160,7 @@ async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monke
     async with app.run_test(size=(150, 60)) as pilot:
         await settle(app, pilot)
         panel, pulse = app.query_one("#running"), app.query_one("#pulse-below")
-        assert "Calls · 7 days" in panel.render().plain and pulse.display
+        assert "7 days" in panel.render().plain and pulse.display
         half = pulse.size.width
         await pilot.press("g")
         await settle(app, pilot)
@@ -173,7 +176,7 @@ async def test_g_switches_graph_tree_and_panel_and_is_remembered(tmp_path, monke
         assert not again.query_one("#running").display
         await pilot.press("g")
         await settle(again, pilot)
-        assert "Calls · 7 days" in again.query_one("#running").render().plain
+        assert "7 days" in again.query_one("#running").render().plain
         await pilot.resize_terminal(80, 20)
         await pilot.press("g")
         await settle(again, pilot)
@@ -300,7 +303,7 @@ def test_running_lines_fit_any_panel():
             lines = running_lines(run, width, height)
             assert len(lines) <= height and all(line.cell_len <= width for line in lines), (width, height)
     text = [line.plain for line in running_lines(run, 66, 11)]
-    assert "more" in text[4] and text[5].startswith("○ idle") and text[6].startswith("Calls · 7 days")
+    assert "more" in text[4] and text[5].startswith("○ idle") and text[6].startswith("78 calls · 7 days")
     wide = running_lines(run, 114, 13)
     assert wide[0].plain.startswith("● Claude") and "│ Calls · 7 days" in wide[0].plain
     assert running_lines(Running(), 40, 5)[0].plain.strip() == "No agent is running"
@@ -642,3 +645,128 @@ def test_credits_turn_amber_only_while_the_account_in_use_spends_them():
         amber(100.0, included, ("Credit status", "limit reached")),
     ):
         assert quiet == []
+
+
+def test_the_day_of_a_call_counts_and_the_best_one_is_kept():
+    noon = datetime(2027, 1, 15, 12).timestamp()
+    models = Models([("agy", "/conversations/c1.db", "claude-opus-5-6", 9)])
+    calls = [
+        (noon - 60, "claude", "codex", "", ""),
+        (noon - 20 * HOUR, "agy", "codex", "c1", ""),  # yesterday, and by a Claude model
+        (noon - 21 * HOUR, "", "codex", "", ""),
+        (noon - 3 * DAY, "codex", "agy", "", ""),
+    ]
+    t = tally(calls, [noon - HOUR, noon - 3 * DAY, noon - 3 * DAY], models, noon)
+    assert (t.today, t.best) == (2, 3)
+    assert datetime.fromtimestamp(t.best_day).day == 12
+    assert t.recent == {("claude", "codex")}
+    assert tally([], [], models, noon) == Tally()
+
+
+def test_what_arrived_is_what_the_new_counts_have_more():
+    old = Running(
+        calls=(("claude", "codex", 4), ("agy", "codex", 9)), own=(("agy", "a", 1),), unknown=(("codex", 2),)
+    )
+    new = Running(
+        calls=(("claude", "codex", 6), ("agy", "codex", 8)), own=(("agy", "b", 3),), unknown=(("codex", 3),)
+    )
+    assert arrived(old, new) == {("claude", "codex"): 2, ("agy", "agy"): 2, ("", "codex"): 1}
+    assert arrived(None, new) == arrived(new, new) == {} and new.made == 20
+
+
+def bright(lines, right=0):
+    """(column, row) of the cells of lines that shine most, from column `right` on."""
+    out = {}
+    for y, line in enumerate(lines):
+        for x, char in enumerate(line.plain):
+            if x >= right and 0x2800 < ord(char) < 0x2900:
+                out[x, y] = sum(line.get_style_at_offset(CONSOLE, x).color.triplet)
+    return [cell for cell, v in out.items() if v == max(out.values())]
+
+
+def test_a_wave_runs_from_the_caller_to_the_one_called():
+    """Gemini stands on top, Claude below at the left and GPT at the right."""
+    calls, pair = (("agy", "codex", 9), ("agy", "claude", 5)), ("agy", "codex")
+
+    def frame(motion=None):
+        return graph_lines(calls, (), frozenset({pair}), 66, 11, motion=motion)
+
+    still = frame()
+    waves = [bright(frame(Motion(beat=beat)), right=34) for beat in (5, 25, 60)]
+    columns, rows = ([sum(c[k] for c in wave) / len(wave) for wave in waves] for k in (0, 1))
+    assert columns == sorted(set(columns)) and rows == sorted(set(rows))
+    assert frame(Motion(beat=500.0)) == still  # it has passed
+    flow = [frame(Motion(flow, frozenset({pair}))) for flow in (4, 10)]
+    assert bright(flow[0]) != bright(flow[1])
+    assert all(x > 33 for lines in flow for x, _ in bright(lines))  # only where such a call runs
+    assert [line.plain for line in flow[0]] == [line.plain for line in still]
+    assert frame() == still  # a frame leaves the picture as it was
+
+
+def test_a_new_call_is_written_on_its_line_and_then_the_count():
+    calls, pair = (("agy", "codex", 219), ("agy", "claude", 5)), ("agy", "codex")
+
+    def text(left, n=1):
+        lines = graph_lines(calls, (), frozenset(), 66, 11, motion=Motion(new={pair: (n, left)}))
+        return "\n".join(line.plain for line in lines)
+
+    assert " +1 " in text(0.9) and "219" not in text(0.9)
+    assert "219" in text(0.4) and "+1" not in text(0.4)
+    assert "+1234"[:5] in text(0.9, 1234)  # never wider than the place of the count
+    low = graph_lines(
+        (("claude", "codex", 14), ("codex", "claude", 3), ("agy", "claude", 40)), (), frozenset(), 60, 5
+    )
+    assert {line.cell_len for line in low} == {60}
+
+
+def test_the_score_says_the_week_today_and_the_best_day():
+    day = datetime(2027, 1, 12, 9).timestamp()
+    running = Running(calls=(("claude", "codex", 700),), own=(("agy", "a", 15),), tally=Tally(15, 522, day))
+    text = [line.plain for line in score_lines(running, 60)]
+    assert "calls in 7 days" in text[0] and "+15 today" in text[1] and "best day 522 · 01/12" in text[2]
+    assert [line.plain[:11] for line in score_lines(running, 60)] == [
+        "╺━┓ ╺┓  ┏━╸",
+        "  ┃  ┃  ┗━┓",
+        "  ╹ ╺┻╸ ╺━┛",
+    ]
+    record = replace(running, tally=Tally(523, 522, day))
+    assert "BEST DAY SO FAR" in score_lines(record, 60)[2].plain
+    assert score_lines(running, 20) == []
+    wide = running_lines(running, 140, 11)
+    assert "calls in 7 days" in "\n".join(line.plain for line in wide) and len(wide) == 11
+    assert not any("calls in 7 days" in line.plain for line in running_lines(running, 140, 3))
+
+
+@pytest.mark.parametrize("animations", ["full", "none"])
+def test_the_panel_moves_only_while_there_is_something_to_show(tmp_path, monkeypatch, animations):
+    async def run():
+        monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
+        seed_history(monitor)
+        monitor.demo_running = replace(monitor.demo_running, live=frozenset())
+        app = MonitorApp(monitor, demo=True)
+        app.animation_level = animations
+        async with app.run_test(size=(238, 50)) as pilot:
+            panel = app.query_one(RunningPanel)
+            await pilot.pause(0.3)
+            clock = [time.monotonic() + 100]
+            monkeypatch.setattr("rota.ui.running_view.time.monotonic", lambda: clock[0])
+            assert panel._frame() == {}  # at rest
+            before = app.agents.made
+            app.demo_call()
+            clock[0] += 0.05
+            first = panel._frame()
+            clock[0] += 1.0
+            later = panel._frame()
+            if animations == "none":
+                assert first == later == {} and not panel._frames._active.is_set()
+                return
+            assert panel._frames._active.is_set()
+            assert before <= first["shown"] <= later["shown"] <= app.agents.made > before
+            assert first["motion"].flow < later["motion"].flow and 0 < later["glow"] < first["glow"]
+            clock[0] += 60
+            panel.step()
+            assert panel._frame() == {} and not panel._frames._active.is_set()
+            panel.beat()
+            assert panel._frames._active.is_set() and panel._frame()["motion"].beat == 0
+
+    asyncio.run(run())

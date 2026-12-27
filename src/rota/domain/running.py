@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import date
 
 from .models import model_provider
 
 Model = tuple[str, str]  # (family: "claude", "codex" for GPT, "agy" for Gemini; model, "" when not known)
 SPEND_WINDOW_S = 15 * 60
 CALLS_WINDOW_S = 7 * 86400
+DAY_S = 24 * 3600.0
+TALLY_S = 30 * DAY_S  # how far back the best day is looked for; calls are kept this long
 SETTLED_S = 2.0  # a process this young may still be a fork about to become something else
 
 
@@ -33,6 +36,18 @@ class Node:
 
 
 @dataclass(frozen=True)
+class Tally:
+    """Calls by day, for the number on the panel."""
+
+    today: int = 0
+    best: int = 0  # the most on one earlier day
+    best_day: float = 0.0  # a time on it
+    recent: frozenset[tuple[str, str]] = (
+        frozenset()
+    )  # (caller, callee) families with a call in the last 24 hours
+
+
+@dataclass(frozen=True)
 class Running:
     roots: tuple[Node, ...] = ()  # trees with something going on, the busiest first
     idle: tuple[tuple[str, int], ...] = ()  # (provider, open but idle sessions)
@@ -41,6 +56,12 @@ class Running:
     live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
     unknown: tuple[tuple[str, int], ...] = ()  # (family called, times) where the caller is not known
+    tally: Tally = Tally()
+
+    @property
+    def made(self) -> int:
+        """All calls of the last 7 days."""
+        return sum(n for *_, n in (*self.calls, *self.own, *self.unknown))
 
     @property
     def working(self) -> int:
@@ -121,6 +142,42 @@ class Models:
             return None
         session, model = self._subs[source]
         return self.of("claude", session), (model_provider(model) or "claude", model)
+
+
+def tally(calls, subagents, models: Models, now: float) -> Tally:
+    """`calls` are (time, caller, callee, their sessions), `subagents` the times of Claude's, as far back as known."""
+    days: Counter = Counter()
+    a_time: dict = {}
+    recent = set()
+    for at, caller, callee, caller_session, callee_session in calls:
+        day = date.fromtimestamp(at)
+        days[day] += 1
+        a_time[day] = at
+        if caller and at >= now - DAY_S:
+            recent.add((models.of(caller, caller_session)[0], models.of(callee, callee_session)[0]))
+    for at in subagents:
+        day = date.fromtimestamp(at)
+        days[day] += 1
+        a_time[day] = at
+    today = days.pop(date.fromtimestamp(now), 0)
+    best, best_day = max(((n, a_time[day]) for day, n in days.items()), default=(0, 0.0))
+    return Tally(today, best, best_day, frozenset(p for p in recent if p[0] != p[1]))
+
+
+def arrived(old: Running | None, new: Running | None) -> dict[tuple[str, str], int]:
+    """(caller, callee) → how many calls `new` has that `old` had not. A caller that is not known is ""."""
+    if old is None or new is None:
+        return {}
+
+    def counts(r: Running) -> Counter:
+        out = Counter({(a, b): n for a, b, n in r.calls})
+        for family, _, n in r.own:
+            out[family, family] += n
+        for family, n in r.unknown:
+            out["", family] += n
+        return out
+
+    return dict(counts(new) - counts(old))
 
 
 def build(agents, spend, calls=(), models: Models | None = None) -> Running:
