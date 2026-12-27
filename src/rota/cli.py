@@ -122,6 +122,17 @@ def parser():
     for command, count in ((notes_answer, "+"), (notes_close, "*")):
         command.add_argument("number", type=int)
         command.add_argument("text", nargs=count)
+    devices = sub.add_parser(
+        "devices", parents=[common], help="other machines whose calls and tokens the board adds to its own"
+    )
+    devices_sub = devices.add_subparsers(dest="devices_command")
+    devices_sub.add_parser("list", parents=[common], help="registered devices (default)")
+    for name, what in (("add", "read NAME over ssh; it needs the same rota"), ("remove", "stop reading it")):
+        command = devices_sub.add_parser(name, parents=[common], help=what)
+        command.add_argument("name", help="what `ssh NAME` takes")
+    sub.add_parser(
+        "feed", parents=[common], help="write this machine's counts as JSON lines, for another board"
+    )
     switch = sub.add_parser("switch", parents=[common], help="switch to the given account")
     switch.add_argument("provider")
     switch.add_argument("slot")
@@ -252,6 +263,8 @@ def main(argv=None):
     if args.command in {"doctor", "notes"} and not getattr(args, "agent", None):
         if getattr(args, "model", None) or getattr(args, "effort", None):
             p.error("--model and --effort need --agent")
+    if args.command in {"devices", "feed"} and args.demo:
+        p.error("devices are unavailable in demo mode")
     if args.command in {"report", "notes"} and args.demo:
         p.error("notes are unavailable in demo mode")
     if (
@@ -346,13 +359,23 @@ def main(argv=None):
                 if getattr(args, "update_prices", False) and not args.demo:
                     commands.refresh_stale_prices(monitor, args.data_dir, console)
                 install_input()
-                MonitorApp(
-                    monitor,
-                    args.demo,
-                    interval,
-                    policy=policy,
-                    auto=getattr(args, "auto", False),
-                ).run()
+                if not args.demo:
+                    commands.connect_devices(monitor)
+                try:
+                    MonitorApp(
+                        monitor,
+                        args.demo,
+                        interval,
+                        policy=policy,
+                        auto=getattr(args, "auto", False),
+                    ).run()
+                finally:
+                    if monitor.devices is not None:
+                        monitor.devices.stop()
+            elif args.command == "devices":
+                return commands.devices(monitor.history, args, console)
+            elif args.command == "feed":
+                return commands.feed(monitor)
             elif args.command == "doctor":
 
                 def draw(states, width):

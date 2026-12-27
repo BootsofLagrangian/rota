@@ -531,3 +531,83 @@ def _work(box, args, console, real_board, agent) -> int:
     console.print(result.message + (f" {result.pr_url}" if result.pr_url else ""), markup=False)
     _file(box, result.notes, console)
     return 0 if result.ok else 1
+
+
+def connect_devices(monitor) -> None:
+    """Start reading the registered devices, for as long as the board is open."""
+    from .devices import Devices, registered
+
+    if names := registered(monitor.history):
+        monitor.devices = Devices(monitor.history, names)
+        monitor.devices.start()
+
+
+def feed(monitor) -> int:
+    """Write this machine's counts until the reader is gone."""
+    import os
+    import sys
+    import threading
+
+    from .feed import serve
+
+    stop = threading.Event()
+
+    def wait_for_the_end() -> None:
+        while sys.stdin.buffer.read1(4096):
+            pass
+        stop.set()
+
+    def write(line: str) -> None:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+    threading.Thread(target=wait_for_the_end, daemon=True).start()
+    try:
+        serve(monitor, write, stop)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # nothing left to flush to
+    return 0
+
+
+def devices(history, args, console) -> int:
+    """List, add or remove the machines that the board adds to this one."""
+    import time
+
+    from .devices import NAME, Devices, register, registered
+
+    names = registered(history)
+    if args.devices_command == "remove":
+        if args.name not in names:
+            console.print(f"{args.name} is not registered.")
+            return 1
+        register(history, [n for n in names if n != args.name])
+        history.set_pref(f"device:{args.name}", "")
+        console.print(f"{args.name} removed. A board that is open keeps it until it is restarted.")
+        return 0
+    if args.devices_command == "add":
+        if not NAME.fullmatch(args.name):
+            console.print("That is not a name for ssh.")
+            return 1
+        found = Devices(history, [args.name])
+        found.known[args.name].at = 0.0
+        found.start()
+        device, end = found.known[args.name], time.time() + 180
+        with console.status(f"Asking {args.name}; the first time it reads all its transcripts…"):
+            while time.time() < end and not (device.at and device.tokens and device.running):
+                if device.trouble not in {"", "connecting"}:
+                    break
+                time.sleep(0.2)
+        found.stop()
+        if not (device.at and device.running):
+            console.print(f"{args.name}: {device.trouble or 'no answer'}. Not added.")
+            return 1
+        register(history, [*names, args.name] if args.name not in names else names)
+        console.print(
+            f"{args.name} added: {device.running.made:,} calls in 7 days. Restart an open board to see it."
+        )
+        return 0
+    if not names:
+        console.print("No other devices. Add one with: rota devices add NAME")
+    for name in names:
+        console.print(name)
+    return 0

@@ -598,16 +598,21 @@ class Ledger:
         )
 
     # ── reading ──
-    def summary(self, now: float, days: int = 7, since: float | None = None) -> Summary:
-        """Totals since `since` (epoch) or over the last `days`; daily buckets always cover `days`."""
-        since_hour = int(((now - days * 86400) if since is None else since) // 3600)
+    def rows_since(self, hour: int) -> list[tuple]:
+        """(provider, model, hour, input, cache read, cache write 5m, cache write 1h, output, rows) from that hour on."""
         with self.history.connect() as db:
-            rows = db.execute(
+            return db.execute(
                 "SELECT provider, model, hour, SUM(input), SUM(cache_read), SUM(cache_write_5m), "
                 "SUM(cache_write_1h), SUM(output), COUNT(*) "
                 "FROM token_usage WHERE hour >= ? GROUP BY provider, model, hour",
-                (since_hour,),
+                (hour,),
             ).fetchall()
+
+    def summary(self, now: float, days: int = 7, since: float | None = None, more=()) -> Summary:
+        """Totals since `since` (epoch) or over the last `days`; daily buckets always cover `days`. `more` are rows
+        like those of `rows_since`, from other devices."""
+        since_hour = int(((now - days * 86400) if since is None else since) // 3600)
+        rows = [*self.rows_since(since_hour), *(row for row in more if row[2] >= since_hour)]
         summary = Summary()
         today = datetime.fromtimestamp(now).date()
         per_day: dict = {}

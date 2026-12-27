@@ -6,7 +6,6 @@ sessions themselves. Sessions that are open but idle are counted, not listed."""
 from __future__ import annotations
 
 import time
-from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
@@ -18,7 +17,7 @@ from textual.geometry import Region
 from textual.strip import Strip
 from textual.widget import Widget
 
-from ..domain.running import Node, Running, arrived
+from ..domain.running import Node, Running, arrived, spent
 from .call_graph import MAX_ROWS, MIN_HEIGHT, Motion, graph_lines, graph_room, mix
 from .cards import join_lines
 from .pulse_view import _wrap_alert
@@ -196,26 +195,25 @@ def _picture(
     return rows
 
 
-def summary_lines(running: Running, width: int) -> list[Text]:
-    """Who works, in one row or two: by CLI how many agents and what they spent, then how many are only open."""
-    spent: Counter = Counter()
-
-    def add(n: Node) -> None:
-        spent[n.provider] += n.usd + n.subagents_usd
-        for child in n.calls:
-            add(child)
-
-    for root in running.roots:
-        add(root)
+def _who(open_agents, spent_by: dict[str, float], width: int) -> list[Text]:
+    """By CLI how many agents work and what they spent, then how many are only open: one row, or two."""
     at_work, idle = Text(), Text()
-    for provider, working, open_ in sorted(running.open, key=lambda o: (-spent[o[0]], -o[1])):
-        color = provider_color(provider)
-        if working or spent[provider]:
+    counts = {provider: (working, open_) for provider, working, open_ in open_agents}
+    for provider in sorted(
+        {*counts, *spent_by}, key=lambda p: (-spent_by.get(p, 0), -counts.get(p, (0, 0))[0], p)
+    ):
+        color, (working, open_), usd = (
+            provider_color(provider),
+            counts.get(provider, (0, 0)),
+            spent_by.get(provider),
+        )
+        if working or usd:
             at_work.append("  " if at_work.plain else "")
             at_work.append("● " if working else "○ ", color).append(_name(provider), f"bold {color}")
-            at_work.append(f" {working or open_}", SOFT)
-            if spent[provider]:
-                at_work.append(f" {money(spent[provider])}", MUTED)
+            if working or open_:
+                at_work.append(f" {working or open_}", SOFT)
+            if usd:
+                at_work.append(f" {money(usd)}", MUTED)
         if quiet := open_ - working:
             idle.append(" · " if idle.plain else "○ idle  ", MUTED).append(
                 f"{_name(provider)} {quiet}", MUTED
@@ -223,7 +221,23 @@ def summary_lines(running: Running, width: int) -> list[Text]:
     rows = [row for row in (at_work, idle) if row.plain]
     if len(rows) == 2 and at_work.cell_len + 4 + idle.cell_len <= width:
         rows = [fit(at_work, width - idle.cell_len) + idle]
-    return [fit(row, width) for row in rows] or [Text("No agent is running", style=MUTED)]
+    return rows
+
+
+def summary_lines(running: Running, width: int) -> list[Text]:
+    """Who works: one row or two, or one for each device."""
+    if not running.parts:
+        rows = _who(running.open, spent(running.roots), width)
+        return [fit(row, width) for row in rows] or [Text("No agent is running", style=MUTED)]
+    out, name_w = [], max(len(part.name) for part in running.parts)
+    made_w = max(len(f"{part.made:,}") for part in running.parts)
+    for part in running.parts:
+        head = Text().append(f"{part.name:<{name_w}}  ", SOFT).append(f"{part.made:>{made_w},}", f"bold {FG}")
+        head.append(" calls  ", MUTED)
+        rows = _who(part.open, dict(part.spent), width - head.cell_len)
+        row = rows[0] if rows else Text().append(part.note or "quiet", WARN if part.note else MUTED)
+        out.append(fit(head + row, width))
+    return out
 
 
 def running_parts(running: Running | None, width: int, height: int) -> tuple[list[Text], Spot | None]:
@@ -286,6 +300,14 @@ def only(running: Running | None, provider: str) -> Running | None:
         tuple(o for o in running.open if o[0] == provider),
         tuple(u for u in running.unknown if u[0] == provider),
         replace(running.tally, today=0, best=0),
+        tuple(
+            replace(
+                part,
+                open=tuple(o for o in part.open if o[0] == provider),
+                spent=tuple(x for x in part.spent if x[0] == provider),
+            )
+            for part in running.parts
+        ),
     )
 
 

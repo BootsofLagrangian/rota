@@ -175,10 +175,11 @@ def compute(
     prices=None,
     pool: str = "gemini",
     credit_prefs=None,
+    more=(),
 ) -> Pulse:
     """`credit_prefs` is a zero-argument callable returning the saved Codex `(caps, observed_days)`
     (engine passes `Monitor.credit_prefs`); it is only called when the ledger reports credit stats.
-    None means no saved caps or observations."""
+    None means no saved caps or observations. `more` are token rows of other devices."""
     pulse = Pulse()
     if prices is None and ledger is not None:
         prices = getattr(ledger, "prices", None)
@@ -195,8 +196,8 @@ def compute(
     if ledger is not None:
         try:
             ledger.scan(now)
-            week = ledger.summary(now, days)
-            month = ledger.summary(now, days, since=month_start.timestamp())
+            week = ledger.summary(now, days, more=more)
+            month = ledger.summary(now, days, since=month_start.timestamp(), more=more)
             pulse.api_cost = dict(month.cost)
             pulse.gen_cost = dict(month.generation)
             pulse.cache_cost = dict(month.cache)

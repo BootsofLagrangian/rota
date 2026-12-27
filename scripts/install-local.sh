@@ -23,7 +23,7 @@ if [ -d "${LIB}/rota" ] && [ ! -L "${LIB}/rota" ]; then
   mv "${LIB}/rota" "${RELEASES}/legacy-${STAMP}"
 fi
 ln -sfn "rota-releases/${STAMP}" "${LIB}/rota.new"
-mv -T "${LIB}/rota.new" "${LIB}/rota"
+mv -T "${LIB}/rota.new" "${LIB}/rota" 2>/dev/null || mv -fh "${LIB}/rota.new" "${LIB}/rota"  # GNU, else macOS
 ln -sfn ../lib/rota/rota "${HOME}/.local/bin/rota"
 
 # Keep the three newest releases, the one just installed, and any that an open board still runs from.

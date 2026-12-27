@@ -62,7 +62,7 @@ Auto rotation is **off** by default.
 | `r` | Force an immediate refresh across providers (throttled for 20 s against rapid repeats) |
 | `a` | Auto rotation on/off, applied to all providers from the next refresh |
 | `u` | Toggle full-board [Pulse](#pulse-panel) usage and API-equivalent value view on any terminal size |
-| `g` | [Running now](#running-now-panel): tree and graph → tree only → hidden, remembered across runs. Calls keep being counted while it is hidden |
+| `g` | [Running now](#running-now-panel): graph → tree → hidden, remembered across runs. Calls keep being counted while it is hidden |
 | `p` | Antigravity pool (Gemini / 3p / all): what rotation looks at and which windows the AGY card shows. Defaults to `gemini` and remembers your last choice; `all` shows Gemini always and Claude/GPT only once they carry usage. When the hidden pool is fuller than what is shown, the panel title says so (`Gemini hidden · 70%`) |
 | `f` | Cycle the filter (All → Claude → Codex → AGY), remembered across runs |
 | `n` | Save the current login or sign in to another account |
@@ -249,31 +249,27 @@ When rows run short, sections drop from the bottom of that list; alerts stay and
 ## Running now panel
 
 ```
-● Claude  web                              $1.8
-├─▶ ● Codex  web                           $0.7
-└─▶ ● 3 subagents                          $2.6
-○ idle  Codex 3 · Antigravity 2
+● Claude 2 $4.9  ● Codex 1 $0.7  ● Antigravity 1 $0.3                          ○ idle  Codex 3 · Antigravity 2
 
-Calls · 7 days           ● Claude ↻ haiku-5-5 31 · opus-5-6 12
-             ⢀⣀⡠⠤⠤⠤⠔⠒⠒⠒⠒⠒  ▲  ▲  ⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⣀⣀⡀
-        ⢀ 14 ⠁             ⡇  ⢸               ⠈ 3 ⠤⢄⡀
-      ⡠⠊⠁                 ⢠⠃  ⠘⡄                    ⠈⠑⠤⡀
-    ⡠⠊                    ⡜    ⢣                       ⠈⠢⡀
-   ⡜                    ⢀⠜      ⠑⢄                       ⠈⢆
-  ⢠⠃                  ⡠⠔⠁         ⠑⢄⡀                     ⠘⡄
-  ⢸              ⢀ 2 ⠉              ⠈⠒ 6                   ⡇
-  ▼   ⠠⠤⠤⠤⠤⠤⠒⠒⠒⠉⠉⠁                       ⠉⠉⠑⠒⠒⠒⠤⠤⠤⠤⠤⠄      ▼
- ● GPT ⣀⣀⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉ 1 ⠉⠉⠉⠉⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⣀⣀ ▶ ● Gemini
-    ▲ ⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⢄⣀⣀⣀⣀⣀⣀⣀⣀ 4 ⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠊⠉⠁
+Calls                                              ● Claude ↻ haiku-5-5 31 · opus-5-6 12
+                    ⢀⣀⣀⡠⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒  ▲  ▲  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⢄⣀⣀⡀
+               ⣀ 14 ⠊⠉                    ⡇  ⢸                    ⠈⠉⠑ 3 ⢄⡀
+          ⢀⡠⠔⠊⠁       ╺━┓ ╺━┓            ⢠⠃  ⠘⡄      +18 today             ⠈⠑⠢⢄
+        ⡠⠔⠁             ┃ ┏━┛           ⡠⠃    ⠘⢄     best day 24 · 12/25        ⠑⢄
+      ⡠⠊                ╹ ┗━╸        ⢀⡠⠊        ⠑⢄⡀                               ⠑⢄
+     ⡜                calls in 7 days ⠁            ⠈⠒⠤⣀                              ⢣
+     ▼      ⠠⠤⠤⠤⠤⠤⠤⠤⠤⠤ 2 ⠒⠒⠒⠉⠉⠁                        ⠉⠉⠒⠒⠒ 6 ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄       ▼
+    ● GPT ◀ 4 ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤ ● Gemini
 ```
 
-The agents at work on this machine, as a tree from caller to callee: CLI, working directory, and what its own requests of
-the last 15 minutes cost at API prices. `●` works, `○` is open but quiet; sessions with nothing going on are only counted. A Codex
-process that runs several sessions says `3 threads`; which of them started which is not known.
-Above the tree, one row when old Codex sessions still use the login from before a switch.
+On top, who works: by CLI how many agents, and what they spent in the last 15 minutes at API prices. `●` works, `○` is open but
+quiet. `g` shows them as a tree from caller to callee instead of the graph, with their working directories; a Codex process
+that runs several sessions says `3 threads`, and which of them started which is not known.
+Above all that, one row when old Codex sessions still use the login from before a switch.
 
 rota lists processes every five seconds (a few milliseconds each) and reads only parent links, working directories and the
-names of the session files they hold. Linux and WSL only; elsewhere Pulse takes the space.
+names of the session files they hold. That needs Linux or WSL; elsewhere Pulse takes the space, unless the panel shows
+[other devices](#other-devices).
 
 **Calls** shows who called whom. A pair of nodes has two lanes, one per direction: a line in its caller's colour that ends in an
 arrowhead at the node that was called and carries its count, bright while such a call runs, double from 50 calls. A faint
@@ -281,11 +277,11 @@ dotted lane means no calls that way. The top seat goes to whoever calls the othe
 A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
 stand beside it by model: `↻ haiku-5-5 31`. Lines without a call in the last 24 hours are fainter.
 
-On a wide panel the foot of the tree carries the total in large digits, with the calls of today and the best day of this week.
-The graph moves: a wave runs along a line from the caller to the one called while such a call runs, and along every line
-once every ten seconds. A new call lights up its line, shows `+1` there and lets the total climb. Only the rows that
-change are repainted. That takes about 3 % of one core while calls run and about 1 % otherwise, and nothing while the graph is
-out of sight.
+The week's total stands between the lines in large digits, with the calls of today and the best day of this week; on a small
+panel it is in the title. The graph moves: a wave runs along a line from the caller to the one called while such a call runs,
+and along every line once every ten seconds. A new call lights up its line, shows `+1` there and lets the total climb. Only
+the rows that change are repainted. That takes 3 to 4 % of one core while calls run and about 1 % otherwise, and nothing while
+the graph is out of sight.
 `TEXTUAL_ANIMATIONS=none` turns the movement off, and so does hiding the graph with `g`.
 
 The count covers seven days, also the time when no board was open. Once a minute rota asks each CLI's own list which sessions
@@ -299,6 +295,23 @@ agents at work ran in the seconds before, and stores who called whom and when, n
 one session, or for any number inside a loop. A call has no line when no such command is found, when two CLIs ran one, or
 when the sessions that did ran on models of different families; the lower border says how many there are:
 `33 more calls, caller unknown`. That includes what you started by hand or from a script.
+
+## Other devices
+
+`rota devices add NAME` adds the calls and tokens of another machine to **Running now** and **Pulse**; NAME is what `ssh NAME`
+takes, without a password prompt, and that machine needs the same rota. `rota devices` lists them, `rota devices remove NAME`
+ends it. The cards stay as they are: an account's limits already count every machine.
+
+```
+here     723 calls  ● Claude 2 $9.5  ● Codex 1              ○ idle  Antigravity 8 · Codex 9
+dev      132 calls  ● Antigravity 3 $1.6                    ○ idle  Claude 7 · Codex 22
+macmini   39 calls  12m ago
+```
+
+While a board is open it keeps one ssh connection to each device, on which `rota feed` writes counts, model names and the
+names of working directories: about 20 KB a minute, and a line of one KB when something changes, so a call shows up within
+seconds. No account, login, address, transcript or command is sent. A device that is off keeps the calls and tokens it told
+last, with their age. On macOS there is no process list, so its row says only what was spent.
 
 ## Account insights
 
