@@ -12,6 +12,8 @@ from ..domain.models import ProviderState, SwitchResult
 from ..domain.rotation import Policy, decide
 from ..records.history import History
 
+CALLER_WAIT_S = 300  # the caller of a new session is looked for this long before it counts as not known
+
 
 def explain(exc: Exception) -> str:
     """Internal lifecycle exceptions carry user-facing text with no credential material; keep it.
@@ -44,6 +46,7 @@ class Monitor:
         self.directory = directory
         self.mutex = threading.RLock()
         self._models = (0.0, None)  # (read at, which model each session ran on)
+        self._transcripts = {}  # what `sessions.started` learned from each Claude Code transcript
         self.demo_running = None  # the demo's synthetic call tree; real processes never appear in it
 
     def _collect(self, provider: Provider, force: bool = False) -> ProviderState:
@@ -225,9 +228,33 @@ class Monitor:
         week = now - running.CALLS_WINDOW_S
         read_at, models = self._models
         if models is None or now - read_at >= 60:  # the ledger itself is read once a minute
+            self._note_started(now, week)
             models = running.Models(self.ledger.models_since(week))
             self._models = (now, models)
         return running.build(found, spend, self.history.calls_since(week), models)
+
+    def _note_started(self, now: float, since: float) -> None:
+        """Also count the calls that no board saw as a process: what the CLIs list as started by a command or by
+        another session. The caller of a new one can take a few minutes to show up in the token counts."""
+        from ..domain.running import session_of
+        from ..system import sessions
+
+        if not self.ledger.read:  # without the token counts nobody seems to have been at work
+            return
+        known = self.history.started_since(since)
+        rows = []
+        for s in sessions.started(self.ledger.roots, since, self._transcripts):
+            if s.session in known or s.place.startswith(
+                str(Path.home() / ".cache" / "rota")
+            ):  # `rota doctor`
+                continue
+            found = (s.provider, "") if s.own else sessions.caller(s, self.ledger.at_work(s.at))
+            if found is None and now - s.at < CALLER_WAIT_S:
+                continue
+            caller, source = found or ("", "")
+            rows.append((s.session, s.at, caller, s.provider, session_of(caller, source)[0]))
+        if rows:
+            self.history.note_started(rows)
 
     def stale_holders(self, providers: list[str]):
         """`(last switch per provider, processes that predate it)` for the board's Running now panel and account details."""

@@ -40,6 +40,7 @@ class Running:
     own: tuple[tuple[str, str, int], ...] = ()  # (family, model called or "", times) inside one
     live: frozenset[tuple[str, str]] = frozenset()  # (caller, callee) families of the calls running now
     open: tuple[tuple[str, int, int], ...] = ()  # (provider, working, open)
+    unknown: tuple[tuple[str, int], ...] = ()  # (family called, times) where the caller is not known
 
     @property
     def working(self) -> int:
@@ -107,11 +108,16 @@ class Models:
 
 def build(agents, spend, calls=(), models: Models | None = None) -> Running:
     """`spend` rows are (provider, source, usd) of the last 15 minutes, `calls` rows (caller, callee, caller's
-    session, callee's session) of the last 7 days. Sessions that are open but idle are only counted; a tree stays
+    session, callee's session) of the last 7 days, the caller "" when it is not known. Sessions that
+    are open but idle are only counted; a tree stays
     as long as anything in it works or spent something."""
     models = models or Models()
     edges = Counter(models.subagent_calls)
+    unknown: Counter = Counter()
     for caller, callee, caller_session, callee_session in calls:
+        if not caller:
+            unknown[models.of(callee, callee_session)[0]] += 1
+            continue
         edges[models.of(caller, caller_session), models.of(callee, callee_session)] += 1
     between: Counter = Counter()
     within: Counter = Counter()
@@ -171,4 +177,5 @@ def build(agents, spend, calls=(), models: Models | None = None) -> Running:
             (p, sum(n.busy for n in everyone if n.provider == p), sum(n.provider == p for n in everyone))
             for p in sorted({n.provider for n in everyone})
         ),
+        tuple(unknown.most_common()),
     )

@@ -42,6 +42,8 @@ class History:
                     PRIMARY KEY (account, window, at));
                 CREATE TABLE IF NOT EXISTS calls (
                     key TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT, callee_session TEXT);
+                CREATE TABLE IF NOT EXISTS started (
+                    callee_session TEXT PRIMARY KEY, at REAL, caller TEXT, callee TEXT, caller_session TEXT);
                 CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL, data TEXT);
                 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
             """)
@@ -103,6 +105,7 @@ class History:
             db.execute("DELETE FROM samples WHERE observed < ?", (now - 7 * 86400,))
             db.execute("DELETE FROM resets WHERE at < ?", (now - RESET_KEEP,))
             db.execute("DELETE FROM calls WHERE at < ?", (now - CALLS_KEEP,))
+            db.execute("DELETE FROM started WHERE at < ?", (now - CALLS_KEEP,))
 
     @staticmethod
     def _note_early_reset(db, account: str, window: str, observed: float, used: float, prev) -> None:
@@ -145,11 +148,25 @@ class History:
             )
         self._noted_calls.update((c[0], *c[2:]) for c in new)
 
+    def note_started(self, rows) -> None:
+        """Remember sessions that a command or another session started: (session, time, caller or "" when it is
+        not known, callee, caller's session)."""
+        with self.connect() as db:
+            db.executemany("INSERT OR IGNORE INTO started VALUES (?, ?, ?, ?, ?)", rows)
+
+    def started_since(self, since: float) -> set[str]:
+        with self.connect() as db:
+            return {s for (s,) in db.execute("SELECT callee_session FROM started WHERE at >= ?", (since,))}
+
     def calls_since(self, since: float) -> list[tuple[str, str, str, str]]:
+        """(caller, callee, their sessions) of every call seen as a process, then of the sessions that only left a
+        record; their caller may be ""."""
         with self.connect() as db:
             return db.execute(
-                "SELECT caller, callee, caller_session, callee_session FROM calls WHERE at >= ? ORDER BY at",
-                (since,),
+                "SELECT caller, callee, caller_session, callee_session FROM calls WHERE at >= ? UNION ALL "
+                "SELECT caller, callee, caller_session, callee_session FROM started WHERE at >= ? "
+                "AND callee_session NOT IN (SELECT callee_session FROM calls)",
+                (since, since),
             ).fetchall()
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):

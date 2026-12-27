@@ -271,17 +271,23 @@ process that runs several sessions says `3 threads`; which of them started which
 Above the tree, one row when old Codex sessions still use the login from before a switch.
 
 rota lists processes every five seconds (a few milliseconds each) and reads only parent links, working directories and the
-names of the session files they hold: no transcript and no command line. Linux and WSL only; elsewhere Pulse takes the
-space.
+names of the session files they hold. Linux and WSL only; elsewhere Pulse takes the space.
 
 **Calls** shows who called whom. A pair of nodes has two lanes, one per direction: a line in its caller's colour that ends in an
 arrowhead at the node that was called and carries its count, bright while such a call runs, double from 50 calls. A faint
 dotted lane means no calls that way. The top seat goes to whoever calls the others most.
 A node is a model family, so Antigravity running a Claude model counts as Claude. Calls inside a family, subagents mostly,
-stand beside it by model: `↻ haiku-5-5 31`. Subagents of Claude Code come from the token ledger, so their last seven days
-are there from the start. Calls between CLIs are counted from the day this version first ran; one shorter than about five
-seconds can be missed, and an agent started inside `tmux` or detached from its caller has no arrow. A session that keeps
-no transcript (`claude --no-session-persistence`) has no known model or spending.
+stand beside it by model: `↻ haiku-5-5 31`.
+
+The count covers seven days, also the time when no board was open. Once a minute rota asks each CLI's own list which sessions
+a command or another session started: Codex's `state_<n>.sqlite`, Antigravity's `conversation_summaries.db`, and the first
+lines of new Claude Code transcripts (about 20 ms together). Watching processes adds what keeps no transcript
+(`claude --no-session-persistence`, whose model and spending stay unknown) and what `agy -p` started, as long as a board is
+open and the call lasts about five seconds. A session found both ways counts once.
+
+To name the caller of such a session, rota looks for the launch command in the records of the agents that were at work in the
+seconds before it, and stores who called whom and when, never the command. Without exactly one match the call has no line;
+the lower border says how many there are: `33 more calls, caller unknown`. That includes what you started by hand.
 
 ## Account insights
 
