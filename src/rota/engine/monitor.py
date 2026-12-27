@@ -214,15 +214,20 @@ class Monitor:
 
     @property
     def device_state(self) -> tuple:
-        """Changes when a device was added, removed, replaced under its name, or told its first counts."""
+        """Changes when a device was added, removed, replaced under its name, or told its first counts on a new
+        connection, which can be much more than what was remembered of it."""
         known = self.devices.known.values() if self.devices else ()
-        return tuple((d.name, d.added, d.running is not None) for d in known)
+        return tuple((d.name, d.added, d.connected) for d in known)
 
     @property
     def sees_agents(self) -> bool:
         from ..system import agents
 
         return agents.available() or bool(self.devices)
+
+    def forget_models(self) -> None:
+        """The next look reads again which subagents there are and which model each session ran on."""
+        self._models = (0.0, None)
 
     def running(self, now: float, alone: bool = False):
         """The call tree of the agents running on this machine, or None where processes cannot be listed. Each

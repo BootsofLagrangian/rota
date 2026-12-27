@@ -136,6 +136,7 @@ def _look(monitor, now: float, whole: bool) -> tuple[dict, float]:
     for _ in range(10):
         before, found = monitor.history.changes(), {}
         if whole:
+            monitor.forget_models()  # they count the subagents, and may be a minute older than the tokens
             since = int((now - DAYS * 86400) // 3600)
             found["tokens"] = monitor.ledger.rows_since(since)[-ROWS_MAX:]
         found["running"] = pack(monitor.running(now, alone=True))

@@ -682,6 +682,27 @@ def test_a_feed_reads_again_when_another_one_wrote_meanwhile(tmp_path, monkeypat
     assert len(said) == 2
 
 
+def test_the_subagents_of_a_snapshot_are_as_new_as_its_tokens(tmp_path, monkeypatch):
+    monkeypatch.setattr("rota.system.agents.scan", lambda now: [])
+    one, other = (Monitor({}, tmp_path, ledger=False, aftercare=False) for _ in range(2))
+    reads, said, stop, now = [], [], threading.Event(), time.time()
+    subs = [f"/p/s1/subagents/agent-{n}.jsonl" for n in range(4)]
+
+    def models_since(since):
+        reads.append(since)
+        found = subs[: len(reads)]  # one more each time
+        if len(reads) == 2:
+            other.history.note_started([("s9", now, "agy", "codex", "c1", False, "")])
+        return [("claude", source, "claude-haiku-5-5", 9.0) for source in found], dict.fromkeys(
+            found, now - 60
+        )
+
+    monkeypatch.setattr(one.ledger, "models_since", models_since)
+    assert one.running(now, alone=True).own == (("claude", "claude-haiku-5-5", 1),)  # kept for a minute
+    feed.serve(one, lambda line: (said.append(json.loads(line)), stop.set()), stop)
+    assert len(reads) == 3 and said[0]["running"]["own"] == [["claude", "claude-haiku-5-5", 3]]
+
+
 def test_a_feed_that_gets_stuck_falls_silent(tmp_path, monkeypatch):
     monitor, said, stop = Monitor({}, tmp_path, ledger=False, aftercare=False), [], threading.Event()
     monkeypatch.setattr(feed, "QUIET_S", 0.05)
@@ -779,6 +800,7 @@ async def test_an_open_board_shows_what_was_added_and_drops_what_was_removed(tmp
     monkeypatch.setattr("rota.system.agents.available", lambda: False)
     monkeypatch.setattr("rota.ui.app.AGENT_SCAN_S", 0.1)
     monkeypatch.setattr(connections, "REGISTRY_S", 0.1)
+    monkeypatch.setattr(connections, "RETRY_S", (0.1,))
     row = ["claude", "claude-opus-5-6", int(time.time() // 3600), 1e6, 0, 0, 0, 1e6, 3]
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     monitor.devices = Devices(monitor.history, lambda name: speaker(told(tokens=[row], at=time.time())))
@@ -804,6 +826,11 @@ async def test_an_open_board_shows_what_was_added_and_drops_what_was_removed(tmp
             before, row[3] = cost(), 4e6
             monitor.history.remove_device("dev")
             monitor.history.add_device("dev")  # another machine, before the board has looked
+            await comes(lambda: cost() > before)
+            # What was remembered of a device is shown first; its first answer can be much more.
+            before, row[3] = cost(), 16e6
+            process, _ = monitor.devices._open["dev"]
+            process.terminate()
             await comes(lambda: cost() > before)
             monitor.history.remove_device("dev")
             await comes(lambda: not app.shows_running and not cost())

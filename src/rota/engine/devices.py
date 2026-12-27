@@ -35,6 +35,7 @@ class Device:
     taken: float = 0.0  # and when they were taken, by the clock of the device
     trouble: str = "connecting"  # why there are no newer ones, "" while they come
     heard: int = 0  # answers with counts on this connection
+    connected: int = 0  # connections that gave counts
     _old: frozenset[str] = frozenset()  # ids of the calls that were there when it connected: no news
 
     def note(self, now: float) -> str:
@@ -67,6 +68,7 @@ class Device:
         running, taken = feed.unpack(data["running"]), feed.amount(data["at"], 1e11)
         tokens = feed.tokens(data["tokens"]) if "tokens" in data or not self.heard else None
         if not self.heard:
+            self.connected += 1
             self._old = frozenset(key for key, _ in running.tally.fresh)
         news = tuple(row for row in running.tally.fresh if row[0] not in self._old)
         self.running = replace(running, tally=replace(running.tally, fresh=news))
