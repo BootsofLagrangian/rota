@@ -1047,21 +1047,35 @@ def test_a_frame_never_mixes_two_filters(tmp_path, monkeypatch):
     drive(board, steps)
 
 
-def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, monkeypatch):
+@pytest.mark.parametrize("size", [(238, 50), (120, 50)])
+def test_a_mouse_selection_finds_its_characters_while_the_graph_moves(tmp_path, monkeypatch, size):
+    """Every character on the screen has the place it has in the text that is copied, also behind a directory name
+    of wide characters and while the number gets a digit more."""
     board = Board(tmp_path, monkeypatch, {("claude", "codex")})
+    start = board.app.monitor.demo_running
+    calls = (("claude", "codex", 14 + 99 - start.made), *start.calls[1:])
+    roots = (replace(start.roots[0], place="한글"), *start.roots[1:])
+    board.app.agents = replace(start, calls=calls, roots=roots)
 
     async def steps(pilot):
+        panel = board.panel
+        assert board.app.agents.made == 99
+        board.painted()
         board.app.demo_call()
-        board.now += 0.1
-        board.panel.step()
+        text = board.painted()
+        assert panel._frame()[1] == 99 and board.app.agents.made >= 100  # one call more, or three
         assert board.differs() > 0
-        for y in range(board.panel._room[1]):
+        copied = [line.plain for line in panel.lines(*panel._room)]
+        for y, line in enumerate(copied):
             x = 0
-            for piece in board.panel.render_line(y):
+            for piece in panel.render_line(y):
                 assert piece.style.meta["offset"] == (x, y)
                 x += len(piece.text)
+            for words in ("calls in 7 days", "calls · 7 days", "haiku-5-5", "한글", "today", "● Gemini"):
+                assert line.find(words) == text[y].find(words), words
+        assert "한글" in "".join(text) and "7 days" in "".join(text)
 
-    drive(board, steps)
+    drive(board, steps, size)
 
 
 def test_a_row_with_styles_over_each_other_is_painted_once():

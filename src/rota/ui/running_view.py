@@ -122,13 +122,20 @@ DIGITS = {  # three rows each
 }
 
 
+def _in_place(number: int, final: str) -> str:
+    """A number on its way to `final`, as wide as that: nothing beside it moves when a digit is added."""
+    return f"{number:,}".rjust(len(final))
+
+
 def score_lines(running: Running, width: int, shown: int | None = None, glow: float = 0.0) -> list[Text]:
     """All calls of the week in large digits, and beside them today and the best day. `shown` is the number on its
     way up, `glow` (1 to 0) how fresh the last call is."""
     t = running.tally
-    number = f"{running.made if shown is None else shown:,}"
+    final = f"{running.made:,}"
+    number = final if shown is None else _in_place(shown, final)
+    glyphs = [DIGITS[c] if c != " " else (" " * len(DIGITS[f][0]),) * 3 for c, f in zip(number, final)]
     style = f"bold {mix(FG, OK, glow)}"
-    out = [Text().append(" ".join(DIGITS[c][row] for c in number) + "  ", style) for row in range(3)]
+    out = [Text().append(" ".join(glyph[row] for glyph in glyphs) + "  ", style) for row in range(3)]
     out[0].append("calls in 7 days", style=SOFT)
     if t.today:
         out[1].append(f"+{t.today:,} today", style=f"bold {OK}")
@@ -393,12 +400,15 @@ class RunningPanel(Widget):
         def put(lines: list[Text], spot: Spot) -> None:
             for y, line in enumerate(lines, spot.y):
                 left, right = rows[y].crop(0, spot.x), rows[y].crop(spot.x + spot.width, width)
-                # The offsets say to a mouse selection which character it is on.
-                rows[y] = Strip.join([left, _strip(line, spot.width).apply_offsets(spot.x, y), right])
+                # The offsets say to a mouse selection which character it is on. That is not the cell: a directory
+                # name can have characters two cells wide.
+                moving = _strip(line, spot.width).apply_offsets(len(left.text), y)
+                rows[y] = Strip.join([left, moving, right])
 
         graph = self._graph
+        final = f"{running.made:,}"
         if graph.title != TITLE:
-            graph = replace(graph, title=graph.title.replace(f"{running.made:,}", f"{number:,}", 1))
+            graph = replace(graph, title=graph.title.replace(final, _in_place(number, final), 1))
         put(_picture(running, graph, motion), graph)
         if self._number is not None and glow:
             put(score_lines(running, self._number.width, number, glow), self._number)
