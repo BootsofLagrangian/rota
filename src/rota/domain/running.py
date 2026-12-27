@@ -70,6 +70,11 @@ def _called_session(agent) -> str:
     return agent.sessions[0] if agent.sessions else ""
 
 
+def _known_session(agent) -> str:
+    """The session of a process that has only one. Which of several gave a command cannot be seen from outside."""
+    return agent.sessions[0] if len(agent.sessions) == 1 else ""
+
+
 def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]:
     """(key, time, caller, callee, caller's session, callee's session) of every running agent that another agent
     started."""
@@ -80,7 +85,7 @@ def new_calls(agents, now: float) -> list[tuple[str, float, str, str, str, str]]
             a.started,
             by_pid[a.parent].provider,
             a.provider,
-            _session(by_pid[a.parent]),
+            _known_session(by_pid[a.parent]),
             _called_session(a),
         )
         for a in agents

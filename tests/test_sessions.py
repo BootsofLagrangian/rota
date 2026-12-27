@@ -433,6 +433,27 @@ def test_a_session_does_not_hide_the_process_of_another_caller(disk, board):
     assert board.graph() == ({("agy", "codex", 1), ("claude", "codex", 2)}, set(), {})
 
 
+def test_a_caller_with_several_threads_is_not_counted_twice(disk, board):
+    main = disk.codex("a-main", NOW - DAY, source="cli")
+    call = {"type": "function_call", "name": "shell", "arguments": json.dumps({"command": "claude -p a"})}
+    record = {"timestamp": iso(NOW - HOUR), "type": "response_item", "payload": call}
+    Path(main).write_text(json.dumps(record) + "\n")
+    dated(main, NOW)
+    board.used("codex", main, NOW - HOUR, "gpt-6.3-astra")
+    threads = (main, disk.codex("b-sub", NOW - 2 * HOUR, source="cli"))
+    caller = SimpleNamespace(
+        parent=None, provider="codex", sessions=threads, pid=1, key="boot:1:1", started=NOW - DAY
+    )
+    child = SimpleNamespace(
+        parent=1, provider="claude", sessions=(), pid=2, key="boot:2:1", started=NOW - HOUR
+    )
+    board.history.note_calls(new_calls([caller, child], NOW))  # gone before its session was known
+    disk.claude("child", NOW - HOUR + 2)
+    board.look(NOW)
+    assert board.graph() == ({("codex", "claude", 1)}, set(), {})
+    assert board.history.calls_since(0) == [("codex", "claude", main, "child")]
+
+
 def test_every_board_knows_which_commands_are_accounted_for(disk, board, tmp_path):
     launcher = disk.claude("s1", NOW - DAY, "cli", [(NOW - HOUR, "codex exec a")])
     board.used("claude", launcher, NOW - HOUR, "claude-opus-5-6")

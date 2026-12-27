@@ -201,7 +201,7 @@ class History:
                 out.append((caller, callee, caller_session, session))
             else:
                 nameless.remove(same)
-                out[same] = (*out[same][:3], session)
+                out[same] = (*out[same][:2], out[same][2] or caller_session, session)
         return out
 
     def note_reset(self, account: str, window: str, at: float, scheduled: float, used_before: float):
