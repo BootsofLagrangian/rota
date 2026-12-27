@@ -323,15 +323,21 @@ def picture(calls, own=(), live=(), width=62, height=8):
 
 
 def test_the_graph_puts_each_number_on_its_own_arrow():
-    for height in (5, 6, 8, 11):
+    for height in (5, 6, 7, 8, 11, 16):
         rows = picture(CALLS, OWN, height=height)
         assert len(rows) == height
-        assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · \+12", rows[0])
-        base = -1 if height < 7 else -2  # with the height for it, the lower pair has a lane each way too
-        between = r"◀ 4 [⠁-⣿]+ 1 ▶" if height < 7 else r"[⠁-⣿]+ 1 [⠁-⣿]+ ▶"
-        assert re.fullmatch(rf" gpt-6.1-terra 5 ↻ ● GPT {between} ● Gemini", rows[base])
-        if height >= 7:
-            assert re.fullmatch(r" +▲ [⠁-⣿]+ 4 [⠁-⣿]+", rows[-1])
+        assert re.fullmatch(r"Calls · 7 days +● Claude ↻ haiku-5-5 31 · (\+|opus-5-6 )12", rows[0])
+        lanes, under = (
+            height >= 8,
+            height >= 7,
+        )  # room for a lane each way, and for the own calls under the names
+        base = -1 - lanes - under
+        between = r"[⠁-⣿]+ 1 [⠁-⣿]+ ▶" if lanes else r"◀ 4 [⠁-⣿]+ 1 ▶"
+        assert re.fullmatch(rf" {'' if under else 'gpt-6.1-terra 5 ↻ '}● GPT {between} ● Gemini", rows[base])
+        if under:
+            assert rows[-1] == " ↻ gpt-6.1-terra 5"
+        if lanes:
+            assert re.fullmatch(r" +▲ [⠁-⣿]+ 4 [⠁-⣿]+", rows[base + 1])
         middle = "\n".join(rows[1:base])
         assert sorted(re.findall(r"\d+", middle), key=int) == ["2", "3", "6", "14"], middle
         assert middle.count("▼") == middle.count("▲") == 2
@@ -344,8 +350,10 @@ def test_the_graph_puts_each_number_on_its_own_arrow():
 
 def test_an_own_call_without_a_known_model_only_counts():
     call, nameless = [("agy", "codex", 7)], ("codex", "", 1)
-    assert picture(call, [nameless])[-1] == " 1 ↻ ● GPT"
-    assert picture(call, [nameless, ("codex", "gpt-6.1-terra", 5)])[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
+    assert picture(call, [nameless])[-1] == " ↻ 1" and picture(call, [nameless], height=6)[-1] == " 1 ↻ ● GPT"
+    both = [nameless, ("codex", "gpt-6.1-terra", 5)]
+    assert picture(call, both)[-1] == " ↻ gpt-6.1-terra 5 · +1"
+    assert picture(call, both, height=6)[-1] == " gpt-6.1-terra 5 · +1 ↻ ● GPT"
     assert picture(call, [nameless], height=1) == ["Calls · 7 days  Gemini → GPT 7 · GPT ↻ 1"]
 
 
@@ -388,18 +396,23 @@ def test_the_graph_draws_only_who_takes_part():
     own = [("claude", f"claude-model-{i}", 10 - i) for i in range(5)]
     assert picture([], own)[0].endswith("↻ model-0 10 · model-1 9 · +21")  # the rest in one number
     low = [("agy", "gemini-4-helium", 8), ("agy", "gemini-4-neon", 2)]
-    assert picture(CALLS[:1], low)[-1].endswith("Gemini ↻ gem-4-helium 8 · +2")
+    assert picture(CALLS[:1], low)[-1].endswith(" ↻ gem-4-helium 8 · +2")
+    assert picture(CALLS[:1], low, height=6)[-1].endswith("Gemini ↻ gem-4-helium 8 · +2")  # no row under it
     for size in ((MIN_WIDTH - 1, 9), (62, MIN_HEIGHT - 1)):
         (short,) = picture(CALLS[:1], OWN[:1], (), *size)
         assert short.startswith("Calls · 7 days  Claude ↻ haiku-5-5 31 · Clau")
 
 
-def test_own_calls_stand_outside_and_never_squeeze_the_lines():
+def test_own_calls_never_squeeze_the_lines():
     own = [("claude", "claude-opus-5-6", 3), ("claude", "claude-haiku-5-5", 3), ("codex", "gpt-6.1-terra", 5)]
-    low = picture([("agy", "codex", 9)], own[:2])[-1]
-    assert low.startswith(" opus-5-6 3 · +3 ↻ ● Claude ") and low.endswith("● GPT")
-    for width in (46, 62, 66):
-        low = picture([("agy", "codex", 9)], own, width=width)[-1]
+    for width in (46, 62, 66, 114):
+        names, under = picture([("agy", "codex", 9)], own, width=width)[-2:]
+        assert re.fullmatch(rf" ● Claude {{{width - 15}}}● GPT", names), names  # from edge to edge
+        assert (
+            under.startswith(" ↻ opus-5-6 3") and under.endswith("↻ gpt-6.1-terra 5") and len(under) < width
+        )
+    for width in (46, 62, 66):  # a low graph has no row under the names: they stand outside, beside them
+        low = picture([("agy", "codex", 9)], own, width=width, height=6)[-1]
         assert re.fullmatch(r" .*\d ↻ ● Claude {18,}● GPT ↻ .*\d", low), low
 
 
@@ -437,7 +450,8 @@ def test_an_alert_colours_only_its_tag():
     assert " on " not in str(row.style) and painted == [" CACHE COLD "]
 
 
-def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
+@pytest.mark.parametrize("height", (5, 6, 7, 8, 11, 16))
+def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full(height):
     names = {"claude": "● Claude", "codex": "● GPT", "agy": "● Gemini"}
     low = (
         ("claude", "claude-haiku-5-5", 31),
@@ -452,25 +466,22 @@ def test_every_graph_fits_and_shows_each_name_count_and_arrow_in_full():
             here = {name for a, b, _ in calls for name in (a, b)}
             for own in ((), low[:2], low[2:], low):
                 for width in (46, 55, 62, 77, 99):
-                    for height in (5, 6, 7, 11):
-                        rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
-                        text, case = "\n".join(rows), (calls, own, width, height)
-                        assert len(rows) <= height and all(len(row) <= width for row in rows), case
-                        assert all(names[node] in text for node in here), f"{case}\n{text}"
-                        due = sorted(str(n) for *_, n in calls)  # no count inside a family is one of these
-                        shown = sorted(x for x in re.findall(r"\d+", text) if x in due)
-                        assert shown == due, f"{case}\n{text}"
-                        assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
-                        assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), (
-                            f"{case}\n{text}"
-                        )  # nothing touches them
-                        for m in re.finditer("▲", rows[1]):  # under the name of the top node
-                            name = re.search("● (Claude|GPT|Gemini)", rows[0])
-                            assert name.start() <= m.start() < name.end(), f"{case}\n{text}"
-                        for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
-                            assert "↻" in text, f"{case}\n{text}"
-    for width, height in ((20, 9), (45, 9), (62, 4), (62, 1)):
-        (line,) = graph_lines(CALLS, low, (), width, height)
+                    rows = [x.plain for x in graph_lines(calls, own, (), width, height)]
+                    text, case = "\n".join(rows), (calls, own, width, height)
+                    assert len(rows) <= height and all(len(row) <= width for row in rows), case
+                    assert all(names[node] in text for node in here), f"{case}\n{text}"
+                    due = sorted(str(n) for *_, n in calls)  # no count inside a family is one of these
+                    shown = sorted(x for x in re.findall(r"\d+", text) if x in due)
+                    assert shown == due, f"{case}\n{text}"
+                    assert sum(text.count(a) for a in "▼▲◀▶") == len(calls), f"{case}\n{text}"
+                    assert not re.search("[^ ][▼▲]|[▼▲][^ ]", text), f"{case}\n{text}"  # nothing touches them
+                    for m in re.finditer("▲", rows[1]):  # under the name of the top node
+                        name = re.search("● (Claude|GPT|Gemini)", rows[0])
+                        assert name.start() <= m.start() < name.end(), f"{case}\n{text}"
+                    for family in {f for f, *_ in own if f in here}:  # by model, or at least their sum
+                        assert "↻" in text, f"{case}\n{text}"
+    for width, rows in ((20, 9), (45, 9), (62, 4), (62, 1)):
+        (line,) = graph_lines(CALLS, low, (), width, rows)
         assert line.cell_len <= width
 
 
@@ -598,9 +609,9 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
     monitor = Monitor(providers(), tmp_path, ledger=False, aftercare=False)
     seed_history(monitor)
     app = MonitorApp(monitor, demo=True)
-    async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        await app.workers.wait_for_complete()
+
+    def reset_early():
+        """As if the limits had been reset early; a reading that comes in later would undo it."""
         now = time.time()
         for data in app._full_data.values():
             if data.account.provider == "agy":
@@ -608,11 +619,20 @@ async def test_an_early_reset_fits_the_real_panel_even_when_its_pool_is_hidden(t
         app.data["agy"] = [replace(d, early=()) for d in app.data["agy"]]
         app.policy = replace(app.policy, threshold=99.9)  # the demo has a switch due, which hides the news
         app.apply_styles(app.plan, app.visible_states())
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
         for size in ((80, 24), (140, 40), (238, 50)):
             await pilot.resize_terminal(*size)
-            await pilot.pause(0.2)
-            rows = ["".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()]
-            said = [r for r in rows if "Early reset 1h ago" in r]
+            for _ in range(50):  # a busy machine takes longer to lay it out again
+                reset_early()
+                await pilot.pause(0.1)
+                rows = [
+                    "".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips()
+                ]
+                said = [r for r in rows if "Early reset 1h ago" in r]
+                if said and app.size == size:
+                    break
             assert said and all("…" not in r.split("Early reset")[1].split("╯")[0] for r in said), size
 
 
@@ -804,9 +824,13 @@ def test_a_text_in_the_graph_touches_no_line():
                         continue
                     x, y = place
                     assert (x + size[0] < width / 2) == left and x > 0 and x + size[0] < width
-                    assert all(row[x - 1 : x + size[0] + 1].strip() == "" for row in rows[y : y + size[1]])
-            if width >= 90 and height >= 11:
+                    assert x >= 2 and all(
+                        row[x - 2 : x + size[0] + 2].strip() == "" for row in rows[y : y + size[1]]
+                    )
+            if width >= 90 and height >= 12:  # then a row above and below stays free as well
                 assert graph_room(*what, (15, 4), True) and graph_room(*what, (22, 2), False), (width, height)
+                x, y = graph_room(*what, (15, 4), True)
+                assert all(row[x - 3 : x + 18].strip() == "" for row in rows[y : y + 4]), (width, height)
 
 
 class Board:

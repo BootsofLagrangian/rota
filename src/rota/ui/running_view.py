@@ -261,9 +261,10 @@ def running_parts(running: Running | None, width: int, height: int) -> tuple[lis
         spot = replace(spot, title=f"{running.made:,} {TITLE_CALLS}")
         picture = _picture(running, spot)
         days = day_lines(running)[:1]
-        used = top[0].plain.rstrip()
-        if days and len(used) + 2 + days[0].cell_len <= width:
-            top[0] = fit(top[0], width - days[0].cell_len) + days[0]
+        first = top[0].copy()
+        first.rstrip()
+        if days and first.cell_len + 2 + days[0].cell_len <= width:
+            top[0] = fit(first, width - days[0].cell_len) + days[0]
     if len(picture) == 1:  # a line says it all: the rest is for the agents
         return [*_work_lines(running, width, height - 1), *picture], None
     return [*top, *(Text(" " * spot.x) + row for row in picture)], spot

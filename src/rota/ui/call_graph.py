@@ -20,6 +20,8 @@ from .theme import CAP, FG, MUTED, OK, PANEL
 MIN_WIDTH, MIN_HEIGHT = 46, 5
 MAX_ROWS = 16
 TWO_LANES = 7  # rows from which the two lower nodes get a lane per direction
+OWN_ROW = 7  # rows from which the own calls of the lower nodes stand in a row under them
+CLEAR = ((4, 1), (3, 1), (3, 0), (2, 0))  # (cells, rows) that stay free around a text in the graph, at best
 BUSY = 50  # calls from which a line is drawn double
 BETWEEN = 18  # cells that stay free between the two lower nodes
 SHIFT = 4  # cells that the top node may move for its own calls
@@ -105,15 +107,20 @@ class _Canvas:
             taken, half = {*self.text, *self.dots}, self.width // 2
             aim = ((0.27 if left else 0.73) * self.width - width / 2, 0.42 * self.height - height / 2)
             first, last = (1, half - width - 1) if left else (half + 2, self.width - width - 1)
-            spots = [
-                (x, y)
-                for y in range(1, self.height - height + 1)
-                for x in range(first, last + 1)
-                if not any((x + i, y + j) in taken for j in range(height) for i in range(-1, width + 1))
-            ]
-            self._rooms[key] = min(
-                spots, key=lambda p: (p[0] - aim[0]) ** 2 + 4 * (p[1] - aim[1]) ** 2, default=None
-            )
+            self._rooms[key] = None
+            for beside, above in CLEAR:
+                area = [(i, j) for j in range(-above, height + above) for i in range(-beside, width + beside)]
+                spots = [
+                    (x, y)
+                    for y in range(1, self.height - height + 1)
+                    for x in range(first, last + 1)
+                    if not any((x + i, y + j) in taken for i, j in area)
+                ]
+                if spots:
+                    self._rooms[key] = min(
+                        spots, key=lambda p: (p[0] - aim[0]) ** 2 + 4 * (p[1] - aim[1]) ** 2
+                    )
+                    break
         return self._rooms[key]
 
     def lines(self, motion: Motion | None = None) -> list[Text]:
@@ -351,20 +358,25 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
         return _one_line(calls, own, width, title)
     rows = min(height, MAX_ROWS) if below else 1
     across = len(below) == 2 and (count.get((below[0], below[1])) or count.get((below[1], below[0])))
-    base = rows - 2 if across and rows >= TWO_LANES else rows - 1  # the row of the lower names
+    # The own calls of the lower nodes stand under them, so that the lines can reach from edge to edge. In a low graph
+    # there is no row for that: they stand on the outside, beside the names.
+    under = [_own_calls(own, node, width // 2 - 2, 3).strip() for node in below]
+    row = 1 if any(under) and rows >= OWN_ROW else 0
+    base = rows - 1 - row  # the row of the lower names
+    base -= bool(across and base + 1 >= TWO_LANES)
     canvas = _Canvas(width, rows)
     canvas.recent = recent
     canvas.put(0, 0, title, f"bold {FG}")
     at, beside = {}, {}  # {node: (left cell, row, name)}, {node: its own calls}
-    # The lower two keep their own calls on the outside, and enough distance for the lines between them.
+    # Beside each other they need enough distance for the lines between them.
     room = width - 2 - sum(len(NODES[node]) for node in below) - BETWEEN
     for node in below[1:]:  # the right one leaves the left one what it needs, up to half
         need = len(_own_calls(own, below[0], room, 1, before=True))
-        beside[node] = _own_calls(own, node, room - min(need, room // 2), 1)
+        beside[node] = "" if row else _own_calls(own, node, room - min(need, room // 2), 1)
         room -= len(beside[node])
         at[node] = (width - 1 - len(NODES[node]) - len(beside[node]), base, NODES[node])
     for node in below[:1]:
-        beside[node] = _own_calls(own, node, room, 1, before=True)
+        beside[node] = "" if row else _own_calls(own, node, room, 1, before=True)
         at[node] = (1 + len(beside[node]), base, NODES[node])
     # The top one stands midway between them, a little to the left when its own calls need the room.
     name = NODES[top]
@@ -389,11 +401,14 @@ def _draw(calls, own, live, width: int, height: int, recent, title: str) -> _Can
         canvas.put(x, y, name, f"bold {provider_color(node)}")
         outer = node == next(iter(below), None)
         canvas.put(x - len(beside[node]) if outer else x + len(name), y, beside[node], color(node, node))
+    if row:
+        for text, node in zip(under, below):
+            canvas.put(1 if node == below[0] else width - 1 - len(text), rows - 1, text, color(node, node))
     lanes = []
     if across:
         a, b = below
         forth, back, colors = count.get((a, b), 0), count.get((b, a), 0), (color(a, b), color(b, a))
-        if base < rows - 1:
+        if base < rows - 1 - row:
             lanes += _beside(at[a], at[b], base, forth, back, colors, (a, b))
         else:
             _level(canvas, at[a][0] + len(NODES[a]) + 1, at[b][0] - 1, base, forth, back, colors, (a, b))
